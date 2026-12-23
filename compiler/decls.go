@@ -44,11 +44,22 @@ type Decl struct {
 	// Code is the JavaScript code, without export. It is empty for types that only
 	// exist in Go. Functions and classes are also valid as an expression.
 	Code string
+	// Funcs lists the function literals in Code, in the order that they start.
+	Funcs []Func
 
 	// moduleMap is the source map of the module as it was generated, and line and
 	// col are where Code starts in it.
 	moduleMap string
 	line, col int
+}
+
+// Func is a function literal in the code of a declaration.
+type Func struct {
+	// Start and End are offsets in Code.
+	Start, End int
+	// Returned is set if the declaration is a function that returns the literal
+	// directly.
+	Returned bool
 }
 
 // SourceMap returns a source map for Code alone, or an empty string if there are
@@ -200,6 +211,10 @@ func (g *gen) finishDecls(decls []Decl, code, sourceMap string, spans []js.Span)
 		d.Code = code[span.Start:span.End]
 		if d.Kind != ExportList {
 			d.Code, d.Exported = strings.CutPrefix(d.Code, "export ")
+		}
+		start := span.End - len(d.Code)
+		for _, f := range span.Funcs {
+			d.Funcs = append(d.Funcs, Func{f.Start - start, f.End - start, f.Returned})
 		}
 		if d.Kind == TypeDecl {
 			d.Type = typs[d.Name]

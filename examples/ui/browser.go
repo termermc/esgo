@@ -452,15 +452,18 @@ func mount(el dom.Element, n Node, hydrate bool) *Root {
 
 var (
 	roots      []*mounted
-	latest     js.Value // the argument of Refresh, or undefined
+	latest     js.Value // the arguments of Refresh, or undefined
+	stale      js.Value
 	refreshing bool
 )
 
 // Refresh renders everything on the page again, after functions of the program
-// were replaced. latest returns the newest version of a function. Components whose
-// function was replaced start again, and others keep their state.
-func Refresh(f js.Value) {
-	latest = f
+// were replaced. newest returns the newest version of a function. outdated reports
+// whether a component must start again, given its function and the render function
+// that it returned. Other components keep their state.
+func Refresh(newest, outdated js.Value) {
+	latest = newest
+	stale = outdated
 	refreshing = true
 	for _, m := range roots {
 		if len(m.kids) > 0 {
@@ -481,9 +484,9 @@ func newest(f js.Value) js.Value {
 
 func current[F any](f F) F { return meta.As[F](newest(js.ValueOf(f))) }
 
-// replaced reports whether m is a component that an older function created.
+// replaced reports whether m is a component that must start again.
 func (m *mounted) replaced() bool {
-	return m.in != nil && !m.in.setup.Equal(newest(m.in.setup))
+	return m.in != nil && !stale.IsUndefined() && stale.Invoke(m.in.setup, m.in.render).Bool()
 }
 
 // receive gives new props to a component.

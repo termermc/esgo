@@ -14,7 +14,7 @@ const owners = new WeakMap()
 
 const declaration = (url, name) => {
   const key = url + "#" + name
-  if (!known.has(key)) known.set(key, { value: undefined, wrapper: undefined })
+  if (!known.has(key)) known.set(key, { key, value: undefined, wrapper: undefined })
   return known.get(key)
 }
 
@@ -23,6 +23,35 @@ const declaration = (url, name) => {
  * before an update can use this to find out whether it was replaced.
  */
 export const latest = (f) => owners.get(f)?.value ?? f
+
+/** The newest versions of returned functions, and which code made each one. See setup in plan.go. */
+const kept = () => (globalThis.$hotKept ??= { latest: new Map(), made: new WeakMap() })
+
+/**
+ * Reports whether a function must be called again, given what it returned before.
+ * If only a function that it returned changed, that one already runs the new code,
+ * with the variables that it had.
+ */
+export const stale = (f, result) => {
+  const made = kept().made.get(result)
+  const now = made && kept().latest.get(made.key)
+  if (now && now.id !== made.id) return true
+  return latest(f) !== f && owners.get(f).key !== made?.key
+}
+
+const missing = {}
+
+const lookup = (evaluate, name) => {
+  try {
+    return evaluate(name)
+  } catch {
+    return missing
+  }
+}
+
+/** Evaluates names in a scope, and returns a function that evaluates code that can use them. */
+const extend = (evaluate, bindings, values) =>
+  evaluate(bindings.map((b) => b.code + "\n;").join("") + "($code) => eval($code)", values)
 
 /** Returns the namespace of a module, including what was added to it. */
 const namespace = (url, original) =>
@@ -58,14 +87,23 @@ export const apply = async (update, base) => {
         return d.wrapper
       },
     }
-    const inside = evaluate((m.scope ?? "") + ";($code) => eval($code)", scope)
+    const bindings = m.scope ?? []
+    const inside = extend(evaluate, bindings, scope)
     for (const p of m.parts) {
-      let code = p.code + "\n;" + p.name + "\n//# sourceURL=" + url + "?" + p.name
-      if (p.map) code += "\n//# sourceMappingURL=" + p.map
-      changes.push({ url, part: p, evaluate, value: inside(code) })
+      const end = (name) => "\n//# sourceURL=" + url + "?" + name + (p.map ? "\n//# sourceMappingURL=" + p.map : "")
+      const create = (i, run) => {
+        // A variable of the function can have the same name as something new in the
+        // module. Code that means the latter would have changed the variable's name.
+        const visible = bindings.filter(({ name }) => {
+          const value = lookup(run, name)
+          return value === missing || value === lookup(evaluate, name)
+        })
+        return extend(run, visible, scope)(p.keep.funcs[i] + end(p.name + "&" + i))
+      }
+      changes.push({ url, part: p, evaluate, create, value: inside(p.code + "\n;" + p.name + end(p.name)) })
     }
   }
-  for (const { url, part, evaluate, value } of changes) {
+  for (const { url, part, evaluate, create, value } of changes) {
     const d = declaration(url, part.name)
     if (part.kind === "type") {
       const old = part.added ? d.value : evaluate(part.name)
@@ -80,6 +118,7 @@ export const apply = async (update, base) => {
     if (part.kind === "func") {
       if (!part.added) owners.set(evaluate(part.name), d)
       owners.set(value, d)
+      kept().latest.set(d.key, { id: part.keep.id, create })
     }
     d.value = value
     if (!part.added) evaluate(part.name + " = $v", value)
@@ -101,8 +140,8 @@ export const showErrors = (errors) => {
 /**
  * Connects the page to a Server. Options, which can all be left out:
  *
- * - updated({ latest, update }) runs after functions were replaced. A framework
- *   can render the page again here.
+ * - updated({ latest, stale, update }) runs after functions were replaced. A
+ *   framework can render the page again here.
  * - reload(reasons) runs if the page has to load the new version.
  * - errors(list) runs when the program has compile errors, and with an empty list
  *   once they are fixed.
@@ -146,7 +185,7 @@ export const connect = ({
           source.close()
           return reload(["a module is not loaded"])
         }
-        await updated({ latest, update })
+        await updated({ latest, stale, update })
       }).catch(failed)
     }
   }

@@ -82,7 +82,7 @@ func (s *store) page(w http.ResponseWriter, r *http.Request) {
 <script type="module">
 	import { connect, load } from "/js/@hot/client.js"
 	const ui = "pkg.termer.net/esgo/examples/ui.js"
-	connect({ async updated({ latest }) { (await load(ui)).Refresh(latest) } })
+	connect({ async updated({ latest, stale }) { (await load(ui)).Refresh(latest, stale) } })
 </script>
 </html>
 `, style, ui.RenderToString(Page, props), data)

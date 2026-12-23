@@ -91,7 +91,7 @@ const text = () => [...document.querySelectorAll("button")].map((b) => b.textCon
 const click = async (i) => { document.querySelectorAll("button")[i].click(); await new Promise((r) => setTimeout(r)) }
 let done = () => {}
 connect({
-  async updated({ latest }) { (await load("pkg.termer.net/esgo/examples/ui.js")).Refresh(latest); done("updated") },
+  async updated({ latest, stale }) { (await load("pkg.termer.net/esgo/examples/ui.js")).Refresh(latest, stale); done("updated") },
   reload(reasons) { done("reload: " + reasons.join(", ")) },
   errors(list) { if (list.length > 0) done("errors: " + list.length) },
 })
@@ -101,7 +101,7 @@ const step = async (name, wantEvent, wantText, ...edits) => {
   await fetch("/edit", { method: "POST", body: JSON.stringify(edits) })
   const ok = () => got === wantEvent && text() === wantText
   // With edits to several files, there can be a version with only some of them.
-  for (let i = 0; i < 500 && !ok(); i++) await new Promise((r) => setTimeout(r, 10))
+  for (let i = 0; i < 150 && !ok(); i++) await new Promise((r) => setTimeout(r, 10))
   report((ok() ? "ok " : "FAIL ") + name + (ok() ? "" : ": got " + got + " | " + text() + ", want " + wantEvent + " | " + wantText))
 }
 const until = async (f) => { while (!f()) await new Promise((r) => setTimeout(r, 10)) }
@@ -110,27 +110,30 @@ await click(0); await click(1); await click(1)
 report(text() === "count n=1, square! 20" ? "ok start" : "FAIL start: " + text())
 const M = "main.go", T = "text/text.go"
 await step("a helper changes", "updated", "count n:1, square! 20", [M, '"n="', '"n:"'])
-await step("a component changes", "updated", "count n:0, square! 20", [M, "n++", "n += 2"])
+await step("a component changes, and keeps its state", "updated", "count n:1, square! 20", [M, "n++", "n += 2"])
 await click(0)
-await step("other components keep running", "updated", "count n:2, square! 0", [M, "n += 10", "n += 5"])
+await step("another component changes", "updated", "count n:3, square! 20", [M, "n += 10", "n += 5"])
 await click(1)
-await step("a function in another package", "updated", "count n:2, square?! 5", [T, "s + Mark", 's + "?" + Mark'])
-await step("a new helper", "updated", "count n:0 (2), square?! 5", [M, "label(n))", 'label(n) + extra(n))'], [M, "func label", 'func extra(n int) string { return " (" + strconv.Itoa(half(n+4)) + ")" }\n\nfunc half(n int) int { return n / 2 }\n\nfunc label'])
+await step("a function in another package", "updated", "count n:3, square?! 25", [T, "s + Mark", 's + "?" + Mark'])
+await step("a new helper", "updated", "count n:3 (3), square?! 25", [M, "label(n))", 'label(n) + extra(n))'], [M, "func label", 'func extra(n int) string { return " (" + strconv.Itoa(half(n+4)) + ")" }\n\nfunc half(n int) int { return n / 2 }\n\nfunc label'])
 await click(0)
-await step("the new helper changes", "updated", "count n:2 [3], square?! 5", [M, '" ("', '" ["'], [M, '")" }', '"]" }'])
-await step("a helper of the new helper changes", "updated", "count n:2 [2], square?! 5", [M, "return n / 2", "return n / 3"])
-await step("a new export and constant", "updated", "count N:2 [2], square?! 5", [T, "func Shout", 'const Big = "N"\n\nfunc Upper(s string) string { return Big + s[1:] }\n\nfunc Shout'], [M, 'return "n:" +', 'return text.Upper("n:") +'])
-await step("the new export changes", "updated", "count N2 [2], square?! 5", [T, "s[1:]", "s[2:]"])
-await step("a method changes", "updated", "count N2 [2], Square?! 5", [M, 'return "square"', 'return "Square"'])
-await step("a new method on a class", "updated", "count N2 [2], Square4?! 5", [M, "func (s *square) Name() string {", "func (s *square) area() int { return s.n * s.n }\n\nfunc (s *square) Name() string {"], [M, 'return "Square"', 'return "Square" + strconv.Itoa(s.area())'], [M, "type square", "type sized interface{ area() int }\n\ntype square"])
-await step("new props", "updated", "total N2 [2], Square4?! 5", [M, '"count"', '"total"'])
-await step("a mistake", "errors: 1", "total N2 [2], Square4?! 5", [M, "return n / 3", "return n / m"])
-await step("the mistake is fixed", "updated", "total N2 [6], Square4?! 5", [M, "return n / m", "return n"])
+await step("the new helper changes", "updated", "count n:5 [4], square?! 25", [M, '" ("', '" ["'], [M, '")" }', '"]" }'])
+await step("a helper of the new helper changes", "updated", "count n:5 [3], square?! 25", [M, "return n / 2", "return n / 3"])
+await step("a new export and constant", "updated", "count N:5 [3], square?! 25", [T, "func Shout", 'const Big = "N"\n\nfunc Upper(s string) string { return Big + s[1:] }\n\nfunc Shout'], [M, 'return "n:" +', 'return text.Upper("n:") +'])
+await step("the new export changes", "updated", "count N5 [3], square?! 25", [T, "s[1:]", "s[2:]"])
+await step("a method changes", "updated", "count N5 [3], Square?! 25", [M, 'return "square"', 'return "Square"'])
+await step("a new method on a class", "updated", "count N5 [3], Square4?! 25", [M, "func (s *square) Name() string {", "func (s *square) area() int { return s.n * s.n }\n\nfunc (s *square) Name() string {"], [M, 'return "Square"', 'return "Square" + strconv.Itoa(s.area())'], [M, "type square", "type sized interface{ area() int }\n\ntype square"])
+await step("new props", "updated", "total N5 [3], Square4?! 25", [M, '"count"', '"total"'])
+await step("a mistake", "errors: 1", "total N5 [3], Square4?! 25", [M, "return n / 3", "return n / m"])
+await step("the mistake is fixed", "updated", "total N5 [9], Square4?! 25", [M, "return n / m", "return n"])
 await click(0); await click(1)
-report(text() === "total N4 [8], Square4?! 10" ? "ok still works" : "FAIL still works: " + text())
-await step("the root component changes", "updated", "total N0 [4]", [M, ", ui.Component(Other, Props{})", ""])
+report(text() === "total N7 [11], Square4?! 30" ? "ok still works" : "FAIL still works: " + text())
+await step("setup changes, so it starts again", "updated", "total N100 [104], Square4?! 30", [M, "n := 0", "n := 100"])
+await click(0)
+await step("the new version keeps its state too", "updated", "total=N102 [106], Square4?! 30", [M, 'Label+" "', 'Label+"="'])
+await step("the root component changes", "updated", "total=N102 [106]", [M, ", ui.Component(Other, Props{})", ""])
 report(globalThis.runs === 1 ? "ok main ran once" : "FAIL main ran " + globalThis.runs + " times")
-await step("a type changes", "reload: func main changed, type Props changed", "total N0 [4]", [M, "Label string }", "Label string; More int }"])
+await step("a type changes", "reload: func main changed, type Props changed", "total=N102 [106]", [M, "Label string }", "Label string; More int }"])
 await fetch("/report", { method: "POST", body: results.join("\n") })
 `
 

@@ -522,6 +522,7 @@ Facts about exported functions and types form the package summary used for incre
 **Proposed.** The parts are:
 
 - `File.Decls` lists the declarations of a module, with their code, Go name, and Go type. Types that have no JavaScript code are listed too, since adding a field to one still affects existing objects.
+- `Decl.Funcs` says where the function literals in a declaration are, and which ones it returns.
 - `Diff` compares two results and says which declarations were added, removed, or changed. It does not judge whether a change can be applied to a running program. It keeps no state, so a server can handle pages that have different versions.
 - `Decl.SourceMap` creates a source map for one declaration when it is called. Storing them all took 141 MB for a program with 2.2 MB of code.
 - `Config.Output` can add code to modules. The source map comment is added after it.
@@ -537,7 +538,7 @@ The compiler's syntax tree is in an internal package, so these parts are the who
 - `client.js` applies updates in a browser, and shows compile errors on the page.
 - `Server` is an HTTP handler that serves the modules and sends updates to open pages. Every version has its own URLs, so a page never mixes versions.
 
-`hot` does not know about `ui`, or any other framework. After an update, it calls a function that the page provides, with `latest`, which returns the newest version of a function. `ui.Refresh` uses that to restart components whose function was replaced, and to render the others again with their state.
+`hot` does not know about `ui`, or any other framework. After an update, it calls a function that the page provides, with two functions: `latest` returns the newest version of a function, and `stale` reports whether a function must be called again, given what it returned before. `ui.Refresh` uses them to restart stale components, and to render the others again with their state.
 
 What can be updated:
 
@@ -551,11 +552,22 @@ What can be updated:
 
 `Server.NeedsReload` can make this stricter. Updates are compared to the last version that the page applied, so that a component does not restart again when something else changes. Names that the page did not have when it loaded are passed into the scope of later updates.
 
+An edited component keeps its state if only the function that it returns changed. This works for any function that returns a function literal, so `hot` does not need to know what a component is. `Output` wraps those literals:
+
+```js
+return $keep("Counter", 0, "3k9x…", () => { … }, ($code, $v) => eval($code))
+```
+
+The wrapper always calls the newest version, which `eval` creates among the variables of the old one. The third argument is a hash of the code around the literals. If that changed, the old variables may not fit anymore, so the result is stale and the component starts again. The hash is of the JavaScript, so comments and formatting do not matter, but a variable that now needs to be boxed does. The wrapper takes about 0.2 µs to create and 10 ns per call.
+
+[Remix](https://github.com/remix-run/remix/tree/main/packages/component-hmr) splits components in the same way. It runs the whole module again, so it has to rewrite how new render functions refer to old variables. We do not, because of `eval`, and variables of the package keep their values too. The cost is that a page's content security policy must allow `eval` in development.
+
 Known limits:
 
 - Code that kept an old function, such as an event listener added outside `ui` or a function stored in a variable, keeps running the old version. `latest` can find the new one.
 - Goroutines that are already running finish with the old code.
-- An edited component loses its own state.
+- A component loses its state if its setup changed, including functions that are declared there, such as event handlers outside of the render function.
+- In source maps, columns are slightly off on the line where a wrapped literal starts.
 - HTML that the server renders with native Go stays the same until the server restarts.
 - The server looks for changes by polling, while a page is connected.
 - Each open page uses a connection, and browsers only allow six per host with HTTP/1.1.
@@ -578,7 +590,7 @@ For hot module replacement, it also needs:
 - Development modules that can be updated in place. `Config.Output` can add this. Functions and classes can be reassigned from inside the module, and importers see the change without being reloaded.
 - A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`. `hot` reloads the whole page.
 - Component identities that stay stable across compiles, using the same package path and function name as client entries.
-- Later, a development-only output form that lets a component keep its state when only its render function changed. Setup variables are otherwise locked inside the old closure. Until then, changed components are remounted.
+- Components that keep their state when only their render function changed. `hot` does this with `Decl.Funcs`.
 
 ## Lessons from the examples
 

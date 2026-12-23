@@ -35,6 +35,13 @@ func TestDecls(t *testing.T) {
 							}
 							continue
 						}
+						for _, lit := range d.Funcs {
+							text := d.Code[lit.Start:lit.End]
+							fmt.Fprintf(&exprs, "(%s);\n", text)
+							if !strings.Contains(text, "=>") || lit.Returned && !strings.HasSuffix(d.Code[:lit.Start], "return ") {
+								t.Errorf("%s: %q is not a literal", f.Path, text)
+							}
+						}
 						before, after, ok := strings.Cut(rest, d.Code)
 						for line := range strings.Lines(before) {
 							if line = strings.TrimSpace(strings.TrimPrefix(line, "export ")); line != "" && (f.Package != "" || !strings.HasPrefix(line, "//")) {
@@ -205,5 +212,55 @@ func TestOutput(t *testing.T) {
 		if _, err := c.Compile("."); !errors.Is(err, fail) {
 			t.Errorf("got %v, want %v", err, fail)
 		}
+	}
+}
+
+// TestFuncs checks which function literals are returned by their declaration.
+func TestFuncs(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"go.mod": "module example.com/x\n\ngo 1.27\n",
+		"main.go": `package main
+
+func each(yield func(int)) { yield(1) }
+
+func setup(flip bool) func() int {
+	n := 0
+	each(func(i int) { n += i })
+	inner := func() func() int { return func() int { return 1 } }
+	if flip {
+		return func() int { return inner()() }
+	}
+	return func() int { return n }
+}
+
+var Named = func() func() { return func() {} }
+
+func main() { println(setup(false)(), setup(true)()) }
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Compile(Config{Dir: dir, Env: []string{"GOWORK=off"}, Development: true}, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	for _, d := range res.Files[0].Decls {
+		for _, f := range d.Funcs {
+			fmt.Fprintf(&got, "%s %v %s\n", d.Name, f.Returned, strings.Join(strings.Fields(d.Code[f.Start:f.End]), " "))
+		}
+	}
+	want := `Named false () => () => {}
+Named false () => {}
+setup false () => () => 1
+setup false () => 1
+setup true () => inner()()
+setup true () => n
+`
+	if got.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
 	}
 }

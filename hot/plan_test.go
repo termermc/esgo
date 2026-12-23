@@ -56,10 +56,44 @@ func main() {
 	show()
 }
 `
+	// Here show calls what counter returned, and check prints whether it is stale.
+	const returns = `package main
+
+import (
+	"strconv"
+	"syscall/js"
+)
+
+func counter(flip bool) func() string {
+	total := 0
+	const label = "n"
+	var prefix = []string{label}
+	if flip {
+		return func() string { return "flipped" }
+	}
+	return func() string {
+		total++
+		return prefix[0] + strconv.Itoa(total)
+	}
+}
+
+func other() int { return 1 }
+
+var a, b = counter(false), counter(true)
+
+func main() {
+	js.Global().Set("show", js.FuncOf(func(js.Value, []js.Value) any { println(a(), b(), other()); return nil }))
+	js.Global().Set("fail", js.FuncOf(func(js.Value, []js.Value) any { return a() }))
+	js.Global().Set("check", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		println(args[0].Invoke(js.ValueOf(counter), js.ValueOf(a)).Bool())
+		return nil
+	}))
+}
+`
 	const lib = "package lib\n\nfunc Name() string { return \"lib\" }\n"
 	type edit struct{ file, old, new string }
 	for _, test := range []struct {
-		name  string
+		name  string   // starting with "keep" for the program returns
 		edits [][]edit // for each update
 		want  string   // reasons to reload, or the output
 	}{
@@ -89,6 +123,28 @@ func main() {
 			{{"lib/lib.go", "+ Suffix", "+ Suffix + Suffix"}, {"main.go", "v.Text()", "v.Text() + lib.Suffix"}},
 		}, "2 6 wrapped lib\n3 6 wrapped lib\n4 6 wrapped lib?\n5 6 wrapped? lib??\n"},
 		{"new import", [][]edit{{{"main.go", "\"syscall/js\"", "\"syscall/js\"\n\t\"example.com/x/more\""}, {"main.go", "p.x * limit", "more.More"}}}, "reload: var More changed, package example.com/x/more is new"},
+		{"keep", [][]edit{
+			{{"main.go", "total++", "total += 10"}},
+			{{"main.go", "return 1", "return 2"}},
+			{{"main.go", `"flipped"`, `"flip"`}, {"main.go", "total += 10", "total += 5"}},
+		}, "n10 flipped 1\nfalse\nn20 flipped 2\nfalse\nn25 flip 2\nfalse\n"},
+		{"keep, with a new helper", [][]edit{
+			{{"main.go", "func other", "func fetch(n int) int { if n > 100 { return 0 }; return n * 2 }\n\nfunc other"}, {"main.go", "Itoa(total)", "Itoa(fetch(total))"}},
+			{{"main.go", "return n * 2", "return n * 3"}},
+		}, "n2 flipped 1\nfalse\nn6 flipped 1\nfalse\n"},
+		{"keep, with a new name that a variable has", [][]edit{
+			{{"main.go", "func other() int { return 1 }", "func prefix(n int) int { if n > 100 { return 0 }; return n * 2 }\n\nfunc other() int { return prefix(4) }"}, {"main.go", "total++", "total += 3"}},
+		}, "n3 flipped 8\nfalse\n"},
+		{"keep, but setup changed", [][]edit{
+			{{"main.go", "total := 0", "total := 7"}, {"main.go", "total++", "total += 3"}},
+			{{"main.go", "total := 7", "total := 0"}},
+		}, "n1 flipped 1\ntrue\nn4 flipped 1\nfalse\n"},
+		{"keep, but a variable is needed in another form", [][]edit{
+			{{"main.go", "total++", "p := &total\n\t\t*p++"}},
+		}, "n1 flipped 1\ntrue\n"},
+		{"keep, stack trace", [][]edit{
+			{{"main.go", "\t\ttotal++\n", "\t\ttotal++\n\t\tif total == 2 {\n\t\t\tvar p *struct{ n int }\n\t\t\treturn strconv.Itoa(p.n + 1)\n\t\t}\n"}, {"main.go", "func other", "\n\n\nfunc other"}},
+		}, "n1 flipped 1\nfalse\nmain.go LINE\n"},
 		{"stack trace", [][]edit{{{"main.go", "\treturn p.x\n", "\tif false {\n\t\treturn 1\n\t}\n\treturn p.x + 1\n"}, {"main.go", "const limit", "\n\n\nconst limit"}}}, "2 6 wrapped lib\n3 6 wrapped lib\nmain.go LINE\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -104,6 +160,9 @@ func main() {
 				}
 			}
 			files := map[string]string{"main.go": program, "lib/lib.go": lib, "more/more.go": "package more\n\nvar More = 1\n", "go.mod": "module example.com/x\n\ngo 1.27\n"}
+			if strings.HasPrefix(test.name, "keep") {
+				files["main.go"] = returns
+			}
 			for name, text := range files {
 				write(filepath.Join(dir, name), text)
 			}
@@ -151,16 +210,17 @@ func main() {
 				t.Fatal(err)
 			}
 			script := `import "./@1/main.js"
-import { apply } from "./client.js"
+import { apply, stale } from "./client.js"
 for (const u of ` + string(data) + `) {
   if (!(await apply(u, new URL("./@1/", import.meta.url).href))) throw new Error("not applied")
   show()
+  globalThis.check?.(stale)
 }
 `
 			want := test.want
-			if test.name == "stack trace" {
+			if strings.HasSuffix(test.name, "stack trace") {
 				script += `try { fail() } catch (e) { console.log(/\w+\.go:\d+/.exec(e.stack)?.[0].replace(":", " ")) }` + "\n"
-				line := strings.Count(files["main.go"][:strings.Index(files["main.go"], "return p.x + 1")], "\n") + 1
+				line := strings.Count(files["main.go"][:max(strings.Index(files["main.go"], "return p.x + 1"), strings.Index(files["main.go"], "p.n + 1"))], "\n") + 1
 				want = strings.Replace(want, "LINE", string(must(json.Marshal(line))), 1)
 			}
 			write(filepath.Join(out, "run.js"), script)

@@ -13,6 +13,9 @@ type printer struct {
 	line, col int
 	marks     []Mark
 	fun       int // FunAt of the call whose function is printed next
+	funcs     []FuncSpan
+	inside    int  // how many functions inside a declaration this is in
+	returned  bool // the next expression is returned by the declaration
 }
 
 // Mark says where the output from a position in it onwards comes from.
@@ -26,6 +29,13 @@ type Mark struct {
 type Span struct {
 	Start, End int // offsets in bytes
 	Line       int // from 0
+	Funcs      []FuncSpan
+}
+
+// FuncSpan is where a function literal is in the output.
+type FuncSpan struct {
+	Start, End int
+	Returned   bool // by the function that the statement declares
 }
 
 // Print returns the source text of a module, where it comes from, and where each
@@ -38,8 +48,9 @@ func Print(stmts []Stmt) (string, []Mark, []Span) {
 			p.mark(NoSource, "") // unless the statement has a position
 		}
 		start, line := p.Len(), p.line
+		p.funcs = nil
 		p.stmt(s)
-		spans[i] = Span{start, max(start, p.Len()-1), line}
+		spans[i] = Span{start, max(start, p.Len()-1), line, p.funcs}
 	}
 	return p.String(), p.marks, spans
 }
@@ -234,6 +245,14 @@ func (p *printer) expr(e Expr, min int) {
 		p.ws("...")
 		p.expr(e.X, precAssign)
 	case Arrow:
+		n := len(p.funcs)
+		p.funcs = append(p.funcs, FuncSpan{Start: p.Len(), Returned: p.returned})
+		p.returned = false
+		p.inside++
+		defer func() {
+			p.inside--
+			p.funcs[n].End = p.Len()
+		}()
 		p.mark(e.At, "")
 		if e.Async {
 			p.ws("async ")
@@ -474,6 +493,8 @@ func (p *printer) simple(s Stmt) {
 		p.ws("return")
 		if s.X != nil {
 			p.ws(" ")
+			_, lit := s.X.(Arrow)
+			p.returned = lit && p.inside == 0
 			p.expr(s.X, precSpread)
 		}
 	case Branch:
@@ -654,6 +675,8 @@ func (p *printer) inline(s Stmt) {
 			p.ws("export ")
 		}
 		p.ws("class " + s.Name + " {\n")
+		p.inside++
+		defer func() { p.inside-- }()
 		p.depth++
 		if len(s.Fields) > 0 {
 			p.ws(strings.Repeat("  ", p.depth) + "constructor(")
