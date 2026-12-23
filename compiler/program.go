@@ -19,6 +19,7 @@ type Program struct {
 	facts      map[string]*FuncFacts
 	directives map[string]map[string]bool
 	methods    map[*types.Func]map[string]bool // directives of interface methods
+	addrTypes  map[string]map[string]bool      // by package: types of fields and elements that it takes the address of
 	created    []string                        // keys of new facts, while lowering a package
 	lowered    []*loweredPkg                   // of this build, dependencies first
 	diags      []Diagnostic
@@ -31,6 +32,9 @@ type loweredPkg struct {
 	decls []*Decl
 	inits [][]Stmt
 	types []*TypeInfo // in source order
+	// origins says where IR nodes come from, by their address. It is nil if there
+	// are no source maps.
+	origins map[any]origin
 
 	id       int   // different each time a package is lowered
 	initRefs []any // what inits refer to
@@ -53,6 +57,9 @@ type FuncFacts struct {
 	// Stores and Compares hold type parameters whose values it stores or
 	// compares, which it could not do correctly for structs.
 	Stores, Compares, Boxes map[int]bool
+	// Keeps holds parameters whose type is a type parameter, and that could be
+	// used after the call. Callers copy structs that they pass there.
+	Keeps map[int]bool
 	// Inline is the body to use at calls, for //js:inline functions.
 	Inline *inlineBody
 	// CallsRecover is set if it calls recover directly.
@@ -74,7 +81,7 @@ type inlineBody struct {
 // hiddenArg identifies a hidden argument: something about a type parameter.
 type hiddenArg struct {
 	param int
-	kind  string // zero, type, or method
+	kind  string // zero, type, method, json, or boxed
 	name  string // method name
 }
 
@@ -86,7 +93,7 @@ func (h hiddenArg) label() string {
 }
 
 func sortedHidden(m map[hiddenArg]bool) []hiddenArg {
-	order := map[string]int{"zero": 0, "method": 1, "type": 2}
+	order := map[string]int{"zero": 0, "method": 1, "type": 2, "json": 3, "boxed": 4}
 	return slices.SortedFunc(maps.Keys(m), func(a, b hiddenArg) int {
 		if a.param != b.param {
 			return a.param - b.param
@@ -113,6 +120,7 @@ type TypeInfo struct {
 	// Forwarders are the class methods that interfaces can call.
 	Forwarders []*Forwarder
 	fromJSON   *Decl
+	decodedIn  *loweredPkg // the package being lowered when fromJSON was created
 	// jsonProblems says why the type cannot be decoded, and jsonDeps holds types
 	// that decoding it also decodes.
 	jsonProblems []string
@@ -150,7 +158,7 @@ func (p *Program) sym(pkg, name string, kind SymKind, exported bool) *Sym {
 func (p *Program) factsFor(key string) *FuncFacts {
 	f := p.facts[key]
 	if f == nil {
-		f = &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}}
+		f = &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}}
 		p.facts[key] = f
 		p.created = append(p.created, key)
 	}
@@ -383,6 +391,12 @@ func (p *Program) isJSType(t types.Type, name string) bool {
 	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "syscall/js" && n.Obj().Name() == name
 }
 
+// isPromise reports whether t is a meta.Promise, which is a JavaScript promise.
+func isPromise(t types.Type) bool {
+	n := namedType(t)
+	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == metaPath && n.Obj().Name() == "Promise"
+}
+
 // stdType returns esgo's version of a standard library type, or t itself.
 func (p *Program) stdType(t types.Type) types.Type {
 	n := namedType(t)
@@ -404,7 +418,7 @@ func (p *Program) stdType(t types.Type) types.Type {
 // structType returns the struct type underlying t, if its values are JavaScript
 // objects that Go would copy.
 func (p *Program) structType(t types.Type) *types.Struct {
-	if typeParam(t) != nil || p.isJSValue(t) || p.isJSType(t, "Func") {
+	if typeParam(t) != nil || p.isJSValue(t) || p.isJSType(t, "Func") || isPromise(t) {
 		return nil
 	}
 	s, _ := p.stdType(t).Underlying().(*types.Struct)

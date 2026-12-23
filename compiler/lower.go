@@ -34,9 +34,8 @@ type lower struct {
 	// noAwait makes calls return promises, for go statements. calleeAsync is set
 	// if the last call was to an async function.
 	noAwait, calleeAsync bool
-	rangeAssign          []func()        // assignments for the start of the next loop
-	lastInline           Stmt            // set when a call was inlined as a statement
-	addrTypes            map[string]bool // types of fields and elements with & applied
+	rangeAssign          []func() // assignments for the start of the next loop
+	lastInline           Stmt     // set when a call was inlined as a statement
 }
 
 // funcCtx is the function being lowered.
@@ -92,7 +91,7 @@ func (p *Program) lowerPackage(s *source, decoders []*TypeInfo) (*loweredPkg, er
 		diags := len(p.diags)
 		l := &lower{
 			Program: p, src: s, info: s.info, vars: vars, quiet: s.external != "",
-			pkg:    &loweredPkg{source: s},
+			pkg:    &loweredPkg{source: s, origins: p.newOrigins()},
 			locals: map[*types.Var]*Local{}, varOf: map[*Local]*types.Var{}, subst: map[types.Object]Expr{},
 			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*FuncFacts{},
 			notNull: map[*types.Var]bool{}, held: map[ast.Expr]Expr{},
@@ -130,6 +129,7 @@ func (l *lower) setInt(m map[int]bool, i int) {
 }
 
 func (l *lower) lowerFiles() {
+	l.findAddressed()
 	for _, f := range l.src.files {
 		covered := map[int]bool{}
 		for _, g := range f.Comments {
@@ -207,7 +207,7 @@ func (l *lower) blankBetween(a, b token.Pos) bool {
 }
 
 func (l *lower) lowerVarInit(init *types.Initializer) {
-	d := &Decl{Pos: init.Rhs.Pos(), Line: l.line(init.Rhs.Pos())}
+	d := &Decl{Pos: init.Rhs.Pos(), NamePos: init.Lhs[0].Pos(), Line: l.line(init.Rhs.Pos())}
 	l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
 	l.out = nil
 	if len(init.Lhs) == 1 {
@@ -268,14 +268,14 @@ func (l *lower) lowerGenDecl(d *ast.GenDecl, blank bool, seen map[*types.Var]boo
 						continue
 					}
 					l.pkg.decls = append(l.pkg.decls, &Decl{
-						Sym: l.sym(l.src.path, obj.Name(), SymConst, obj.Exported()), Pos: name.Pos(), Line: l.line(name.Pos()),
+						Sym: l.sym(l.src.path, obj.Name(), SymConst, obj.Exported()), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
 						Init: l.constant(obj.Val(), obj.Type()), Pure: true, BlankBefore: blank,
 					})
 				case *types.Var:
 					if !seen[obj] && name.Name != "_" {
 						l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
 						l.pkg.decls = append(l.pkg.decls, &Decl{
-							Sym: l.varSym(obj), Pos: name.Pos(), Line: l.line(name.Pos()),
+							Sym: l.varSym(obj), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
 							Init: l.zero(obj.Type(), name), Pure: true, BlankBefore: blank,
 							Reassigned: l.reassigned(obj), Zero: true,
 						})
@@ -326,7 +326,9 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 		ctx.hidden[h] = local
 		hidden = append(hidden, local)
 	}
+	l.fn = nil
 	f := l.function(ctx, d.Recv, d.Type, d.Body, hidden)
+	l.findKept(ctx)
 	if l.hasDirective(key, "readonly") {
 		if how, pos := breaksReadonly(facts); how != "" {
 			var at ast.Node = d
@@ -343,13 +345,16 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 		}
 		return
 	}
+	f.Body = returnPointer(f.Body)
 	if ctx.inline {
 		l.setInline(d, facts, f)
+	} else {
+		l.autoInline(facts, f)
 	}
 	if d.Name.Name == "_" {
 		return
 	}
-	l.pkg.decls = append(l.pkg.decls, &Decl{Sym: l.funcSym(fn), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: blank})
+	l.pkg.decls = append(l.pkg.decls, &Decl{Sym: l.funcSym(fn), Name: ctx.name, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: blank})
 }
 
 func displayName(s *source, fn *types.Func) string {
@@ -377,6 +382,8 @@ func (l *lower) setInline(d *ast.FuncDecl, facts *FuncFacts, f *Func) {
 		} else if e, isExpr := stmts[0].(*ExprStmt); isExpr {
 			body.stmt = clone(e, nil).(Stmt)
 		} else if a, isAssign := stmts[0].(*Assign); isAssign {
+			body.stmt = clone(a, nil).(Stmt)
+		} else if a, isSet := stmts[0].(*SetPtr); isSet {
 			body.stmt = clone(a, nil).(Stmt)
 		} else {
 			ok = false
@@ -488,8 +495,8 @@ func (l *lower) param(v *types.Var) *Local {
 	}
 	if local.Boxed {
 		// The parameter itself gets another name, and the box takes this one.
-		in := &Local{Name: local.Name}
-		l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{&Box{&LocalRef{in}}}})
+		in := &Local{Name: local.Name, Pos: local.Pos}
+		l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{l.boxed(local, &LocalRef{in})}})
 		return in
 	}
 	if !l.copied(v.Type()) {
@@ -507,7 +514,7 @@ func (l *lower) param(v *types.Var) *Local {
 }
 
 func (l *lower) declare(v *types.Var) *Local {
-	local := &Local{Name: v.Name()}
+	local := &Local{Name: v.Name(), Pos: v.Pos()}
 	if vi := l.vars[v]; vi != nil && vi.addrTaken {
 		local.Boxed = l.needsBox(v.Type())
 	}
@@ -530,7 +537,7 @@ func (l *lower) needsBox(t types.Type) bool {
 
 func (l *lower) boxed(local *Local, x Expr) Expr {
 	if local.Boxed {
-		return &Box{x}
+		return l.toPtr(x, l.varOf[local].Type())
 	}
 	return x
 }

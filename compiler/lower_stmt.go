@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 )
 
@@ -21,6 +22,9 @@ func (l *lower) stmts(list []ast.Stmt) {
 			next = list[i+1]
 		}
 		l.stmt(s, next)
+		for _, out := range l.out[min(at, len(l.out)):] {
+			l.from(out, s)
+		}
 		if blank && at > 0 && len(l.out) > at {
 			l.out = append(l.out[:at:at], append([]Stmt{&Blank{}}, l.out[at:]...)...)
 		}
@@ -124,6 +128,7 @@ func (l *lower) callStmt(call *ast.CallExpr) Expr {
 	}
 	l.lastInline = nil
 	e := l.call(call, true)
+	l.from(e, call)
 	if e == nil && l.lastInline != nil {
 		// A //js:inline function whose body is an assignment.
 		l.emit(l.lastInline)
@@ -341,7 +346,7 @@ func (l *lower) varRef(v *types.Var) Expr {
 		local = l.declare(v)
 	}
 	if local.Boxed {
-		return &Member{X: &LocalRef{local}, Name: "v"}
+		return l.deref(&LocalRef{local}, v.Type())
 	}
 	return &LocalRef{local}
 }
@@ -601,10 +606,10 @@ func (l *lower) assignValues(lhs []ast.Expr, tuple Expr, tok token.Token) {
 				d.Locals = append(d.Locals, local)
 				continue
 			}
-			temp := &Local{Name: v.Name()}
+			temp := &Local{Name: v.Name(), Pos: v.Pos()}
 			d.Locals = append(d.Locals, temp)
 			after[i] = func() {
-				l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{&Box{&LocalRef{temp}}}})
+				l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{l.boxed(local, &LocalRef{temp})}})
 			}
 			continue
 		}
@@ -687,7 +692,7 @@ func (l *lower) targetOrder(lhs []ast.Expr, tok token.Token) []int {
 // because pointers to it may exist.
 func (l *lower) keepsIdentity(e ast.Expr) bool {
 	t := l.info.TypeOf(e)
-	if t == nil || typeParam(t) != nil || l.structType(t) == nil {
+	if t == nil || l.needsBox(t) && !l.anyPointer(t) {
 		return false
 	}
 	switch e := ast.Unparen(e).(type) {
@@ -699,32 +704,55 @@ func (l *lower) keepsIdentity(e ast.Expr) bool {
 		return ok && vi != nil && vi.addrTaken
 	case *ast.SelectorExpr, *ast.IndexExpr:
 		_, m := l.mapIndex(e)
-		return m == nil && l.addressed(t)
+		// Replacing the contents of a //js:ref struct would change it for
+		// everything else that refers to it.
+		return m == nil && l.addressed(t) && (l.structType(t) == nil || !l.typeInfo(t).Ref)
 	}
 	return false
 }
 
-// addressed reports whether the package takes the address of a field or element
-// of type t, so that assigning to one must keep the object.
+// addressed reports whether this package, or one that it imports, takes the
+// address of a field or element of type t, so that assigning to one must keep the
+// object.
 func (l *lower) addressed(t types.Type) bool {
-	if l.addrTypes == nil {
-		l.addrTypes = map[string]bool{}
-		for _, f := range l.src.files {
-			ast.Inspect(f, func(n ast.Node) bool {
-				u, ok := n.(*ast.UnaryExpr)
-				if !ok || u.Op != token.AND {
-					return true
-				}
-				if _, isLit := ast.Unparen(u.X).(*ast.CompositeLit); !isLit {
-					if t := l.info.TypeOf(u.X); t != nil {
-						l.addrTypes[types.TypeString(t, nil)] = true
-					}
-				}
-				return true
-			})
-		}
+	addressed := l.addrTypes[l.src.path]
+	// A type parameter could be any of the types, and the other way around.
+	if typeParam(t) != nil {
+		return len(addressed) > 0
 	}
-	return l.addrTypes[types.TypeString(t, nil)]
+	return addressed[types.TypeString(t, nil)] || addressed[anyAddressed]
+}
+
+// anyAddressed stands for a type parameter in Program.addrTypes.
+const anyAddressed = "*"
+
+// findAddressed records which types addressed is true for.
+func (l *lower) findAddressed() {
+	out := map[string]bool{}
+	for _, dep := range l.src.imports {
+		maps.Copy(out, l.addrTypes[dep])
+	}
+	for _, f := range l.src.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			u, ok := n.(*ast.UnaryExpr)
+			if !ok || u.Op != token.AND {
+				return true
+			}
+			switch ast.Unparen(u.X).(type) {
+			case *ast.CompositeLit, *ast.Ident: // not a field or element
+				return true
+			}
+			switch t := l.info.TypeOf(u.X); {
+			case t == nil:
+			case l.anyPointer(t):
+				out[anyAddressed] = true
+			case !l.needsBox(t):
+				out[types.TypeString(t, nil)] = true
+			}
+			return true
+		})
+	}
+	l.addrTypes[l.src.path] = out
 }
 
 // assignTo assigns a lowered value to any target.
@@ -737,6 +765,10 @@ func (l *lower) assignTo(lhs ast.Expr, x Expr) {
 	if l.keepsIdentity(lhs) {
 		l.checkWrite(lhs)
 		target := ast.Unparen(lhs)
+		if t := l.info.TypeOf(lhs); typeParam(t) != nil {
+			l.emit(&SetPtr{l.address(target), x, l.boxFlag(t)})
+			return
+		}
 		if star, ok := target.(*ast.StarExpr); ok {
 			target = star.X
 		}
@@ -910,7 +942,7 @@ func (l *lower) returnStmt(s *ast.ReturnStmt) {
 	switch {
 	case ctx.jsArgs != nil:
 		if len(s.Results) == 1 && !l.info.Types[s.Results[0]].IsNil() {
-			x = l.expr(s.Results[0])
+			x = l.jsArg(s.Results[0])
 		}
 	case len(s.Results) == 0:
 		if len(ctx.results) > 0 && ctx.defers == nil {
@@ -940,7 +972,16 @@ func (l *lower) returnStmt(s *ast.ReturnStmt) {
 	case ctx.defers.result != nil:
 		l.emit(&Assign{Op: "=", Target: &LocalRef{ctx.defers.result}, X: x})
 	case len(ctx.results) == 1:
-		l.emit(&Assign{Op: "=", Target: l.resultTarget(ctx.results[0]), X: x})
+		l.setResult(ctx.results[0], x)
+	case slices.ContainsFunc(ctx.results, l.pointedTo):
+		d := &Destructure{X: x}
+		for range ctx.results {
+			d.Locals = append(d.Locals, &Local{Name: "$r"})
+		}
+		l.emit(d)
+		for i, v := range ctx.results {
+			l.setResult(v, &LocalRef{d.Locals[i]})
+		}
 	case len(ctx.results) > 1:
 		a := &AssignTuple{X: x}
 		for _, v := range ctx.results {
@@ -956,6 +997,25 @@ func (l *lower) resultTarget(v *types.Var) Expr {
 		ref.Local.Reassigned = true
 	}
 	return x
+}
+
+// pointedTo reports whether assigning to v must change the object it holds,
+// because a pointer to v could be that object.
+func (l *lower) pointedTo(v *types.Var) bool {
+	vi := l.vars[v]
+	return vi != nil && vi.addrTaken && (!l.needsBox(v.Type()) || l.anyPointer(v.Type()))
+}
+
+// setResult assigns to a named result.
+func (l *lower) setResult(v *types.Var, x Expr) {
+	switch {
+	case !l.pointedTo(v):
+		l.emit(&Assign{Op: "=", Target: l.resultTarget(v), X: x})
+	case l.anyPointer(v.Type()):
+		l.emit(&SetPtr{l.varRef(v).(*Deref).X, x, l.boxFlag(v.Type())})
+	default:
+		l.emit(&Replace{l.varRef(v), x})
+	}
 }
 
 // forwardResults lowers return f(), where f has several results.
@@ -1134,12 +1194,13 @@ func (l *lower) rangeStmt(s *ast.RangeStmt) {
 		vi := l.vars[v]
 		if vi != nil && (vi.addrTaken && l.needsBox(v.Type()) || l.copied(v.Type()) && !l.canAlias(v, s.X, s)) {
 			local := l.declare(v)
-			in := &Local{Name: v.Name()}
+			in := &Local{Name: v.Name(), Pos: v.Pos()}
 			var x Expr = &LocalRef{in}
 			if l.copied(v.Type()) {
 				x = &Copy{x, v.Type()}
 				l.owned[v] = true
 			}
+			l.sharedBox(local)
 			start = append(start, &Declare{Locals: []*Local{local}, Inits: []Expr{l.boxed(local, x)}})
 			return in
 		}
@@ -1510,6 +1571,7 @@ func (l *lower) typeSwitch(s *ast.TypeSwitchStmt) {
 					value = &Copy{value, v.Type()}
 				}
 				local := l.declare(v)
+				l.sharedBox(local)
 				l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{l.boxed(local, value)}})
 			}
 		}
@@ -1688,6 +1750,7 @@ func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.St
 		d := &Declare{}
 		add := func(v *types.Var, x Expr) {
 			local := l.declare(v)
+			l.sharedBox(local)
 			d.Locals = append(d.Locals, local)
 			d.Inits = append(d.Inits, l.boxed(local, x))
 		}

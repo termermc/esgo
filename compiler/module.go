@@ -135,7 +135,7 @@ func (p *Program) generate(roots []*source) (*Result, int, error) {
 			continue
 		}
 		maps.Copy(used, o.polyfills)
-		out.Files = append(out.Files, File{Path: g.path, Package: pkg.path, Code: o.code})
+		out.Files = append(out.Files, File{Path: g.path, Package: pkg.path, Code: o.code, SourceMap: o.sourceMap})
 	}
 	if len(used) > 0 {
 		out.Files = append(out.Files, File{Path: polyfillPath, Code: polyfillFile(used)})
@@ -153,7 +153,8 @@ type item struct {
 	blank bool // put an empty line before it
 }
 
-func (g *gen) module(paths map[string]string) string {
+// module returns the text of the module, and its source map.
+func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 	pr := g.pruner
 	var funcs, consts, vars []*Decl
 	for _, d := range g.pkg.decls {
@@ -309,6 +310,7 @@ func (g *gen) module(paths map[string]string) string {
 	add := func(s js.Stmt, blank bool) { body = append(body, item{s, blank}) }
 	for i, d := range consts {
 		s := js.Stmt(js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: js.Ident{Name: g.names[d.Sym]}, Init: g.expr(d.Init)}}})
+		s = js.StmtWithLoc(s, int(d.NamePos))
 		if exportName(d.Sym) {
 			s = js.ExportDecl{Decl: s}
 		}
@@ -325,7 +327,7 @@ func (g *gen) module(paths map[string]string) string {
 		}
 	}
 	for i, d := range vars {
-		add(g.variable(d, exportName), i == 0)
+		add(js.StmtWithLoc(g.variable(d, exportName), int(d.NamePos)), i == 0)
 	}
 
 	// Each class goes after its type's last method.
@@ -369,7 +371,12 @@ func (g *gen) module(paths map[string]string) string {
 		}
 		at := len(body)
 		emitLoose(int(d.Pos))
-		add(g.function(g.names[d.Sym], d.Func, exportName(d.Sym)), blank || len(body) > at)
+		f := g.function(g.names[d.Sym], d.Func, exportName(d.Sym))
+		f.Loc, f.NameAt = js.Loc{At: int(d.Pos)}, int(d.NamePos)
+		if d.Name != f.Name {
+			f.Orig = d.Name
+		}
+		add(f, blank || len(body) > at)
 		blank = false
 		for _, ti := range after[d] {
 			for _, s := range g.typeDecls(ti, exportName) {
@@ -434,7 +441,11 @@ func (g *gen) module(paths map[string]string) string {
 		}
 		out = append(out, it.stmt)
 	}
-	return js.Print(out)
+	code, marks := js.Print(out)
+	if !g.cfg.SourceMaps || code == "" {
+		return code, ""
+	}
+	return code + "//# sourceMappingURL=" + path.Base(g.path) + ".map\n", g.sourceMap(marks)
 }
 
 // implied returns the globals and polyfills that generating a node adds.
@@ -448,6 +459,15 @@ func (g *gen) implied(n any) []string {
 		}
 		return []string{"Math"}
 	case *Replace:
+		return []string{"Object"}
+	case *ToPtr, *Deref:
+		if name := ptrPolyfill(n); name != "" {
+			return []string{name}
+		}
+	case *SetPtr:
+		if name := ptrPolyfill(n); name != "" {
+			return []string{name}
+		}
 		return []string{"Object"}
 	case *Panic:
 		return []string{"GoPanic"}
@@ -466,6 +486,10 @@ func (g *gen) implied(n any) []string {
 	case *Bounded:
 		if g.cfg.Development {
 			return []string{"at"}
+		}
+	case *JSArg:
+		if g.cfg.Development {
+			return []string{"noMaps"}
 		}
 	case *TypeAssert:
 		if g.cfg.Development {
@@ -729,6 +753,9 @@ func (g *gen) typeDecls(ti *TypeInfo, exportName func(*Sym) bool) []js.Stmt {
 	}
 	if g.pruner.live[ti] {
 		out = append(out, g.function(g.names[ti.fromJSON.Sym], ti.fromJSON.Func, g.exportsHelper(ti.Sym.Name+"_fromJSON")))
+	}
+	for i := range out {
+		out[i] = js.StmtWithLoc(out[i], int(ti.Pos))
 	}
 	return out
 }

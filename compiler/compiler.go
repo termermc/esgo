@@ -21,6 +21,8 @@ type Config struct {
 	Tags []string
 	// Development adds runtime checks, and keeps code that is not used.
 	Development bool
+	// SourceMaps adds source maps to the output.
+	SourceMaps bool
 	// External maps package paths to module URLs. These packages are imported
 	// from there instead of being compiled.
 	External map[string]string
@@ -42,6 +44,9 @@ type File struct {
 	// the polyfill file.
 	Package string
 	Code    string
+	// SourceMap is a source map in JSON, or empty. The code refers to it by the
+	// module's file name with .map added.
+	SourceMap string
 }
 
 // Diagnostic is a problem in the source code.

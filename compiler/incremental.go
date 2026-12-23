@@ -121,6 +121,7 @@ func (c *Compiler) reset() {
 	c.program = &Program{
 		loader: l, syms: map[string]*Sym{}, types: map[string]*TypeInfo{}, facts: map[string]*FuncFacts{},
 		directives: map[string]map[string]bool{}, methods: map[*types.Func]map[string]bool{},
+		addrTypes: map[string]map[string]bool{},
 	}
 	c.std = importer.ForCompiler(l.fset, "gc", func(path string) (io.ReadCloser, error) {
 		if c.exports[path] == "" {
@@ -414,6 +415,7 @@ func (c *Compiler) checkPackage(l *listing, u *unit, m *pkgMeta, key string) {
 		parsed[name] = p
 		u.errs = append(u.errs, p.errs...)
 		s.files = append(s.files, p.file)
+		s.texts = append(s.texts, f.data)
 	}
 	// forget removes the positions of files that are not used anymore.
 	forget := func(files, keep map[string]*parsedFile) {

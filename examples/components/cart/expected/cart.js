@@ -1,7 +1,30 @@
-import * as ui from "../../../ui/ui.js"
+import * as ui from "./pkg.termer.net/esgo/examples/ui.js"
 
 const canUndo = "undo"
 const restoring = "restoring"
+
+function Item_fromJSON(m, v) {
+  if (v.ID != null) {
+    m.ID = v.ID
+  }
+  if (v.Title != null) {
+    m.Title = v.Title
+  }
+  if (v.Cents != null) {
+    m.Cents = v.Cents
+  }
+  if (v.Quantity != null) {
+    m.Quantity = v.Quantity
+  }
+  return m
+}
+
+function Props_fromJSON(m, v) {
+  if (v.Items != null) {
+    m.Items = v.Items.map((x) => Item_fromJSON({ ID: 0, Title: "", Cents: 0, Quantity: 0 }, x))
+  }
+  return m
+}
 
 function removal_stop(r) {
   if (r.timer != null) {
@@ -46,7 +69,7 @@ export function Cart(h) {
     failed = false
     ui.Handle_Update(h)
 
-    const err = await ui.Handle_Submit(h, "DELETE", "/cart/" + String(item.ID))
+    const err = await ui.Handle_Submit(h, "DELETE", "/cart/" + String(item.ID), () => ({ Items: [] }), Props_fromJSON, false)
     if (err != null && ctx.Err() == null) {
       removal_stop(r)
       removed.delete(item.ID)
@@ -59,7 +82,7 @@ export function Cart(h) {
     removal_stop(r)
     r.phase = restoring
     ui.Handle_Update(h)
-    const err = await ui.Handle_Submit(h, "PUT", "/cart/" + String(r.item.ID))
+    const err = await ui.Handle_Submit(h, "PUT", "/cart/" + String(r.item.ID), () => ({ Items: [] }), Props_fromJSON, false)
     removed.delete(r.item.ID)
     failed = err != null
     ui.Handle_Update(h)

@@ -2,10 +2,12 @@ package compiler
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,6 +24,7 @@ func writeResult(t *testing.T, dir string, res *Result) {
 		if err := os.WriteFile(path, []byte(f.Code), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		writeMap(t, path, f.SourceMap)
 	}
 }
 
@@ -67,31 +70,33 @@ func TestRun(t *testing.T) {
 }
 
 // TestErrors checks that esgo reports exactly the errors in the want comments of
-// testdata/errors.
+// testdata/errors and testdata/jserrors.
 func TestErrors(t *testing.T) {
-	src, err := os.ReadFile("testdata/errors/errors.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wants := map[int]string{}
-	for i, line := range strings.Split(string(src), "\n") {
-		if _, want, ok := strings.Cut(line, "// want \""); ok {
-			wants[i+1] = strings.TrimSuffix(want, "\"")
+	for _, name := range []string{"errors", "jserrors"} {
+		src, err := os.ReadFile("testdata/" + name + "/errors.go")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	_, err = Compile(Config{}, "./testdata/errors")
-	var errs Errors
-	if !errors.As(err, &errs) {
-		t.Fatalf("got %v, want compile errors", err)
-	}
-	for _, e := range errs {
-		if want := wants[e.Pos.Line]; e.Message != want {
-			t.Errorf("%s\nwant %q", e, want)
+		wants := map[int]string{}
+		for i, line := range strings.Split(string(src), "\n") {
+			if _, want, ok := strings.Cut(line, "// want \""); ok {
+				wants[i+1] = strings.TrimSuffix(want, "\"")
+			}
 		}
-		delete(wants, e.Pos.Line)
-	}
-	for line, want := range wants {
-		t.Errorf("errors.go:%d: no error %q", line, want)
+		_, err = Compile(Config{}, "./testdata/"+name)
+		var errs Errors
+		if !errors.As(err, &errs) {
+			t.Fatalf("got %v, want compile errors", err)
+		}
+		for _, e := range errs {
+			if want := wants[e.Pos.Line]; e.Message != want {
+				t.Errorf("%s\nwant %q", e, want)
+			}
+			delete(wants, e.Pos.Line)
+		}
+		for line, want := range wants {
+			t.Errorf("%s/errors.go:%d: no error %q", name, line, want)
+		}
 	}
 }
 
@@ -140,6 +145,41 @@ func BenchmarkCompile(b *testing.B) {
 	for b.Loop() {
 		if _, err := Compile(Config{}, "./testdata/run/library"); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// TestJSArgs checks how values are passed to JavaScript. Only development builds
+// find maps whose type is not known at compile time.
+func TestJSArgs(t *testing.T) {
+	const want = `literal {"method":"GET","a-b":true,"in":{"x":[1,{"y":2}]}}
+computed {"k":1}
+proto true
+variable {"a":1,"b":null}
+nil {}
+named {"a":"x"}
+structs {"p":{"X":1}}
+map true 1
+nil map true
+dynamic %[1]t
+in a slice %[1]t
+in an object %[1]t
+returned %[1]t
+`
+	for _, dev := range []bool{false, true} {
+		res, err := Compile(Config{Development: dev}, "./testdata/jsargs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		writeResult(t, out, res)
+		got, err := exec.Command("node", filepath.Join(out, "main.js")).CombinedOutput()
+		if want := fmt.Sprintf(want, dev); err != nil || string(got) != want {
+			t.Errorf("development %t: %v\n%s\nwant\n%s", dev, err, got, want)
+		}
+		main := res.Files[slices.IndexFunc(res.Files, func(f File) bool { return f.Path == "main.js" })].Code
+		if literal := `{ method: "GET", "a-b": true, in: { x: [1, { y: 2 }] } }`; !strings.Contains(main, literal) {
+			t.Errorf("development %t: no object literal in\n%s", dev, main)
 		}
 	}
 }

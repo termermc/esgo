@@ -4,6 +4,11 @@
 // broke lines, so that the output resembles it.
 package js
 
+// Loc is where a node comes from in the source. 0 means that it is not known.
+type Loc struct{ At int }
+
+func (l Loc) loc() int { return l.At }
+
 // Expr is a JavaScript expression.
 type Expr interface{ prec() int }
 
@@ -45,42 +50,61 @@ func (l List) nl(i int) bool { return i < len(l.NL) && l.NL[i] }
 func Args(items ...Expr) List { return List{Items: items} }
 
 type (
-	// Ident is a name.
-	Ident struct{ Name string }
+	// Ident is a name. Orig is its name in the source, if that is different.
+	Ident struct {
+		Loc
+		Name, Orig string
+	}
 	// Lit is literal source text, such as a number.
 	Lit struct{ Text string }
 	// Str is a string literal.
 	Str struct{ Value string }
 	// Member is X.Name, or X?.Name.
 	Member struct {
+		Loc
 		X        Expr
 		Name     string
 		Optional bool
 	}
 	// Index is X[I].
-	Index struct{ X, I Expr }
+	Index struct {
+		Loc
+		X, I Expr
+	}
 	// Call is Fun(Args), or new Fun(Args).
 	Call struct {
-		Fun  Expr
-		Args List
-		New  bool
+		Loc
+		// FunAt is where the name of the called function is.
+		FunAt int
+		Fun   Expr
+		Args  List
+		New   bool
 	}
 	// Unary is a prefix operator, including await and typeof.
 	Unary struct {
+		Loc
 		Op string
 		X  Expr
 	}
 	// Binary is an infix operator.
 	Binary struct {
+		Loc
 		Op   string
 		X, Y Expr
 	}
 	// Cond is Test ? A : B.
-	Cond struct{ Test, A, B Expr }
+	Cond struct {
+		Loc
+		Test, A, B Expr
+	}
 	// Array is an array literal. Nil items are holes, used in patterns.
-	Array struct{ List List }
+	Array struct {
+		Loc
+		List List
+	}
 	// Object is an object literal.
 	Object struct {
+		Loc
 		Props []Prop
 		NL    []bool
 		Close bool
@@ -89,6 +113,7 @@ type (
 	Spread struct{ X Expr }
 	// Arrow is an arrow function. If Expr is set, it is the whole body.
 	Arrow struct {
+		Loc
 		Params  []Param
 		Expr    Expr
 		Body    []Stmt
@@ -108,7 +133,9 @@ type Prop struct {
 
 // Param is a function parameter.
 type Param struct {
+	Loc
 	Name string
+	Orig string // its name in the source, if that is different
 	Rest bool
 }
 
@@ -158,6 +185,7 @@ func (b Binary) prec() int {
 type (
 	// VarDecl declares variables: const a = 1, b = 2.
 	VarDecl struct {
+		Loc
 		Kind  string
 		Decls []Declarator
 	}
@@ -165,23 +193,30 @@ type (
 	Declarator struct{ Target, Init Expr }
 	// Assign is X Op Y, where Op is = or a compound assignment.
 	Assign struct {
+		Loc
 		Op   string
 		X, Y Expr
 	}
 	// Update is X++ or X--.
 	Update struct {
+		Loc
 		Op string
 		X  Expr
 	}
 	// ExprStmt evaluates X.
-	ExprStmt struct{ X Expr }
+	ExprStmt struct {
+		Loc
+		X Expr
+	}
 	// If is an if statement. Else is nil, an *If in a one-element list, or a block.
 	If struct {
+		Loc
 		Cond       Expr
 		Then, Else []Stmt
 	}
 	// For is a three-clause loop. All clauses are optional.
 	For struct {
+		Loc
 		Init Stmt
 		Cond Expr
 		Post Stmt
@@ -189,6 +224,7 @@ type (
 	}
 	// ForOf is for (const Target of X).
 	ForOf struct {
+		Loc
 		Kind      string
 		Target, X Expr
 		Await     bool
@@ -196,11 +232,13 @@ type (
 	}
 	// While is a while loop.
 	While struct {
+		Loc
 		Cond Expr
 		Body []Stmt
 	}
 	// Switch is a switch statement.
 	Switch struct {
+		Loc
 		Tag   Expr
 		Cases []Case
 	}
@@ -212,20 +250,34 @@ type (
 		Block bool
 	}
 	// Return is a return statement. X may be nil.
-	Return struct{ X Expr }
+	Return struct {
+		Loc
+		X Expr
+	}
 	// Branch is break or continue, with an optional label.
-	Branch struct{ Kind, Label string }
+	Branch struct {
+		Loc
+		Kind, Label string
+	}
 	// Labeled is a labeled statement.
 	Labeled struct {
+		Loc
 		Label string
 		Body  Stmt
 	}
 	// Block is a braced block.
-	Block struct{ Body []Stmt }
+	Block struct {
+		Loc
+		Body []Stmt
+	}
 	// Throw is a throw statement.
-	Throw struct{ X Expr }
+	Throw struct {
+		Loc
+		X Expr
+	}
 	// Try is a try statement. Catch and Finally are optional.
 	Try struct {
+		Loc
 		Body    []Stmt
 		Catch   []Stmt
 		Var     string
@@ -233,7 +285,10 @@ type (
 	}
 	// Func is a function declaration.
 	Func struct {
+		Loc
 		Name    string
+		Orig    string // its name in the source, if that is different
+		NameAt  int    // where the name is
 		Params  []Param
 		Body    []Stmt
 		Async   bool
@@ -242,6 +297,7 @@ type (
 	}
 	// Class is a class with a constructor that assigns its fields, and methods.
 	Class struct {
+		Loc
 		Name    string
 		Fields  []string
 		Methods []Func
@@ -285,3 +341,103 @@ func (Import) stmt()     {}
 func (ExportDecl) stmt() {}
 func (Raw) stmt()        {}
 func (Blank) stmt()      {}
+
+// WithLoc returns e with a source position. Literals do not keep one.
+func WithLoc(e Expr, at int) Expr {
+	loc := Loc{at}
+	switch e := e.(type) {
+	case Ident:
+		e.Loc = loc
+		return e
+	case Member:
+		e.Loc = loc
+		return e
+	case Index:
+		e.Loc = loc
+		return e
+	case Call:
+		e.Loc = loc
+		return e
+	case Unary:
+		e.Loc = loc
+		return e
+	case Binary:
+		e.Loc = loc
+		return e
+	case Cond:
+		e.Loc = loc
+		return e
+	case Array:
+		e.Loc = loc
+		return e
+	case Object:
+		e.Loc = loc
+		return e
+	case Arrow:
+		e.Loc = loc
+		return e
+	}
+	return e
+}
+
+// StmtWithLoc returns s with a source position.
+func StmtWithLoc(s Stmt, at int) Stmt {
+	loc := Loc{at}
+	switch s := s.(type) {
+	case VarDecl:
+		s.Loc = loc
+		return s
+	case Assign:
+		s.Loc = loc
+		return s
+	case Update:
+		s.Loc = loc
+		return s
+	case ExprStmt:
+		s.Loc = loc
+		return s
+	case If:
+		s.Loc = loc
+		return s
+	case For:
+		s.Loc = loc
+		return s
+	case ForOf:
+		s.Loc = loc
+		return s
+	case While:
+		s.Loc = loc
+		return s
+	case Switch:
+		s.Loc = loc
+		return s
+	case Return:
+		s.Loc = loc
+		return s
+	case Branch:
+		s.Loc = loc
+		return s
+	case Labeled:
+		s.Loc = loc
+		return s
+	case Block:
+		s.Loc = loc
+		return s
+	case Throw:
+		s.Loc = loc
+		return s
+	case Try:
+		s.Loc = loc
+		return s
+	case Func:
+		s.Loc = loc
+		return s
+	case Class:
+		s.Loc = loc
+		return s
+	case ExportDecl:
+		s.Decl = StmtWithLoc(s.Decl, at)
+		return s
+	}
+	return s
+}

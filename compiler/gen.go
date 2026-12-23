@@ -60,7 +60,28 @@ func (g *gen) local(l *Local) string {
 	return l.JS
 }
 
+// localIdent returns the name of a local variable where it is declared.
+func (g *gen) localIdent(l *Local) js.Ident {
+	id := js.Ident{Loc: js.Loc{At: int(l.Pos)}, Name: g.local(l)}
+	if l.Pos.IsValid() && l.Name != id.Name {
+		id.Orig = l.Name
+	}
+	return id
+}
+
 func (g *gen) expr(e Expr) js.Expr {
+	x := g.exprFrom(e)
+	if o, ok := g.origin(e); ok {
+		x = js.WithLoc(x, int(o.pos))
+		if c, ok := x.(js.Call); ok && !c.New {
+			c.FunAt = int(o.fun)
+			x = c
+		}
+	}
+	return x
+}
+
+func (g *gen) exprFrom(e Expr) js.Expr {
 	switch e := e.(type) {
 	case nil:
 		return nil
@@ -73,7 +94,9 @@ func (g *gen) expr(e Expr) js.Expr {
 	case *Undefined:
 		return js.Ident{Name: "undefined"}
 	case *LocalRef:
-		return js.Ident{Name: g.local(e.Local)}
+		id := g.localIdent(e.Local)
+		id.Loc = js.Loc{} // this is not where it is declared
+		return id
 	case *SymRef:
 		return g.ident(e.Sym)
 	case *Global:
@@ -130,6 +153,16 @@ func (g *gen) expr(e Expr) js.Expr {
 		return js.Call{Fun: g.helper(e.Type, "equal"), Args: js.Args(g.expr(e.X), g.expr(e.Y))}
 	case *Box:
 		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X)}}}
+	case *ToPtr:
+		if name := ptrPolyfill(e); name != "" {
+			return js.Call{Fun: g.polyfill(name), Args: js.Args(g.expr(e.X), g.expr(e.Boxed))}
+		}
+		return g.ifBoxed(e.Boxed, &Box{e.X}, e.X)
+	case *Deref:
+		if name := ptrPolyfill(e); name != "" {
+			return js.Call{Fun: g.polyfill(name), Args: js.Args(g.expr(e.X), g.expr(e.Boxed))}
+		}
+		return g.ifBoxed(e.Boxed, &Member{X: e.X, Name: "v"}, e.X)
 	case *FieldPtr:
 		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X), Accessor: true}}}
 	case *ToIface:
@@ -139,6 +172,15 @@ func (g *gen) expr(e Expr) js.Expr {
 		return g.expr(e.X)
 	case *TypeTest:
 		return g.typeTest(e)
+	case *JSArg:
+		x := g.expr(e.X)
+		if !g.cfg.Development {
+			return x
+		}
+		if e.Entries {
+			x = js.Array{List: js.Args(js.Spread{X: x})}
+		}
+		return js.Call{Fun: g.polyfill("noMaps"), Args: js.Args(x)}
 	case *TypeAssert:
 		if g.cfg.Development {
 			return js.Call{Fun: g.polyfill("assertType"), Args: js.Args(g.expr(e.X), g.expr(e.Test), js.Str{Value: e.Name})}
@@ -184,10 +226,49 @@ func repeats(e Expr) bool {
 	return false
 }
 
+// ifBoxed chooses a form for a pointer to a type parameter.
+func (g *gen) ifBoxed(boxed, yes, no Expr) js.Expr {
+	if b, ok := isBool(boxed); ok && b {
+		return g.expr(yes)
+	} else if ok {
+		return g.expr(no)
+	}
+	return js.Cond{Test: g.expr(boxed), A: g.expr(yes), B: g.expr(no)}
+}
+
+// isBool returns the value of x if it is true or false.
+func isBool(x Expr) (value, ok bool) {
+	lit, _ := x.(*Lit)
+	if lit == nil || lit.Text != "true" && lit.Text != "false" {
+		return false, false
+	}
+	return lit.Text == "true", true
+}
+
+// ptrPolyfill returns the polyfill that n needs, if any. Expressions that can be
+// evaluated twice do not need one.
+func ptrPolyfill(n any) string {
+	var x, boxed Expr
+	name := ""
+	switch n := n.(type) {
+	case *ToPtr:
+		x, boxed, name = n.X, n.Boxed, "toPtr"
+	case *Deref:
+		x, boxed, name = n.X, n.Boxed, "getPtr"
+	case *SetPtr:
+		boxed, name = n.Boxed, "setPtr"
+	}
+	if _, known := isBool(boxed); known || x != nil && (repeats(x) || isConstant(x)) {
+		return ""
+	}
+	return name
+}
+
 func (g *gen) params(f *Func) []js.Param {
 	out := make([]js.Param, len(f.Params))
 	for i, p := range f.Params {
-		out[i] = js.Param{Name: g.local(p), Rest: f.Rest && i == len(f.Params)-1}
+		id := g.localIdent(p)
+		out[i] = js.Param{Loc: id.Loc, Name: id.Name, Orig: id.Orig, Rest: f.Rest && i == len(f.Params)-1}
 	}
 	return out
 }
@@ -372,6 +453,16 @@ func one(s []js.Stmt) js.Stmt {
 }
 
 func (g *gen) stmt(s Stmt) []js.Stmt {
+	out := g.stmtFrom(s)
+	if o, ok := g.origin(s); ok {
+		for i := range out {
+			out[i] = js.StmtWithLoc(out[i], int(o.pos))
+		}
+	}
+	return out
+}
+
+func (g *gen) stmtFrom(s Stmt) []js.Stmt {
 	switch s := s.(type) {
 	case *Blank:
 		return []js.Stmt{js.Blank{}}
@@ -382,7 +473,7 @@ func (g *gen) stmt(s Stmt) []js.Stmt {
 			if l.Reassigned && !l.Boxed {
 				kind = "let"
 			}
-			d := js.Declarator{Target: js.Ident{Name: g.local(l)}}
+			d := js.Declarator{Target: g.localIdent(l)}
 			if s.Inits[i] != nil {
 				d.Init = g.expr(s.Inits[i])
 			}
@@ -412,6 +503,13 @@ func (g *gen) stmt(s Stmt) []js.Stmt {
 			items = append(items, g.expr(t))
 		}
 		return []js.Stmt{js.Assign{Op: "=", X: js.Array{List: js.Args(items...)}, Y: g.expr(s.X)}}
+	case *SetPtr:
+		if boxed, ok := isBool(s.Boxed); ok && boxed {
+			return g.stmtFrom(&Assign{Op: "=", Target: &Member{X: s.Ptr, Name: "v"}, X: s.X})
+		} else if ok {
+			return g.stmtFrom(&Replace{s.Ptr, s.X})
+		}
+		return []js.Stmt{js.ExprStmt{X: js.Call{Fun: g.polyfill(ptrPolyfill(s)), Args: js.Args(g.expr(s.Ptr), g.expr(s.X), g.expr(s.Boxed))}}}
 	case *Replace:
 		return []js.Stmt{js.ExprStmt{X: js.Call{
 			Fun: js.Member{X: js.Ident{Name: "Object"}, Name: "assign"}, Args: js.Args(g.expr(s.Target), g.expr(s.X)),
@@ -463,7 +561,7 @@ func (g *gen) stmt(s Stmt) []js.Stmt {
 		if s.Tuple {
 			out.Target = g.pattern(s.Locals)
 		} else {
-			out.Target = js.Ident{Name: g.local(s.Locals[0])}
+			out.Target = g.localIdent(s.Locals[0])
 		}
 		return []js.Stmt{out}
 	case *Switch:
@@ -523,7 +621,7 @@ func (g *gen) pattern(locals []*Local) js.Expr {
 	items := make([]js.Expr, len(locals))
 	for i, l := range locals {
 		if l != nil {
-			items[i] = js.Ident{Name: g.local(l)}
+			items[i] = g.localIdent(l)
 		}
 	}
 	for len(items) > 0 && items[len(items)-1] == nil {

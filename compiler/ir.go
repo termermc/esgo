@@ -23,6 +23,8 @@ type Local struct {
 	Boxed bool
 	// Reassigned variables are declared with let.
 	Reassigned bool
+	// Pos is where it is declared, unless it is not in the source.
+	Pos token.Pos
 	// JS is the final name, set when generating.
 	JS string
 }
@@ -91,6 +93,13 @@ type (
 		X, I    Expr
 		Checked bool
 	}
+	// JSArg is a value passed to JavaScript that could be a Go map, which is an
+	// error in development builds. With Entries, X is a map whose values are
+	// checked instead.
+	JSArg struct {
+		X       Expr
+		Entries bool
+	}
 	// Bounded is the index I. It is tested against the length of X in
 	// development builds.
 	Bounded struct{ I, X Expr }
@@ -144,6 +153,11 @@ type (
 	Box struct{ X Expr }
 	// FieldPtr is a pointer to a field or element of a primitive type.
 	FieldPtr struct{ X Expr }
+	// ToPtr, Deref, and SetPtr are for pointers to a type parameter. Boxed is
+	// whether they are boxes, or the object itself. It is a hidden argument, or a
+	// literal after inlining. ToPtr makes a pointer to a variable that holds X.
+	ToPtr struct{ X, Boxed Expr }
+	Deref struct{ X, Boxed Expr }
 	// ToIface converts a concrete value to an interface.
 	ToIface struct {
 		X    Expr
@@ -212,6 +226,8 @@ type (
 	}
 	// Replace replaces the contents of a struct: *p = v.
 	Replace struct{ Target, X Expr }
+	// SetPtr changes the variable that Ptr, a pointer to a type parameter, refers to.
+	SetPtr struct{ Ptr, X, Boxed Expr }
 	// IncDec is X++ or X--.
 	IncDec struct {
 		Op string
@@ -284,9 +300,11 @@ type (
 
 // Decl is a package-level declaration in the IR.
 type Decl struct {
-	Sym  *Sym
-	Pos  token.Pos
-	Line int
+	Sym     *Sym
+	Name    string // of functions, as in Go: Type.Method
+	NamePos token.Pos
+	Pos     token.Pos
+	Line    int
 
 	// Func is set for functions, and Init for variables and constants.
 	Func *Func

@@ -15,6 +15,12 @@ var bitwise = map[string]bool{"&": true, "|": true, "^": true, "<<": true, ">>":
 
 // expr lowers an expression, without copying its value.
 func (l *lower) expr(e ast.Expr) Expr {
+	x := l.exprAt(e)
+	l.from(x, e)
+	return x
+}
+
+func (l *lower) exprAt(e ast.Expr) Expr {
 	e = ast.Unparen(e)
 	if x := l.held[e]; x != nil {
 		return x
@@ -67,6 +73,9 @@ func (l *lower) expr(e ast.Expr) Expr {
 
 // deref returns the value that a pointer refers to.
 func (l *lower) deref(x Expr, elem types.Type) Expr {
+	if l.anyPointer(elem) {
+		return &Deref{x, l.boxFlag(elem)}
+	}
 	if l.needsBox(elem) {
 		return &Member{X: x, Name: "v"}
 	}
@@ -159,15 +168,18 @@ func (l *lower) store(e ast.Expr, t types.Type) Expr {
 		return x
 	}
 	if typeParam(from) != nil {
-		if !l.isFresh(e) {
+		if !l.isFresh(e) && !l.keptOnce(e) {
 			if facts, i := l.tparamIndex(from); facts != nil {
 				l.setInt(facts.Stores, i)
 			}
 		}
 	} else if l.copied(from) && !l.isFresh(e) && !l.movable(e) {
 		x = &Copy{x, from}
+		l.from(x, e)
 	}
-	return l.convert(e, x, t)
+	x = l.convert(e, x, t)
+	l.from(x, e)
+	return x
 }
 
 // value is like store, for places that a generic function does not keep.
@@ -249,6 +261,12 @@ func (l *lower) toIface(n ast.Node, x Expr, from, to types.Type) Expr {
 		return x
 	}
 	elem, isPtr := deref(from)
+	if isPtr && typeParam(elem) != nil {
+		if facts, i := l.tparamIndex(elem); facts != nil {
+			l.setInt(facts.Boxes, i)
+		}
+		return x
+	}
 	if l.structType(elem) != nil {
 		if namedType(elem) == nil {
 			return x
@@ -504,6 +522,9 @@ func (l *lower) checkStd(n ast.Node, fn *types.Func) bool {
 	if s != nil && !s.std {
 		return true
 	}
+	if recv := fn.Signature().Recv(); recv != nil && isInterface(recv.Type()) && (s == nil || recvNamed(fn) == nil) {
+		return true // it can only have types that are supported
+	}
 	if s != nil {
 		if recv := recvNamed(fn); recv != nil {
 			if t, ok := s.types.Scope().Lookup(recv.Obj().Name()).(*types.TypeName); ok {
@@ -702,38 +723,43 @@ func (l *lower) address(e ast.Expr) Expr {
 		return l.expr(e)
 	}
 	if lit, ok := e.(*ast.CompositeLit); ok {
-		return &Box{l.expr(lit)}
+		return l.toPtr(l.expr(lit), t)
 	}
 	switch e := e.(type) {
 	case *ast.Ident:
 		v := l.info.ObjectOf(e).(*types.Var)
-		if m, ok := l.varRef(v).(*Member); ok && m.Name == "v" {
-			return m.X
+		switch x := l.varRef(v).(type) {
+		case *Member:
+			if x.Name == "v" {
+				return x.X
+			}
+		case *Deref:
+			return x.X
 		}
-		return &FieldPtr{l.varRef(v)}
+		return l.fieldPtr(l.varRef(v), t)
 	case *ast.StarExpr:
 		return l.expr(e.X)
 	case *ast.SelectorExpr:
 		if l.info.Selections[e] == nil || l.stableObject(e.X) {
-			return &FieldPtr{l.expr(e)}
+			return l.fieldPtr(l.expr(e), t)
 		}
 		// The struct is found now: ((x) => ({ get v() { return x.N } }))(p.next)
 		if m, ok := l.expr(e).(*Member); ok {
 			x := &Local{Name: "x"}
 			return &Call{
-				Fun:  &Func{Params: []*Local{x}, OneLine: true, Body: []Stmt{&Return{&FieldPtr{&Member{X: &LocalRef{x}, Name: m.Name}}}}},
+				Fun:  &Func{Params: []*Local{x}, OneLine: true, Body: []Stmt{&Return{l.fieldPtr(&Member{X: &LocalRef{x}, Name: m.Name}, t)}}},
 				Args: []Expr{m.X},
 			}
 		}
 	case *ast.IndexExpr:
 		if l.stableObject(e.X) && l.stable(e.Index) {
-			return &FieldPtr{l.expr(e)}
+			return l.fieldPtr(l.expr(e), t)
 		}
 		if m, ok := l.expr(e).(*Index); ok {
 			s, i := &Local{Name: "s"}, &Local{Name: "i"}
 			return &Call{
 				Fun: &Func{Params: []*Local{s, i}, OneLine: true, Body: []Stmt{&Return{
-					&FieldPtr{&Index{X: &LocalRef{s}, I: &LocalRef{i}, Checked: true}},
+					l.fieldPtr(&Index{X: &LocalRef{s}, I: &LocalRef{i}, Checked: true}, t),
 				}}},
 				Args: []Expr{m.X, m.I},
 			}
@@ -1016,6 +1042,9 @@ func (l *lower) zero(t types.Type, n ast.Node) Expr {
 	if l.isJSValue(t) {
 		return &Undefined{}
 	}
+	if isPromise(t) {
+		return &Null{}
+	}
 	switch u := l.stdType(t).Underlying().(type) {
 	case *types.Basic:
 		switch {
@@ -1152,7 +1181,9 @@ func (l *lower) useType(t types.Type) {
 	ti := l.typeInfo(t)
 	l.pkg.types = append(l.pkg.types, ti)
 	ti.Forwarders = nil
-	ti.fromJSON = nil
+	if ti.decodedIn != l.pkg {
+		ti.fromJSON = nil
+	}
 	named := namedType(t)
 	var this Expr = &Global{"this"}
 	recv := types.Type(types.NewPointer(named))
@@ -1161,7 +1192,7 @@ func (l *lower) useType(t types.Type) {
 		recv = named
 	}
 	outer := l.fn
-	l.fn = &funcCtx{name: "forwarder", facts: &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}}}
+	l.fn = &funcCtx{name: "forwarder", facts: &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}}}
 	for tp := range named.TypeParams().TypeParams() {
 		l.fn.tparams = append(l.fn.tparams, tp)
 	}

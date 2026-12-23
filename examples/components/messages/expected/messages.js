@@ -1,4 +1,4 @@
-import * as ui from "../../../ui/ui.js"
+import * as ui from "./pkg.termer.net/esgo/examples/ui.js"
 import { unmarshal } from "./polyfills.js"
 
 function Message_fromJSON(m, v) {

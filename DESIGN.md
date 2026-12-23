@@ -97,9 +97,10 @@ b.Name = "x"
 - Struct and array map keys are a compile error.
 - Fixed-size arrays are copied like structs, using `[...a]`. Comparing and slicing them is not supported yet.
 - If the program takes the address of a field or element of some struct type, assigning to one replaces its contents using `Object.assign`, so that pointers to it stay valid.
-- Generic functions cannot copy a `T`, since they do not know its type. Returning a `T` is fine, because the caller copies it. Using a copied struct with a function that stores or compares a `T` is an error that suggests pointers or `//js:ref`.
+- Generic functions cannot copy a `T`, since they do not know its type. Returning a `T` is fine, because the caller copies it. The caller also copies an argument if the function keeps it: a nested function or pointer refers to the parameter, or its only use is being stored. Using a copied struct with a function that stores a `T` in any other way, or compares one, is an error that suggests pointers or `//js:ref`.
+- Assigning a `//js:ref` struct to a field or element always replaces the reference, even if something points to the field. It never changes the old struct, which other code could share.
 
-**Known difference.** Generic functions cannot copy a `T`, so one that uses a `T` parameter after calling other code can see changes made to the caller's struct. Nothing reports this.
+**Known difference.** Generic functions cannot copy a `T`, so one that uses a `T` parameter after calling other code can see changes made to the caller's struct, unless the caller copied it because the function keeps it. Nothing reports this.
 
 ### Methods
 
@@ -231,6 +232,32 @@ SayName(user, User_Name)
 - With `//js:inline`, the call becomes a direct `User_Name(user)`.
 - esgo does not emit a copy of the function per type. That would duplicate code, and make a package's output depend on its importers.
 
+**Decided: pointers to a type parameter.** A pointer to a struct or array is the object itself, but any other pointer is a box. A generic function that creates or follows a `*T` cannot know which one it is, so the caller passes that as a hidden argument.
+
+```go
+func Update[T any](v T, f func(*T)) T {
+	f(&v)
+	return v
+}
+```
+
+```js
+function Update(v, f, T_boxed) {
+  const v$1 = T_boxed ? { v } : v
+  f(v$1)
+  return T_boxed ? v$1.v : v$1
+}
+
+Update({ ...user }, (u) => { u.Name = "Ann" }, false)
+```
+
+**Proposed.** Details of this:
+
+- **Automatic inlining:** a function with one tiny statement that needs this argument is inlined without `//js:inline`. `Ptr(5)` becomes `{ v: 5 }`, and `Ptr(user)` becomes `{ ...user }`.
+- **No argument:** functions that only pass a `*T` along do not need it. Neither do those whose constraint allows no structs or arrays, such as `~int | ~float64`.
+- **Copies:** a generic function still cannot copy a `T`, so `*a, *b = *b, *a` is an error if `T` is a struct.
+- **Assigning to fields and elements:** if a package, or one that it imports, takes the address of a field or element of a struct type, then assigning to one changes the existing object instead of replacing it. Otherwise, the pointer would keep the old value.
+
 **Open.** How methods of generic types get their hidden arguments when called through an interface, since the caller does not know the type. For now, storing a type with such a method in an interface is an error.
 
 ### Runtime checks
@@ -293,7 +320,23 @@ SayName(user, User_Name)
 - Integration with the npm ecosystem is not planned.
 - Generic ES module imports may be supported, preferably through a typed `meta` call.
 
-**Proposed.** Packages can be mapped to a URL with the compiler's `External` option. They are type-checked, but imported from there instead of being compiled. The examples use this for `ui`.
+**Proposed.** Packages can be mapped to a URL with the compiler's `External` option. They are type-checked, but imported from there instead of being compiled.
+
+**Decided.** Go maps are always a JavaScript `Map`, and are never converted implicitly when passed to JavaScript.
+
+- `meta.Object(m)` makes a plain object from a map with string keys. A literal becomes an object literal. Maps inside it need their own call.
+- `meta.JSMap(m)` passes the `Map` itself, without a copy.
+- Passing a map in any other way is a compile error. This differs from `syscall/js`, which converts `map[string]any` and panics for other maps.
+
+```go
+fetch.Invoke(url, meta.Object(map[string]any{"method": "PUT"}))
+```
+
+```js
+fetch(url, { method: "PUT" })
+```
+
+**Proposed.** A map in a variable of type `any` can only be found while the program runs. Development builds panic if one is passed to JavaScript, including inside a slice, and production builds do not check. This also applies to a `meta.JSMap` result that was stored in an `any`, so pass it as a `js.Value`.
 
 **Open: the form of ES module imports.** Candidates are a top-level variable, a call inside `init`, or a comment annotation. A top-level variable is recommended because it maps directly to a static import:
 
@@ -337,11 +380,13 @@ func Split(s, sep string) []string {
 
 - User code is type-checked against the real standard library, then compiled against esgo's version of each package. Using something that esgo's version lacks is an error that names it.
 - `strings.Split` and `strings.ReplaceAll` need a separator that is constant and not empty.
-- `json.Unmarshal` only accepts a pointer to a named struct. The compiler generates a decoder for the type. It does not check that JSON values have the right type, and it matches field names by exact case.
+- `json.Unmarshal` only accepts a pointer to a named struct, or to a type parameter that is one. The compiler generates a decoder for the type, and passes it to generic functions as a hidden argument. It does not check that JSON values have the right type, and it matches field names by exact case.
 - `errors.AsType` returns nil when it finds nothing, even if the type is a struct.
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
-Currently implemented, in whole or part: `cmp`, `encoding/json`, `errors`, `math`, `slices`, `strconv`, `strings`, `time`.
+- `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.
+
+Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `errors`, `math`, `slices`, `strconv`, `strings`, `time`.
 
 **Decided.** `fmt` is not supported. It depends on runtime type information, and is a classic cause of bloated WebAssembly builds, which esgo exists to avoid.
 
@@ -382,13 +427,13 @@ A package can still change its own variables, so functions and methods that do s
 
 ## Compiler
 
-**Status.** The compiler works for everything in `examples/`, but is new and unproven. It is in `compiler/`, with a command in `compiler/cmd/esgo`. A small program compiles in about 60 ms, nearly all of it spent in the `go` command and type checking. Not started: incremental compilation, source maps, plugins, and environments beyond a development flag.
+**Status.** The compiler works for everything in `examples/`, but is new and unproven. It is in `compiler/`, with a command in `compiler/cmd/esgo`. A small program compiles in about 60 ms, nearly all of it spent in the `go` command and type checking. Not started: plugins, and environments beyond a development flag.
 
 Anything it cannot translate correctly should be a "not supported yet" error. The known differences are listed in this document.
 
 **Proposed.**
 
-- Load and type-check code with `go/packages` and `go/types`.
+- List packages with `go list`, and type-check them with `go/types`.
 - Take whole packages as input instead of a source string.
 - Work as an embeddable Go library that returns files in memory. A dev server can then compile on demand, and production builds can embed the output.
 - Use golden tests that pair Go input with the exact expected JavaScript.
@@ -442,6 +487,16 @@ Facts about exported functions and types form the package summary used for incre
 - User packages are type-checked by esgo itself. The `go` command only compiles the standard library, whose types come from its build cache.
 - Whole-program analysis may only remove code, such as unused functions. It never changes how the remaining code is generated, so a package's output does not depend on its importers, and production does not behave differently from development. There are two deliberate exceptions: runtime checks, and structs becoming plain objects when none of their methods remain. The program cannot observe the second.
 
+### Source maps
+
+**Proposed.**
+
+- Source maps are optional. `esgo` writes them for development builds, or if `-sourcemap` is set.
+- They map statements, calls, variables, and other expressions. Stack traces have the same Go lines as in native Go. Names that differ in the output, such as `User_Greet` for `User.Greet`, are recorded too.
+- Each source is named `esgo:///` followed by its package path and file name, and its text is included. Maps are then the same on every computer, reveal no local paths, and work without serving Go files.
+- The body of an inlined function is mapped to the call. If it were mapped to the function, moving code in one package would change the output of others.
+- Classes and helper functions, such as `User_copy`, are mapped to the type's declaration. Polyfills have no source map.
+
 ### Environments and plugins
 
 **Decided.** Compilation is customizable through hooks, with Vite's plugins and Environment API as inspiration. Hooks can change the generated JavaScript.
@@ -492,11 +547,20 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - **Await:** `meta.Await` panics if the promise fails, and `meta.TryAwait` returns an error. See `async`.
 - **Async function types:** `//js:async` goes on a named function type, as in `ui.Handler`.
 - **Async local functions:** inference follows a local function variable that is assigned only once. Otherwise, `remove` and `undo` in `cart` would need annotations.
-- **Hidden arguments:** besides zero values and methods, generic functions can need a class to check against (`errors.AsType`) or a JSON decoder (`json.Unmarshal`).
+- **Hidden arguments:** besides zero values and methods, generic functions can need a class to check against (`errors.AsType`), a JSON decoder (`json.Unmarshal`), or whether pointers are boxes (`*T`).
+
+**Proposed.** The `ui` package is a sketch of the framework's components, written in Go for both sides. In the browser, it compares the new content with the old and changes only what differs. Writing it settled these points:
+
+- **Files per platform:** nodes and components are shared code. Only rendering differs, in `native.go` and `browser.go`.
+- **Updates:** `Update` renders in a microtask, so several updates in a row render once. Its promise resolves after the page has changed.
+- **Component identity:** components are the same if their setup function is the same JavaScript function. Children of an element are matched by key, and otherwise by order.
+- **Props:** a component gets new props when its parent renders, and `Submit` replaces them with the server's JSON response.
+- **Hydration:** `Hydrate` keeps the elements that the server rendered. It replaces elements and text that differ, but does not check attributes.
+- **Limits:** no SVG, and moving one item from the start of a list to the end moves all the others instead.
 
 **Open.** Several of these have no good translation yet, and are left for later. The compiler reports an error for each, apart from integer overflow, which is an accepted difference.
 
-- **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a `dom` package with native versions that panic. esgo or the framework needs to provide this.
+- **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a small `dom` package with native versions that panic. esgo or the framework needs to provide this.
 - **Struct arguments in async functions:** a caller could modify a struct while an async function that received it is waiting. The function now copies the struct if it uses it after waiting, so the compile error for this could probably be removed.
 - **`defer` with early returns:** `defer` only shows a return at the end of the function. Returning from the middle needs a labeled block or another form.
 - **Bitwise operations and fixed-size integers:** JavaScript's bitwise operators work on 32 bits, so `1 << 40` is wrong for `int`. Code such as hash functions relies on `uint32` wrapping, which needs `Math.imul` and `>>> 0`.
@@ -512,5 +576,8 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - [ ] Settle the open questions above. Not blocking.
 - [x] Incremental compilation: cache each package's facts and output.
 - [ ] Save the cache to disk, if one-off builds of large programs become too slow.
-- [ ] Source maps.
+- [x] Source maps.
+- [ ] Give the middle of inlined functions their own source position, instead of the call's.
+- [x] Write the browser side of `ui` in Go, and test it in a browser.
+- [x] Support `*T` between generic and other code when `T` is a struct.
 - [ ] `select`, `iter` functions, array comparison and slicing, and more of the standard library.

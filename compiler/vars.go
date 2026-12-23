@@ -20,6 +20,7 @@ type varInfo struct {
 	decl      use
 	assigns   int          // assignments after the declaration, except appends to itself
 	appended  bool         // assigned an append to itself
+	zero      bool         // declared without a value
 	addrTaken bool         // &v, or a pointer method called on v
 	written   bool         // a field or element of v is assigned
 	captured  bool         // used in a nested function
@@ -216,6 +217,7 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 		for i, name := range n.Names {
 			if v, ok := a.info.Defs[name].(*types.Var); ok {
 				a.get(v).decl = a.here(name)
+				a.get(v).zero = len(n.Values) == 0
 				if len(n.Values) == len(n.Names) {
 					a.assign(v, n.Values[i])
 				} else if len(n.Values) > 0 {

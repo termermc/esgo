@@ -9,16 +9,45 @@ import (
 type printer struct {
 	inFor bool // in the parentheses of a for loop
 	strings.Builder
-	depth int
+	depth     int
+	line, col int
+	marks     []Mark
+	fun       int // FunAt of the call whose function is printed next
 }
 
-// Print returns the source text of a module.
-func Print(stmts []Stmt) string {
+// Mark says where the output from a position in it onwards comes from.
+type Mark struct {
+	Line, Col int    // in the output, from 0. Columns count UTF-16 units.
+	At        int    // in the source, or 0 if it does not come from there
+	Name      string // the source's name for what is here, if it is different
+}
+
+// Print returns the source text of a module, and where it comes from.
+func Print(stmts []Stmt) (string, []Mark) {
 	var p printer
 	for _, s := range stmts {
+		if len(p.marks) > 0 {
+			p.mark(NoSource, "") // unless the statement has a position
+		}
 		p.stmt(s)
 	}
-	return p.String()
+	return p.String(), p.marks
+}
+
+// mark records where what is printed next comes from.
+func (p *printer) mark(at int, name string) {
+	if at == 0 {
+		return
+	}
+	if at == NoSource {
+		at = 0
+	}
+	if n := len(p.marks); n > 0 && p.marks[n-1].Line == p.line && p.marks[n-1].Col == p.col {
+		p.marks[n-1].At = at
+		p.marks[n-1].Name = name
+		return
+	}
+	p.marks = append(p.marks, Mark{p.line, p.col, at, name})
 }
 
 // Quote returns s as a JavaScript string literal.
@@ -64,7 +93,31 @@ func IsIdent(s string) bool {
 	return s != ""
 }
 
-func (p *printer) ws(s string) { p.WriteString(s) }
+// NoSource is the position of code that does not come from the source.
+const NoSource = -1
+
+func (p *printer) ws(s string) {
+	p.WriteString(s)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		p.line += strings.Count(s, "\n")
+		p.col = 0
+		s = s[i+1:]
+	}
+	p.col += Width(s)
+}
+
+// Width returns the length of s in UTF-16 units.
+func Width(s string) int {
+	n := len(s)
+	for i := range len(s) {
+		if b := s[i]; b >= 0xf0 {
+			n++ // needs two units
+		} else if b&0xc0 == 0x80 {
+			n-- // not the first byte of a character
+		}
+	}
+	return n
+}
 
 func (p *printer) newline() {
 	p.ws("\n")
@@ -76,15 +129,29 @@ func (p *printer) expr(e Expr, min int) {
 		p.ws("(")
 		defer p.ws(")")
 	}
+	fun := p.fun
+	p.fun = 0
 	switch e := e.(type) {
 	case Ident:
+		p.mark(e.At, e.Orig)
 		p.ws(e.Name)
 	case Lit:
 		p.ws(e.Text)
 	case Str:
 		p.ws(Quote(e.Value))
 	case Member:
+		p.mark(e.At, "")
 		p.callee(e.X)
+		if fun != 0 && IsIdent(e.Name) {
+			// The name after the dot is what stack traces refer to.
+			if e.Optional {
+				p.ws("?")
+			}
+			p.ws(".")
+			p.mark(fun, "")
+			p.ws(e.Name)
+			break
+		}
 		switch {
 		case IsIdent(e.Name) && e.Optional:
 			p.ws("?." + e.Name)
@@ -96,11 +163,13 @@ func (p *printer) expr(e Expr, min int) {
 			p.ws("[" + Quote(e.Name) + "]")
 		}
 	case Index:
+		p.mark(e.At, "")
 		p.callee(e.X)
 		p.ws("[")
 		p.expr(e.I, precSpread)
 		p.ws("]")
 	case Call:
+		p.mark(e.At, "")
 		if e.New {
 			p.ws("new ")
 			if hasCall(e.Fun) {
@@ -111,12 +180,18 @@ func (p *printer) expr(e Expr, min int) {
 				p.expr(e.Fun, precCall)
 			}
 		} else {
+			if _, ok := e.Fun.(Member); ok {
+				p.fun = e.FunAt
+			} else {
+				p.mark(e.FunAt, "")
+			}
 			p.callee(e.Fun)
 		}
 		p.ws("(")
 		p.list(e.Args)
 		p.ws(")")
 	case Unary:
+		p.mark(e.At, "")
 		p.ws(e.Op)
 		if len(e.Op) > 1 {
 			p.ws(" ")
@@ -125,26 +200,31 @@ func (p *printer) expr(e Expr, min int) {
 		}
 		p.expr(e.X, precUnary)
 	case Binary:
+		p.mark(e.At, "")
 		pr := e.prec()
 		p.operand(e.Op, e.X, pr)
 		p.ws(" " + e.Op + " ")
 		p.operand(e.Op, e.Y, pr+1)
 	case Cond:
+		p.mark(e.At, "")
 		p.expr(e.Test, precCond+1)
 		p.ws(" ? ")
 		p.expr(e.A, precAssign)
 		p.ws(" : ")
 		p.expr(e.B, precAssign)
 	case Array:
+		p.mark(e.At, "")
 		p.ws("[")
 		p.list(e.List)
 		p.ws("]")
 	case Object:
+		p.mark(e.At, "")
 		p.object(e)
 	case Spread:
 		p.ws("...")
 		p.expr(e.X, precAssign)
 	case Arrow:
+		p.mark(e.At, "")
 		if e.Async {
 			p.ws("async ")
 		}
@@ -318,6 +398,7 @@ func (p *printer) params(params []Param) {
 		if param.Rest {
 			p.ws("...")
 		}
+		p.mark(param.At, param.Orig)
 		p.ws(param.Name)
 	}
 	p.ws(")")
@@ -413,6 +494,16 @@ func (p *printer) start(e Expr) {
 	if !p.inFor && text != "" && strings.ContainsRune("([`/+-", rune(text[0])) {
 		p.ws(";")
 	}
+	for _, m := range q.marks {
+		if m.Line == 0 {
+			m.Col += p.col
+		}
+		m.Line += p.line
+		if n := len(p.marks); n > 0 && p.marks[n-1].Line == m.Line && p.marks[n-1].Col == m.Col {
+			p.marks = p.marks[:n-1] // of the statement
+		}
+		p.marks = append(p.marks, m)
+	}
 	p.ws(text)
 }
 
@@ -430,6 +521,9 @@ func (p *printer) stmt(s Stmt) {
 
 // inline prints a statement without its indentation or line break.
 func (p *printer) inline(s Stmt) {
+	if l, ok := s.(interface{ loc() int }); ok {
+		p.mark(l.loc(), "")
+	}
 	if simple(s) {
 		p.simple(s)
 		return
@@ -539,7 +633,9 @@ func (p *printer) inline(s Stmt) {
 		if s.Async {
 			p.ws("async ")
 		}
-		p.ws("function " + s.Name)
+		p.ws("function ")
+		p.mark(s.NameAt, s.Orig)
+		p.ws(s.Name)
 		p.params(s.Params)
 		p.ws(" ")
 		p.body(s.Body, s.OneLine)

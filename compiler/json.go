@@ -33,7 +33,9 @@ func (l *lower) fromJSON(t types.Type, n ast.Node) Expr {
 }
 
 func (l *lower) decoder(ti *TypeInfo, t types.Type, n ast.Node) Expr {
-	if ti.fromJSON != nil {
+	// Decoders of this package's types are from an earlier pass unless they were
+	// created in this one, maybe before the type's declaration.
+	if ti.fromJSON != nil && (ti.Sym.Pkg != l.src.path || ti.decodedIn == l.pkg) {
 		return &FromJSON{ti}
 	}
 	if ti.External {
@@ -43,6 +45,7 @@ func (l *lower) decoder(ti *TypeInfo, t types.Type, n ast.Node) Expr {
 	ti.jsonProblems, ti.jsonDeps = nil, nil
 	m, v := &Local{Name: "m"}, &Local{Name: "v"}
 	f := &Func{Params: []*Local{m, v}}
+	ti.decodedIn = l.pkg
 	ti.fromJSON = &Decl{Sym: l.sym(ti.Sym.Pkg, ti.Sym.Name+"_fromJSON", SymFunc, false), Pos: ti.Pos, Func: f}
 	for i := range ti.Struct.NumFields() {
 		field := ti.Struct.Field(i)

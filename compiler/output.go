@@ -13,6 +13,7 @@ type output struct {
 	key       string
 	imports   map[string]string // package path to where it is imported from
 	code      string
+	sourceMap string
 	polyfills map[string]bool
 	uses      map[string]map[string]bool // names it uses from other packages
 }
@@ -42,7 +43,7 @@ func (g *gen) output(paths map[string]string, crossRefs map[string]map[string]bo
 	}
 	g.uses = map[string]map[string]bool{}
 	o := &output{key: key, imports: map[string]string{}}
-	o.code = g.module(paths)
+	o.code, o.sourceMap = g.module(paths)
 	o.polyfills, o.uses = g.polyfills, g.uses
 	for imp := range g.imports {
 		o.imports[imp] = g.importFrom(imp, paths)

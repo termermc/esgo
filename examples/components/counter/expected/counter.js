@@ -1,4 +1,4 @@
-import * as ui from "../../../ui/ui.js"
+import * as ui from "./pkg.termer.net/esgo/examples/ui.js"
 
 export function Counter(h) {
   let count = h.props.InitialCount

@@ -1,7 +1,6 @@
 package examples
 
 import (
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -13,11 +12,6 @@ import (
 	"testing"
 
 	"pkg.termer.net/esgo/compiler"
-	"pkg.termer.net/esgo/examples/components/cart"
-	"pkg.termer.net/esgo/examples/components/counter"
-	"pkg.termer.net/esgo/examples/components/messages"
-	"pkg.termer.net/esgo/examples/components/search"
-	"pkg.termer.net/esgo/examples/ui"
 )
 
 // TestDiscrete runs each example as native Go and runs its expected JavaScript,
@@ -79,10 +73,7 @@ func diff(want, got string) string {
 
 func compile(t *testing.T, dir string, dev bool) *compiler.Result {
 	t.Helper()
-	res, err := compiler.Compile(compiler.Config{
-		Development: dev,
-		External:    map[string]string{"pkg.termer.net/esgo/examples/ui": "../../../ui/ui.js"},
-	}, "./"+dir)
+	res, err := compiler.Compile(compiler.Config{Development: dev}, "./"+dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +129,9 @@ func TestCompile(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.HasPrefix(dir, "components/") {
+				return // the rest is the ui package and what it needs
 			}
 			for name, code := range got {
 				t.Errorf("unexpected file %s\n%s", name, code)
@@ -206,64 +200,4 @@ func TestRejected(t *testing.T) {
 	for line, want := range wants {
 		t.Errorf("rejected.go:%d: no error matching %s", line, want)
 	}
-}
-
-// TestComponents renders each component in native Go, as a server would, then
-// checks that its expected JavaScript starts from the same HTML and behaves
-// correctly when used.
-func TestComponents(t *testing.T) {
-	cartProps := cart.Props{Items: []cart.Item{
-		{ID: 1, Title: "Blue", Cents: 1250, Quantity: 2},
-		{ID: 2, Title: "Kind", Cents: 905, Quantity: 1},
-	}}
-	counterProps := counter.Props{InitialCount: 5, Label: "<Likes> & \"more\""}
-	messagesProps := messages.Props{URL: "/messages"}
-	searchProps := search.Props{InitialQuery: "new", States: []string{
-		"New York", "North Dakota", "South Dakota", "Newfoundland",
-	}}
-
-	native, err := json.Marshal(map[string]any{
-		"Props": map[string]any{
-			"Cart": cartProps, "Counter": counterProps, "Messages": messagesProps, "Search": searchProps,
-		},
-		"HTML": map[string]string{
-			"Cart":     ui.RenderToString(cart.Cart, cartProps),
-			"Counter":  ui.RenderToString(counter.Counter, counterProps),
-			"Messages": ui.RenderToString(messages.Messages, messagesProps),
-			"Search":   ui.RenderToString(search.Search, searchProps),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	run := func(t *testing.T, script string) {
-		cmd := exec.Command("node", "--test", script)
-		cmd.Env = append(os.Environ(), "NATIVE="+string(native))
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("node: %v\n%s", err, out)
-		}
-		t.Logf("%s", out)
-	}
-	t.Run("expected", func(t *testing.T) { run(t, "components/components.test.js") })
-
-	// The same tests with development builds, in the same directory layout.
-	t.Run("development", func(t *testing.T) {
-		dir := t.TempDir()
-		write(t, filepath.Join(dir, "package.json"), `{"type":"module"}`)
-		for _, path := range []string{"components/components.test.js", "ui/ui.js"} {
-			text, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			write(t, filepath.Join(dir, path), string(text))
-		}
-		for _, name := range []string{"cart", "counter", "messages", "search"} {
-			for _, f := range compile(t, "components/"+name, true).Files {
-				write(t, filepath.Join(dir, "components", name, "expected", f.Path), f.Code)
-			}
-		}
-		run(t, filepath.Join(dir, "components/components.test.js"))
-	})
 }

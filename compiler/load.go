@@ -48,7 +48,9 @@ type source struct {
 	// locals numbers types that are declared in functions, since they can have
 	// the same name.
 	locals map[*types.TypeName]int
-	diags  []Diagnostic // problems with directives
+	// texts holds the text of each file, in the order of files.
+	texts [][]byte
+	diags []Diagnostic // problems with directives
 }
 
 // loader holds the packages that are being compiled.
@@ -139,6 +141,7 @@ func (l *loader) loadStd(p string) (*source, error) {
 			return nil, err
 		}
 		s.files = append(s.files, f)
+		s.texts = append(s.texts, data)
 	}
 	if len(s.files) == 0 {
 		return nil, nil

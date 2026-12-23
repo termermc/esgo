@@ -12,6 +12,14 @@ func (e Event) PreventDefault() { js.Value(e).Call("preventDefault") }
 
 type Element js.Value
 
+// ByID returns the element with an ID, which must exist.
+//
+//js:inline
+//js:readonly
+func ByID(id string) Element {
+	return Element(js.Global().Get("document").Call("getElementById", id))
+}
+
 //js:inline
 //js:readonly
 func (e Element) Value() string { return js.Value(e).Get("value").String() }

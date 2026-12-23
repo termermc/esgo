@@ -152,6 +152,26 @@ function divisor(n) {
   if (n === 0) throw new GoPanic("runtime error: integer divide by zero")
   return n
 }`},
+	{"toPtr", nil, `// Returns a pointer to a new variable that holds x. Pointers to structs and
+// arrays are the object itself, so boxed is false.
+function toPtr(x, boxed) {
+  return boxed ? { v: x } : x
+}`},
+	{"getPtr", nil, `// Returns the value that p points to.
+function getPtr(p, boxed) {
+  return boxed ? p.v : p
+}`},
+	{"setPtr", nil, `// Changes the value that p points to.
+function setPtr(p, x, boxed) {
+  if (boxed) p.v = x
+  else Object.assign(p, x)
+}`},
+	{"noMaps", []string{"GoPanic"}, `// Development only: returns x, unless it is or contains a Go map.
+function noMaps(x) {
+  if (x instanceof Map) throw new GoPanic("a Go map was passed to JavaScript; use meta.Object or meta.JSMap")
+  if (Array.isArray(x)) x.forEach(noMaps)
+  return x
+}`},
 	{"assertType", []string{"GoPanic"}, `// Development only: returns value if the type assertion holds.
 function assertType(value, ok, type) {
   if (!ok) throw new GoPanic("interface conversion: value is not " + type)

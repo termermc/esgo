@@ -17,6 +17,7 @@ func main() {
 	dev := flag.Bool("dev", false, "make a development build, with runtime checks and unused code")
 	tags := flag.String("tags", "", "comma-separated build `tags`")
 	watch := flag.Bool("watch", false, "keep running, and compile again when the source code changes")
+	maps := flag.Bool("sourcemap", false, "write source maps, which development builds do unless this is false")
 	external := map[string]string{}
 	flag.Func("external", "import a package from a URL instead of compiling it, as `package=url`", func(s string) error {
 		pkg, url, ok := strings.Cut(s, "=")
@@ -35,38 +36,54 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*out, *dev, *watch, *tags, external); err != nil {
+	setMaps := false
+	flag.Visit(func(f *flag.Flag) { setMaps = setMaps || f.Name == "sourcemap" })
+	if !setMaps {
+		*maps = *dev
+	}
+	cfg := compiler.Config{Development: *dev, SourceMaps: *maps, External: external}
+	if *tags != "" {
+		cfg.Tags = strings.Split(*tags, ",")
+	}
+	if err := run(cfg, *out, *watch); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(out string, dev, watch bool, tags string, external map[string]string) error {
-	cfg := compiler.Config{Development: dev, External: external}
-	if tags != "" {
-		cfg.Tags = strings.Split(tags, ",")
-	}
+func run(cfg compiler.Config, out string, watch bool) error {
 	c := compiler.New(cfg)
 	written := map[string]string{}
+	write := func(name, text string) error {
+		if old, ok := written[name]; ok && old == text {
+			return nil
+		}
+		path := filepath.Join(out, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			return err
+		}
+		written[name] = text
+		if watch {
+			fmt.Fprintln(os.Stderr, "wrote", path)
+		}
+		return nil
+	}
 	build := func() error {
 		res, err := c.Compile(flag.Args()...)
 		if err != nil {
 			return err
 		}
 		for _, f := range res.Files {
-			if code, ok := written[f.Path]; ok && code == f.Code {
-				continue
+			if f.SourceMap != "" {
+				if err := write(f.Path+".map", f.SourceMap); err != nil {
+					return err
+				}
 			}
-			path := filepath.Join(out, filepath.FromSlash(f.Path))
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			if err := write(f.Path, f.Code); err != nil {
 				return err
-			}
-			if err := os.WriteFile(path, []byte(f.Code), 0o644); err != nil {
-				return err
-			}
-			written[f.Path] = f.Code
-			if watch {
-				fmt.Fprintln(os.Stderr, "wrote", path)
 			}
 		}
 		return nil

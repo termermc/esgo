@@ -83,11 +83,54 @@ func asyncStruct() {
 
 func keep[T any](list []T, v T) []T { return append(list, v) }
 
+func keepTwice[T any](v T) []T { return []T{v, v} }
+
+func pointer[T any](v T) *T { return &v }
+
+type node[T any] struct {
+	next *node[T]
+	item *T
+}
+
+func newNode[T any](v T) *node[T] { return &node[T]{item: &v} }
+
+func (n *node[T]) each(f func(*T)) { f(n.item) }
+
+func swap[T any](a, b *T) { *a, *b = *b, *a }
+
+func pointers[T any](list []T) (out []*T) {
+	for _, v := range list {
+		out = append(out, &v)
+	}
+	return out
+}
+
+func boxedAny[T any](p *T) any { return p }
+
+type pointerTo[T any] struct{ v T }
+
+func (p *pointerTo[T]) Ptr() *T { return &p.v }
+
+type hasPtr interface{ Ptr() *int }
+
 func same[T comparable](a, b T) bool { return a == b }
 
 func generics(p Plain) {
-	keep([]Plain{}, p) // want "keep keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
-	same(p, p)         // want "same compares values of type Plain, which is not supported yet"
+	keep([]Plain{}, p)
+	keepTwice(1)
+	keepTwice(p) // want "keepTwice keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	pointer(1)
+	pointer(p)
+	n := newNode(p)
+	n.each(nil)
+	println(n.item.X)
+	swap(&p.X, &p.X)
+	swap(&p, &p)                       // want "swap keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	pointers([]Plain{p})               // want "pointers keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	boxedAny(&p)                       // want "boxedAny converts values of type Plain to an interface, which is not supported yet"
+	println(hasPtr(&pointerTo[int]{})) // want "storing pointerTo[int] in an interface is not supported yet, because its method Ptr depends on a type argument"
+	newNode(1).each(func(n *int) { *n++ })
+	same(p, p) // want "same compares values of type Plain, which is not supported yet"
 	keep([]*Plain{}, &p)
 }
 

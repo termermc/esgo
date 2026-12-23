@@ -41,7 +41,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) Expr {
 	if fn == nil {
 		// A function value.
 		l.checkSubsliceArgs(call, nil, 0)
-		args := l.args(call, sig, l.asyncValue(fun))
+		args := l.args(call, sig, l.asyncValue(fun), nil)
 		async := l.asyncValue(fun)
 		l.calleeAsync = async
 		return l.awaitIf(&Call{Fun: l.expr(fun), Args: args, Layout: layout}, async, call)
@@ -75,12 +75,12 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) Expr {
 		if s.Kind() == types.MethodExpr {
 			async := l.asyncValue(sel)
 			l.calleeAsync = async
-			return l.awaitIf(&Call{Fun: l.selector(sel), Args: l.args(call, sig, async), Layout: layout}, async, call)
+			return l.awaitIf(&Call{Fun: l.selector(sel), Args: l.args(call, sig, async, nil), Layout: layout}, async, call)
 		}
 		if targs.Len() > 0 {
 			return l.unsupported(call, "generic methods")
 		}
-		if !isInterface(s.Recv()) && typeParam(s.Recv()) == nil && !l.checkStd(call, fn) {
+		if typeParam(s.Recv()) == nil && !l.checkStd(call, fn) {
 			return &Undefined{}
 		}
 		if fn.Pkg() != nil && fn.Pkg().Path() == "time" && fn.Name() == "Stop" && !stmt {
@@ -88,7 +88,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) Expr {
 		}
 		l.checkSubsliceArgs(call, fn, 0)
 		facts := l.factsFor(funcKey(fn))
-		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, l.args(call, sig, facts.Async), layout)
+		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, l.args(call, sig, facts.Async, facts.Keeps), layout)
 	}
 
 	if !l.checkStd(call, fn) {
@@ -98,7 +98,8 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) Expr {
 		return x
 	}
 	l.checkSubsliceArgs(call, fn, 0)
-	return l.staticCall(call, fn, l.args(call, sig, l.factsFor(funcKey(fn)).Async), targs, layout)
+	facts := l.factsFor(funcKey(fn))
+	return l.staticCall(call, fn, l.args(call, sig, facts.Async, facts.Keeps), targs, layout)
 }
 
 // specialCall handles standard functions that need compile-time information.
@@ -283,8 +284,16 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *FuncFacts, targs *
 		switch h.kind {
 		case "zero":
 			out = append(out, l.zeroFunc(t, at))
+		case "boxed":
+			out = append(out, l.boxFlag(t))
 		case "type":
 			out = append(out, l.classArg(t, at))
+		case "json":
+			if l.structType(t) == nil || l.typeInfo(t).Sym == nil {
+				out = append(out, l.unsupported(at, "decoding JSON into something other than a named struct"))
+				continue
+			}
+			out = append(out, l.fromJSON(t, at))
 		case "method":
 			out = append(out, l.methodArg(t, h.name, fn, h.param, at))
 		}
@@ -350,9 +359,10 @@ func (l *lower) methodArg(t types.Type, name string, callee *types.Func, param i
 	return f
 }
 
-// args lowers and converts the arguments of a call. Structs are not copied:
-// a function copies its parameters if it modifies them.
-func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool) []Expr {
+// args lowers and converts the arguments of a call. Structs are not copied,
+// because a function copies its parameters if it modifies them. The exception is
+// the parameters in keeps, which a generic function keeps but cannot copy.
+func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool, keeps map[int]bool) []Expr {
 	params := sig.Params()
 	if len(call.Args) == 1 && params.Len() > 1 || len(call.Args) == 1 && isTuple(l.info.TypeOf(call.Args[0])) {
 		if have, ok := l.info.TypeOf(call.Args[0]).(*types.Tuple); ok {
@@ -382,6 +392,10 @@ func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool) []Exp
 		}
 		from := l.info.TypeOf(arg)
 		variadic := sig.Variadic() && i >= params.Len()-1
+		if keeps[i] && !variadic {
+			out = append(out, l.store(arg, t))
+			continue
+		}
 		if (isInterface(t) || variadic) && from != nil && l.copied(from) {
 			// Go copies variadic arguments into a new slice.
 			out = append(out, l.store(arg, t))
@@ -617,6 +631,12 @@ func simplify(n any) any {
 				return x.X
 			}
 		case *Call:
+			// A zero value for a hidden argument: (() => 0)().
+			if f, ok := x.Fun.(*Func); ok && f.OneLine && !f.Async && len(f.Params) == 0 && len(x.Args) == 0 && len(f.Body) == 1 {
+				if ret, ok := f.Body[0].(*Return); ok && ret.X != nil {
+					return ret.X
+				}
+			}
 			// slices.Clone(s[1:3]) is already a copy.
 			if m, ok := x.Fun.(*Member); ok && m.Name == "slice" && len(x.Args) == 0 {
 				if inner, ok := m.X.(*Call); ok {
@@ -766,13 +786,13 @@ func (l *lower) builtin(call *ast.CallExpr, name string) Expr {
 			t := l.info.TypeOf(call).Underlying().(*types.Pointer).Elem()
 			x := l.store(call.Args[0], t)
 			if l.needsBox(t) {
-				return &Box{x}
+				return l.toPtr(x, t)
 			}
 			return x
 		}
 		t := l.info.TypeOf(call.Args[0])
 		if l.needsBox(t) {
-			return &Box{l.zero(t, call)}
+			return l.toPtr(l.zero(t, call), t)
 		}
 		return l.zero(t, call)
 	case "min", "max":
@@ -956,6 +976,10 @@ func (l *lower) metaCall(call *ast.CallExpr, fn *types.Func) Expr {
 			return &Call{Fun: f}
 		}
 		return &Call{Fun: &Func{Async: true, OneLine: true, Body: []Stmt{&Return{&Call{Fun: l.expr(call.Args[0])}}}}}
+	case "Object":
+		return l.object(call.Args[0])
+	case "JSMap":
+		return l.expr(call.Args[0])
 	case "As", "FromJS":
 		return l.expr(call.Args[0])
 	}
@@ -973,12 +997,116 @@ func global(x Expr) Expr {
 	return x
 }
 
+// jsArg lowers a value that is passed to JavaScript. Go maps must be converted
+// explicitly, because JavaScript code usually expects an object.
+func (l *lower) jsArg(e ast.Expr) Expr {
+	e = ast.Unparen(e)
+	t := l.info.TypeOf(e)
+	if lit, ok := e.(*ast.CompositeLit); ok {
+		if s, ok := t.Underlying().(*types.Slice); ok && isAny(s.Elem()) {
+			out := &Array{Layout: l.layout(lit.Lbrace, lit.Elts, lit.Rbrace)}
+			for _, x := range lit.Elts {
+				if _, ok := x.(*ast.KeyValueExpr); ok {
+					return &JSArg{X: l.expr(e)}
+				}
+				out.Elems = append(out.Elems, l.jsArg(x))
+			}
+			return out
+		}
+	}
+	if holdsMap(t) {
+		l.errorf(e, "a Go map cannot be passed to JavaScript directly; use meta.Object for an object, or meta.JSMap for a Map")
+		return &Undefined{}
+	}
+	if x := l.expr(e); !l.src.std && couldHoldMap(t) {
+		return &JSArg{X: x}
+	} else {
+		return x
+	}
+}
+
+// holdsMap reports whether t is a map, or a slice or array of them.
+func holdsMap(t types.Type) bool {
+	switch u := core(t).(type) {
+	case *types.Map:
+		return true
+	case *types.Slice:
+		return holdsMap(u.Elem())
+	case *types.Array:
+		return holdsMap(u.Elem())
+	}
+	return false
+}
+
+// couldHoldMap is like holdsMap, but for values whose type is only known when the
+// program runs.
+func couldHoldMap(t types.Type) bool {
+	switch u := core(t).(type) {
+	case nil:
+		return typeParam(t) != nil
+	case *types.Interface:
+		return true
+	case *types.Slice:
+		return couldHoldMap(u.Elem())
+	case *types.Array:
+		return couldHoldMap(u.Elem())
+	}
+	return false
+}
+
+func isAny(t types.Type) bool {
+	i, ok := t.Underlying().(*types.Interface)
+	return ok && typeParam(t) == nil && i.Empty()
+}
+
+// object lowers the argument of meta.Object.
+func (l *lower) object(e ast.Expr) Expr {
+	e = ast.Unparen(e)
+	elem := core(l.info.TypeOf(e)).(*types.Map).Elem()
+	if holdsMap(elem) {
+		l.errorf(e, "meta.Object does not convert maps inside a map; use a map[string]any with meta.Object or meta.JSMap for each value")
+		return &Undefined{}
+	}
+	if lit, ok := e.(*ast.CompositeLit); ok {
+		out := &Object{}
+		for _, x := range lit.Elts {
+			kv := x.(*ast.KeyValueExpr)
+			key := l.info.Types[kv.Key].Value
+			// In an object literal, __proto__ is not an ordinary property.
+			if key == nil || constant.StringVal(key) == "__proto__" {
+				out = nil
+				break
+			}
+			var value Expr
+			if v, ok := kv.Value.(*ast.CompositeLit); ok && v.Type == nil {
+				value = l.composite(v, elem)
+			} else if isInterface(elem) {
+				value = l.jsArg(kv.Value)
+			} else {
+				value = l.store(kv.Value, elem)
+			}
+			out.Props = append(out.Props, Prop{Name: constant.StringVal(key), Value: value})
+		}
+		if out != nil {
+			return out
+		}
+	}
+	x := l.expr(e)
+	if _, isLit := e.(*ast.CompositeLit); !isLit && !l.isNotNull(e) {
+		x = &Binary{"??", x, &Array{}}
+	}
+	if couldHoldMap(elem) {
+		x = &JSArg{X: x, Entries: true}
+	}
+	return &Call{Fun: &Member{X: &Global{"Object"}, Name: "fromEntries"}, Args: []Expr{x}}
+}
+
 // jsCall lowers a call to syscall/js.
 func (l *lower) jsCall(call *ast.CallExpr, fn *types.Func, layout Layout) Expr {
 	raw := func(from int) []Expr {
 		var out []Expr
 		for i, a := range call.Args[from:] {
-			x := l.expr(a)
+			x := l.jsArg(a)
 			if call.Ellipsis.IsValid() && from+i == len(call.Args)-1 {
 				x = &Spread{x}
 			}
@@ -997,7 +1125,7 @@ func (l *lower) jsCall(call *ast.CallExpr, fn *types.Func, layout Layout) Expr {
 		case "Global":
 			return &Global{"globalThis"}
 		case "ValueOf":
-			return l.expr(call.Args[0])
+			return l.jsArg(call.Args[0])
 		case "Null":
 			return &Null{}
 		case "Undefined":
@@ -1161,9 +1289,15 @@ func (l *lower) unmarshal(call *ast.CallExpr) Expr {
 	if ok && u.Op == token.AND {
 		t, target = l.info.TypeOf(u.X), l.expr(u.X)
 	} else if p, isPtr := deref(l.info.TypeOf(call.Args[1])); isPtr {
-		t, target = p, l.expr(call.Args[1])
+		t, target = p, l.deref(l.expr(call.Args[1]), p)
 	}
-	if t == nil || l.structType(t) == nil || l.typeInfo(t).Sym == nil {
+	tp := typeParam(t)
+	if tp != nil && ok && u.Op == token.AND {
+		target = l.address(u.X)
+	} else if tp != nil {
+		target = l.expr(call.Args[1]) // T must be a struct, so this is the object
+	}
+	if t == nil || tp == nil && (l.structType(t) == nil || l.typeInfo(t).Sym == nil) {
 		return l.unsupported(call, "json.Unmarshal into something other than a pointer to a named struct")
 	}
 	var text Expr
@@ -1171,6 +1305,9 @@ func (l *lower) unmarshal(call *ast.CallExpr) Expr {
 		text = l.expr(conv.Args[0]) // []byte(s)
 	} else {
 		text = &Call{Fun: &Polyfill{"decodeUTF8"}, Args: []Expr{l.expr(call.Args[0])}}
+	}
+	if tp != nil {
+		return &Call{Fun: &Polyfill{"unmarshal"}, Args: []Expr{text, target, l.hiddenLocal(tp, "json", "")}}
 	}
 	return &Call{Fun: &Polyfill{"unmarshal"}, Args: []Expr{text, target, l.fromJSON(t, call)}}
 }

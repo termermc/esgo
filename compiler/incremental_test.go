@@ -31,6 +31,9 @@ var variants = map[string][]string{
 		"package a\n\nfunc Touch(p *P) int { p.X++; return p.X }\n",
 		"package a\n\nfunc Touch(p *P) int { helper(p); return p.X }\n\nfunc helper(p *P) { p.X = 5 }\n",
 		"package a\n\nvar c = make(chan int, 1)\n\nfunc Touch(p *P) int { c <- 1; return <-c }\n",
+		// Pointers to elements change how importers assign to them.
+		"package a\n\nfunc Touch(p *P) int { return p.X }\n\nfunc At(s []P, i int) *P { return &s[i] }\n",
+		"package a\n\nfunc Touch(p *P) int { return p.X }\n\nfunc At(s []P, i int) *P { return nil }\n",
 		"package a\n\nfunc Touch(p *P) string { return \"text\" }\n",
 		"package a\n\nfunc Touch(p *P) int { return p.Z }\n",
 		"package a\n\nfunc Touch(p *P) int { return p.X & 1 }\n",
@@ -49,6 +52,11 @@ var variants = map[string][]string{
 		"package a\n\nconst Size = 1\n\n//js:inline\nfunc Double(n int) int { return n * factor }\n\nvar factor = 2\n\nfunc Last[T any](s []T) T { return s[len(s)-1] }\n\ntype Shower interface{ Show() int }\n\nfunc (p P) Show() int { return p.X }\n\nfunc (p P) Extra() int {\n\ttype P struct{ X string }\n\treturn len(P{\"abc\"}.X)\n}\n",
 		"package a\n\nconst Size = 1\n\n//js:inline\nfunc Double(n int) int { return n * 2 }\n\nfunc Last[T any](s []T) T { return s[len(s)-1] }\n\ntype Shower interface{ Show() int }\n\ntype Err struct{ Code int }\n\nfunc (e *Err) Error() string { return \"err\" }\n\nfunc (p P) Show() int { return Size }\n",
 	},
+	"a/last.go": {
+		"package a\n\nfunc Ptr[T any](v T) *T { return &v }\n",
+		"package a\n\nfunc Ptr[T any](v T) *T { p := &v; return p }\n",
+		"package a\n\nfunc Ptr[T any](v T) *T { return new(T) }\n",
+	},
 	"b/b.go": {
 		"package b\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/x/a\"\n)\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box {\n\tvar b Box\n\tif err := json.Unmarshal([]byte(s), &b); err != nil {\n\t\treturn Box{}\n\t}\n\treturn b\n}\n\nfunc (b Box) Both() int { return a.Touch(&global) + b.P.X }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
 		"package b\n\nimport \"example.com/x/a\"\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box { return Box{Name: s} }\n\nfunc (b Box) Both() int { n := a.Touch(&global); return n + b.P.X + a.Size }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
@@ -61,7 +69,7 @@ var variants = map[string][]string{
 		"package c\n\nimport \"example.com/x/b\"\n\nfunc Run(x b.Box) int { println(x.Name == \"\"); return x.P.X }\n",
 	},
 	"main.go": {
-		"package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n\t\"example.com/x/c\"\n)\n\nfunc use(p a.P, s a.Shower) int { n := s.Show(); return n + p.X }\n\nfunc main() {\n\tbox := b.Decode(`{\"P\":{\"X\":4}}`)\n\tprintln(c.Run(box), a.Double(a.Size), a.Last([]int{box.P.X}))\n\tprintln(use(box.P, box.P))\n}\n",
+		"package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n\t\"example.com/x/c\"\n)\n\nfunc use(p a.P, s a.Shower) int { n := s.Show(); return n + p.X }\n\nfunc main() {\n\tbox := b.Decode(`{\"P\":{\"X\":4}}`)\n\tprintln(c.Run(box), a.Double(a.Size), a.Last([]int{box.P.X}))\n\tprintln(use(box.P, box.P))\n\tlist := []a.P{{X: 1}}\n\tlist[0] = a.P{X: 2}\n\tp := a.Ptr(list[0])\n\tp.X++\n\tprintln(list[0].X, p.X, *a.Ptr(3))\n}\n",
 		"package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n\t\"example.com/x/c\"\n)\n\nfunc use(p a.P, s a.Shower) int { n := s.Show(); return n + p.X }\n\nfunc main() {\n\tbox := b.Decode(`{\"P\":{\"X\":4}}`)\n\tprintln(c.Run(box), a.Double(a.Size), a.Last([]a.P{box.P}).X)\n\tprintln(use(box.P, box.P))\n}\n",
 		"package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n)\n\nfunc main() {\n\tbox := b.Decode(\"x\")\n\tvar s a.Shower = box.P\n\t_, ok := s.(a.Shower)\n\tprintln(ok, box.P == a.P{}, a.Last([]int{1, 2}))\n}\n",
 		"package main\n\nimport \"example.com/x/c\"\n\nimport \"example.com/x/b\"\n\nfunc main() { println(c.Run(b.Box{Name: \"n\"})) }\n",
@@ -92,7 +100,7 @@ func (p *project) write(name, text string) {
 }
 
 func (p *project) config(dev bool) Config {
-	return Config{Dir: p.dir, Env: []string{"GOWORK=off"}, Development: dev}
+	return Config{Dir: p.dir, Env: []string{"GOWORK=off"}, Development: dev, SourceMaps: true}
 }
 
 // same compiles with c and with a new compiler, and checks that the results are
@@ -111,7 +119,7 @@ func (p *project) same(c *Compiler, dev bool, pattern string) (*Result, error) {
 				if i < len(got.Files) {
 					other = got.Files[i]
 				}
-				p.t.Fatalf("output differs (development %t)\n--- new compiler: %s\n%s\n--- incremental: %s\n%s", dev, f.Path, f.Code, other.Path, other.Code)
+				p.t.Fatalf("output differs (development %t)\n--- new compiler: %s\n%s\n--- incremental: %s\n%s", dev, f.Path, f.Code+f.SourceMap, other.Path, other.Code+other.SourceMap)
 			}
 		}
 		p.t.Fatalf("output differs (development %t)", dev)
@@ -122,7 +130,7 @@ func (p *project) same(c *Compiler, dev bool, pattern string) (*Result, error) {
 // TestIncrementalRandom makes random edits, and checks that compiling
 // incrementally always gives the same result as starting again.
 func TestIncrementalRandom(t *testing.T) {
-	names := []string{"a/types.go", "a/funcs.go", "a/more.go", "b/b.go", "c/c.go", "main.go"}
+	names := []string{"a/types.go", "a/funcs.go", "a/more.go", "a/last.go", "b/b.go", "c/c.go", "main.go"}
 	steps := 25
 	for seed := range uint64(12) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
@@ -171,7 +179,7 @@ func TestIncrementalRandom(t *testing.T) {
 // while the others have no errors. This finds a change that goes unnoticed even
 // if other changes would usually hide it.
 func TestIncrementalPairs(t *testing.T) {
-	names := []string{"a/types.go", "a/funcs.go", "a/more.go", "b/b.go", "c/c.go", "main.go"}
+	names := []string{"a/types.go", "a/funcs.go", "a/more.go", "a/last.go", "b/b.go", "c/c.go", "main.go"}
 	for _, name := range names {
 		for _, dev := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%t", strings.ReplaceAll(name, "/", "_"), dev), func(t *testing.T) {
