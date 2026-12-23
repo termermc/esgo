@@ -14,3 +14,4 @@ Non-goals:
  - Compiling existing programs to JavaScript
  - Emitting TypeScript
  - Writing libraries to be consumed by JavaScript
+ - Making existing code not meant for esgo work out-of-the-box
