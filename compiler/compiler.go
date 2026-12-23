@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"go/token"
 	"math"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,43 +69,10 @@ func (e Errors) Error() string {
 }
 
 // Compile compiles the packages matching patterns, and what they import. If the
-// source code has problems, the error is of type Errors.
-func Compile(cfg Config, patterns ...string) (res *Result, err error) {
-	// A bug here should not stop a program that embeds the compiler.
-	defer func() {
-		if r := recover(); r != nil {
-			res, err = nil, fmt.Errorf("esgo: internal error: %v\n%s", r, debug.Stack())
-		}
-	}()
-	for _, p := range patterns {
-		if strings.HasSuffix(p, ".go") {
-			return nil, fmt.Errorf("esgo: %s is a file; compile its package instead", p)
-		}
-	}
-	l, roots, diags, err := load(&cfg, patterns)
-	if err != nil {
-		return nil, err
-	}
-	if len(diags) > 0 {
-		return nil, sortDiags(diags)
-	}
-	p := &Program{
-		loader: l, syms: map[string]*Sym{}, types: map[string]*TypeInfo{}, facts: map[string]*FuncFacts{},
-		directives: map[string]map[string]bool{}, reassigned: map[*Sym]bool{},
-	}
-	for _, s := range p.order {
-		p.collectDirectives(s)
-	}
-	for _, s := range p.order {
-		if err := p.lowerPackage(s); err != nil {
-			return nil, err
-		}
-	}
-	if len(p.diags) > 0 {
-		return nil, sortDiags(p.diags)
-	}
-	p.prune(roots)
-	return p.generate(roots)
+// source code has problems, the error is of type Errors. To compile repeatedly,
+// use a Compiler.
+func Compile(cfg Config, patterns ...string) (*Result, error) {
+	return New(cfg).Compile(patterns...)
 }
 
 func sortDiags(diags []Diagnostic) Errors {

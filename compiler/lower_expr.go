@@ -308,7 +308,7 @@ func (l *lower) asyncValue(e ast.Expr) bool {
 	case *ast.SelectorExpr:
 		if fn, ok := l.info.ObjectOf(e.Sel).(*types.Func); ok {
 			if sel := l.info.Selections[e]; sel != nil && isInterface(sel.Recv()) {
-				return l.hasDirective(l.ifaceMethodKey(fn), "async")
+				return l.methodDirective(fn, "async")
 			}
 			return l.factsFor(funcKey(fn)).Async
 		}
@@ -902,7 +902,7 @@ func (l *lower) composite(e *ast.CompositeLit, t types.Type) Expr {
 			kv := x.(*ast.KeyValueExpr)
 			entries.Elems = append(entries.Elems, &Array{Elems: []Expr{elem(kv.Key, u.Key()), elem(kv.Value, u.Elem())}})
 		}
-		m := &New{Fun: &Global{"Map"}}
+		m := &NewExpr{Fun: &Global{"Map"}}
 		if len(entries.Elems) > 0 {
 			m.Args = []Expr{entries}
 		}
@@ -1057,7 +1057,7 @@ func (l *lower) filled(n Expr, elem types.Type, at ast.Node) Expr {
 	zero := l.zero(elem, at)
 	switch zero.(type) {
 	case *Lit, *StrLit, *Null:
-		return &Call{Fun: &Member{X: &New{Fun: &Global{"Array"}, Args: []Expr{n}}, Name: "fill"}, Args: []Expr{zero}}
+		return &Call{Fun: &Member{X: &NewExpr{Fun: &Global{"Array"}, Args: []Expr{n}}, Name: "fill"}, Args: []Expr{zero}}
 	}
 	return &Call{Fun: &Member{X: &Global{"Array"}, Name: "from"}, Args: []Expr{
 		&Object{Props: []Prop{{"length", n}}}, &Func{Body: []Stmt{&Return{zero}}, OneLine: true},
@@ -1153,7 +1153,6 @@ func (l *lower) useType(t types.Type) {
 	l.pkg.types = append(l.pkg.types, ti)
 	ti.Forwarders = nil
 	ti.fromJSON = nil
-	ti.built = false
 	named := namedType(t)
 	var this Expr = &Global{"this"}
 	recv := types.Type(types.NewPointer(named))

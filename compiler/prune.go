@@ -7,10 +7,20 @@ import "slices"
 // on the packages that import it.
 func (p *Program) prune(roots []*source) {
 	pr := &pruner{
-		Program: p, decls: map[*Sym]*Decl{}, live: map[any]bool{}, methods: map[string]bool{},
+		Program: p, decls: map[*Sym]*Decl{}, classes: map[*Sym]*TypeInfo{}, live: map[any]bool{}, methods: map[string]bool{},
 		converted: map[*TypeInfo]bool{}, crossRef: map[*Sym]bool{}, polyfills: map[string]map[string]bool{},
 	}
 	p.pruner = pr
+	for _, ti := range p.types {
+		// Forget the results of the last build.
+		ti.emit, ti.needCopy, ti.needEq = false, false, false
+		for _, f := range ti.Forwarders {
+			f.keep = false
+		}
+		if ti.Sym != nil {
+			pr.classes[ti.Sym] = ti
+		}
+	}
 	for _, pkg := range p.lowered {
 		if pkg.external != "" {
 			continue
@@ -37,9 +47,7 @@ func (p *Program) prune(roots []*source) {
 				pr.decl(d)
 			}
 		}
-		for _, body := range pkg.inits {
-			pr.visit(body)
-		}
+		pr.visit(pkg.initRefs)
 		if all {
 			for _, ti := range pkg.types {
 				if ti.Typed || len(ti.Forwarders) > 0 {
@@ -79,6 +87,7 @@ func (p *Program) prune(roots []*source) {
 type pruner struct {
 	*Program
 	decls     map[*Sym]*Decl
+	classes   map[*Sym]*TypeInfo
 	live      map[any]bool // *Decl, or *TypeInfo with a decoder
 	methods   map[string]bool
 	converted map[*TypeInfo]bool
@@ -93,10 +102,7 @@ func (pr *pruner) decl(d *Decl) {
 		return
 	}
 	pr.live[d] = true
-	if d.Func != nil {
-		pr.visit(d.Func)
-	}
-	pr.visit(d.Init)
+	pr.visit(d.findRefs())
 }
 
 func (pr *pruner) keepClass(ti *TypeInfo) {
@@ -108,21 +114,56 @@ func (pr *pruner) keepClass(ti *TypeInfo) {
 func (pr *pruner) forwarder(ti *TypeInfo, f *Forwarder) {
 	if !f.keep {
 		f.keep = true
-		pr.visit(f.Func)
+		pr.visit(f.findRefs())
 	}
 }
 
-func (pr *pruner) visit(n any) {
+// findRefs returns the nodes in n that matter to whole-program analysis.
+func findRefs(n any) []any {
+	out := []any{}
 	walk(n, func(n any) bool {
+		switch n.(type) {
+		case *SymRef, *Construct, *ToIface, *TypeTest, *IfaceCall, *FromJSON, *Copy, *Equal:
+			out = append(out, n)
+		}
+		return true
+	})
+	return out
+}
+
+func (d *Decl) findRefs() []any {
+	if d.refs == nil {
+		d.refs = []any{}
+		if d.Func != nil {
+			d.refs = findRefs(d.Func)
+		}
+		d.refs = append(d.refs, findRefs(d.Init)...)
+	}
+	return d.refs
+}
+
+func (f *Forwarder) findRefs() []any {
+	if f.refs == nil {
+		f.refs = findRefs(f.Func)
+	}
+	return f.refs
+}
+
+func (p *loweredPkg) findRefs() {
+	for _, body := range p.inits {
+		p.initRefs = append(p.initRefs, findRefs(body)...)
+	}
+}
+
+func (pr *pruner) visit(refs []any) {
+	for _, n := range refs {
 		switch n := n.(type) {
 		case *SymRef:
 			if n.Sym.Kind == SymClass {
-				for _, ti := range pr.types {
-					if ti.Sym == n.Sym {
-						pr.keepClass(ti)
-					}
+				if ti := pr.classes[n.Sym]; ti != nil {
+					pr.keepClass(ti)
 				}
-				return true
+				continue
 			}
 			pr.decl(pr.decls[n.Sym])
 		case *Construct:
@@ -146,15 +187,14 @@ func (pr *pruner) visit(n any) {
 		case *FromJSON:
 			if !pr.live[n.Type] && n.Type.fromJSON != nil {
 				pr.live[n.Type] = true
-				pr.visit(n.Type.fromJSON.Func)
+				pr.visit(n.Type.fromJSON.findRefs())
 			}
 		case *Copy:
 			pr.copies = append(pr.copies, n)
 		case *Equal:
 			pr.equals = append(pr.equals, n)
 		}
-		return true
-	})
+	}
 }
 
 // helpers finds which types need generated copy and comparison functions, now

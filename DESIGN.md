@@ -423,8 +423,23 @@ Facts about exported functions and types form the package summary used for incre
 
 **Proposed.**
 
-- The package is the unit of caching. Each compiled package has a summary of what its importers depend on: exported types, which functions are async or need hidden generic arguments, what functions could change, inlined function bodies, and annotations.
-- When a package changes, its importers are recompiled only if its summary changed.
+- A long-lived `compiler.Compiler` keeps what it learned about each package in memory. Its output is always the same as that of a new compiler. Nothing is saved to disk yet, because a build that starts with nothing is already fast.
+- The package is the unit of caching. What importers can depend on is split into two parts, since most of the first is known sooner:
+  - Its *API*: exported declarations, any unexported types inside them, and annotations.
+  - Its *facts*: which functions are async or need hidden generic arguments, what they could change, and inlined function bodies.
+- Each step is only repeated if something that it uses changed:
+
+| Step | Repeated for a package when |
+|---|---|
+| Listing with `go list` | `go.mod`, or the names, imports, or build constraints of any files changed |
+| Type checking | its files changed, or the API of a package it imports |
+| Lowering to the IR | it was type-checked, or the facts of a package it imports changed |
+| Generating JavaScript | it was lowered, or whole-program analysis had a different result for something it uses |
+
+- If a package's API is the same after an edit, its importers keep using the older version of its types. Type identity from different versions must never be compared, so facts refer to types by name and structure.
+- Listing always runs for patterns with `...`, since only the `go` command knows which packages they match.
+- Files are checked for changes on every build, so a dev server does not need to say what changed. `esgo -watch` works this way.
+- User packages are type-checked by esgo itself. The `go` command only compiles the standard library, whose types come from its build cache.
 - Whole-program analysis may only remove code, such as unused functions. It never changes how the remaining code is generated, so a package's output does not depend on its importers, and production does not behave differently from development. There are two deliberate exceptions: runtime checks, and structs becoming plain objects when none of their methods remain. The program cannot observe the second.
 
 ### Environments and plugins
@@ -495,6 +510,7 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - [x] Add an example of development output, with runtime checks and unpruned classes.
 - [ ] Review the **Proposed** decisions made while writing the compiler.
 - [ ] Settle the open questions above. Not blocking.
-- [ ] Incremental compilation: cache each package's facts and output.
+- [x] Incremental compilation: cache each package's facts and output.
+- [ ] Save the cache to disk, if one-off builds of large programs become too slow.
 - [ ] Source maps.
 - [ ] `select`, `iter` functions, array comparison and slicing, and more of the standard library.

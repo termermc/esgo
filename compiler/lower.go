@@ -81,13 +81,13 @@ func (l *lower) unsupported(n ast.Node, what string) Expr {
 }
 
 // lowerPackage lowers a package until its facts stop changing.
-func (p *Program) lowerPackage(s *source) error {
+func (p *Program) lowerPackage(s *source, decoders []*TypeInfo) (*loweredPkg, error) {
 	vars := analyzeVars(s.info, s.files)
 	a := &lower{Program: p, src: s, info: s.info, vars: vars}
 	a.analyzeEffects()
 	for pass := 0; ; pass++ {
 		if pass > 50 {
-			return fmt.Errorf("esgo: %s did not converge", s.path)
+			return nil, fmt.Errorf("esgo: %s did not converge", s.path)
 		}
 		diags := len(p.diags)
 		l := &lower{
@@ -100,8 +100,16 @@ func (p *Program) lowerPackage(s *source) error {
 		}
 		l.lowerFiles()
 		if !l.changed {
-			p.lowered = append(p.lowered, l.pkg)
-			return nil
+			// Packages that are not lowered again still use these decoders.
+			l.quiet = true
+			l.fn = &funcCtx{name: "decoder", facts: &FuncFacts{Hidden: map[hiddenArg]bool{}}}
+			for _, ti := range decoders {
+				if !ti.stale && ti.Struct != nil {
+					l.fromJSON(ti.Named, nil)
+				}
+			}
+			l.pkg.findRefs()
+			return l.pkg, nil
 		}
 		p.diags = p.diags[:diags]
 	}
@@ -362,12 +370,14 @@ func (l *lower) setInline(d *ast.FuncDecl, facts *FuncFacts, f *Func) {
 	ok := len(stmts) == 1
 	if ok {
 		if ret, isReturn := stmts[0].(*Return); isReturn {
-			body.result = ret.X
-			ok = ret.X != nil
+			// This is a copy, since the function itself is simplified later.
+			if ok = ret.X != nil; ok {
+				body.result = clone(ret.X, nil)
+			}
 		} else if e, isExpr := stmts[0].(*ExprStmt); isExpr {
-			body.stmt = e
+			body.stmt = clone(e, nil).(Stmt)
 		} else if a, isAssign := stmts[0].(*Assign); isAssign {
-			body.stmt = a
+			body.stmt = clone(a, nil).(Stmt)
 		} else {
 			ok = false
 		}

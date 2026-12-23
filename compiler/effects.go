@@ -30,8 +30,31 @@ type paramUse struct {
 // effects describes what a function could change that belongs to its callers.
 type effects struct {
 	any    bool         // anything, because it runs code that is not known
-	places []types.Type // types of the values it writes to
+	places []place      // the values it writes to
 	params map[int]bool // function parameters that it calls
+}
+
+// place is a type of value that a function writes to.
+type place struct {
+	typ types.Type
+	key string
+}
+
+// placeOf returns the place for a type. Its key describes the underlying type.
+// Two versions of a package can be in use, so types cannot be compared directly.
+func (l *lower) placeOf(t types.Type) place {
+	if typeParam(t) != nil {
+		return place{t, "$T"} // could be anything
+	}
+	return place{t, types.TypeString(l.stdType(t).Underlying(), nil)}
+}
+
+func (l *lower) placesOf(list []types.Type) []place {
+	var out []place
+	for _, t := range list {
+		out = append(out, l.placeOf(t))
+	}
+	return out
 }
 
 // merge adds other to e, and reports whether that changed e.
@@ -44,9 +67,9 @@ func (e *effects) merge(other effects) bool {
 		return true
 	}
 	changed := false
-	for _, t := range other.places {
-		if !slices.ContainsFunc(e.places, func(have types.Type) bool { return types.Identical(have, t) }) {
-			e.places = append(e.places, t)
+	for _, p := range other.places {
+		if !slices.ContainsFunc(e.places, func(have place) bool { return have.key == p.key }) {
+			e.places = append(e.places, p)
 			changed = true
 		}
 	}
@@ -302,7 +325,7 @@ func (l *lower) checkReadonlyMethods(n ast.Node, from, to types.Type) {
 		return
 	}
 	for m := range iface.Methods() {
-		if !l.hasDirective(l.ifaceMethodKey(m), "readonly") {
+		if !l.methodDirective(m, "readonly") {
 			continue
 		}
 		obj, _, _ := types.LookupFieldOrMethod(from, true, m.Pkg(), m.Name())
@@ -419,7 +442,7 @@ func (l *lower) calleeEffects(fn *types.Func) effects {
 		return effects{any: true}
 	}
 	if recv := fn.Signature().Recv(); recv != nil && isInterface(recv.Type()) {
-		if key := l.ifaceMethodKey(fn); l.hasDirective(key, "readonly") && !l.hasDirective(key, "async") {
+		if l.methodDirective(fn, "readonly") && !l.methodDirective(fn, "async") {
 			return readonlyEffects(fn.Signature())
 		}
 		// Only the package that declares an unexported method can implement it.
@@ -521,7 +544,7 @@ func (l *lower) changesIn(fn ast.Node) []change {
 		}
 		write := func(at token.Pos, target ast.Expr) {
 			if places := l.writtenPlaces(fn, target); len(places) > 0 {
-				add(at, effects{places: places})
+				add(at, effects{places: l.placesOf(places)})
 				changes[len(changes)-1].target = target
 			}
 		}
@@ -533,7 +556,7 @@ func (l *lower) changesIn(fn ast.Node) []change {
 			case "copy", "clear":
 				if s, ok := core(l.info.TypeOf(n.Args[0])).(*types.Slice); ok {
 					if places := objectParts(s.Elem()); len(places) > 0 {
-						add(n.End(), effects{places: places})
+						add(n.End(), effects{places: l.placesOf(places)})
 					}
 				}
 			}
@@ -616,8 +639,9 @@ func (l *lower) affects(e effects, t types.Type) bool {
 		return true
 	}
 	for _, part := range parts(t) {
+		p := l.placeOf(part)
 		for _, place := range e.places {
-			if l.sameShape(part, place) {
+			if l.sameShape(p, place) {
 				return true
 			}
 		}
@@ -898,14 +922,11 @@ func parts(t types.Type) []types.Type {
 }
 
 // sameShape reports whether a pointer to an a could point to a b.
-func (l *lower) sameShape(a, b types.Type) bool {
-	if typeParam(a) != nil || typeParam(b) != nil {
+func (l *lower) sameShape(p, q place) bool {
+	if p.key == q.key || typeParam(p.typ) != nil || typeParam(q.typ) != nil {
 		return true
 	}
-	a, b = l.stdType(a).Underlying(), l.stdType(b).Underlying()
-	if types.Identical(a, b) {
-		return true
-	}
+	a, b := l.stdType(p.typ).Underlying(), l.stdType(q.typ).Underlying()
 	if !hasTypeParam(a) && !hasTypeParam(b) {
 		return false
 	}

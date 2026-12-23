@@ -15,8 +15,10 @@ type gen struct {
 	names     map[*Sym]string
 	imports   map[string]string // package path to namespace
 	polyfills map[string]bool
-	exports   []string        // renamed exports
-	crossRefs map[string]bool // names that other modules use
+	exports   []string                   // renamed exports
+	crossRefs map[string]bool            // names that other modules use
+	uses      map[string]map[string]bool // names of other modules that this one uses
+	states    map[*TypeInfo]string
 }
 
 // name returns how this module refers to a package-level name.
@@ -104,7 +106,7 @@ func (g *gen) expr(e Expr) js.Expr {
 		return i
 	case *Call:
 		return js.Call{Fun: g.expr(e.Fun), Args: g.list(e.Args, e.Layout)}
-	case *New:
+	case *NewExpr:
 		return js.Call{Fun: g.expr(e.Fun), Args: js.Args(g.exprs(e.Args)...), New: true}
 	case *IfaceCall:
 		return js.Call{Fun: js.Member{X: g.expr(e.X), Name: e.Name}, Args: g.list(e.Args, e.Layout)}

@@ -100,8 +100,8 @@ type (
 		Args   []Expr
 		Layout Layout
 	}
-	// New is a JavaScript constructor call.
-	New struct {
+	// NewExpr is a JavaScript constructor call.
+	NewExpr struct {
 		Fun  Expr
 		Args []Expr
 	}
@@ -301,6 +301,9 @@ type Decl struct {
 	Names []*Sym
 	// BlankBefore is set if the source has an empty line before this.
 	BlankBefore bool
+
+	refs []any // what it refers to, for whole-program analysis
+	tidy bool  // the simplifications of tidy are done
 }
 
 // walk calls f for n and every node below it, including inside functions. If f

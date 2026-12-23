@@ -23,3 +23,5 @@ go run pkg.termer.net/esgo/compiler/cmd/esgo -external pkg.termer.net/esgo/examp
 ```
 
 The URL is written into the output's `import` as it is, so it must be correct relative to where the output is served from.
+
+Add `-watch` to keep compiling as you edit.

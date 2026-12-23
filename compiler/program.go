@@ -18,8 +18,9 @@ type Program struct {
 	types      map[string]*TypeInfo
 	facts      map[string]*FuncFacts
 	directives map[string]map[string]bool
-	lowered    []*loweredPkg
-	reassigned map[*Sym]bool
+	methods    map[*types.Func]map[string]bool // directives of interface methods
+	created    []string                        // keys of new facts, while lowering a package
+	lowered    []*loweredPkg                   // of this build, dependencies first
 	diags      []Diagnostic
 	pruner     *pruner
 }
@@ -30,6 +31,11 @@ type loweredPkg struct {
 	decls []*Decl
 	inits [][]Stmt
 	types []*TypeInfo // in source order
+
+	id       int   // different each time a package is lowered
+	initRefs []any // what inits refer to
+	typeRefs []*TypeInfo
+	outputs  []*output // generated modules, latest first
 }
 
 // FuncFacts is what callers need to know about a function.
@@ -107,7 +113,12 @@ type TypeInfo struct {
 	// Forwarders are the class methods that interfaces can call.
 	Forwarders []*Forwarder
 	fromJSON   *Decl
-	built      bool
+	// jsonProblems says why the type cannot be decoded, and jsonDeps holds types
+	// that decoding it also decodes.
+	jsonProblems []string
+	jsonDeps     []*TypeInfo
+	stale        bool   // the package that declares it is being lowered again
+	shape        string // its fields
 
 	// Set by whole-program analysis.
 	emit     bool // emit a class
@@ -120,6 +131,7 @@ type Forwarder struct {
 	Name string
 	Key  string // name and signature
 	Func *Func
+	refs []any
 	keep bool
 }
 
@@ -130,6 +142,8 @@ func (p *Program) sym(pkg, name string, kind SymKind, exported bool) *Sym {
 		s = &Sym{Pkg: pkg, Name: name, Kind: kind, Exported: exported}
 		p.syms[key] = s
 	}
+	// The declaration could have changed since the last build.
+	s.Kind, s.Exported = kind, exported
 	return s
 }
 
@@ -138,6 +152,7 @@ func (p *Program) factsFor(key string) *FuncFacts {
 	if f == nil {
 		f = &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}}
 		p.facts[key] = f
+		p.created = append(p.created, key)
 	}
 	return f
 }
@@ -184,10 +199,19 @@ func (p *Program) hasDirective(key, name string) bool { return p.directives[key]
 
 var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true}
 
+// methodDirective reports whether an interface method has a directive.
+func (p *Program) methodDirective(fn *types.Func, name string) bool {
+	return p.methods[fn.Origin()][name]
+}
+
 // collectDirectives reads the //js: comments of a package.
-func (p *Program) collectDirectives(s *source) {
+func (l *loader) collectDirectives(s *source) {
+	s.directives, s.methods = map[string]map[string]bool{}, map[*types.Func]map[string]bool{}
+	errorf := func(pos token.Pos, format string, args ...any) {
+		s.diags = append(s.diags, Diagnostic{Pos: l.fset.Position(pos), Message: fmt.Sprintf(format, args...)})
+	}
 	used := map[*ast.Comment]bool{}
-	add := func(key string, groups ...*ast.CommentGroup) {
+	add := func(set map[string]bool, groups ...*ast.CommentGroup) map[string]bool {
 		for _, g := range groups {
 			if g == nil {
 				continue
@@ -199,19 +223,22 @@ func (p *Program) collectDirectives(s *source) {
 				}
 				used[c] = true
 				name, _, _ := strings.Cut(text, " ")
-				if p.directives[key] == nil {
-					p.directives[key] = map[string]bool{}
+				if set == nil {
+					set = map[string]bool{}
 				}
-				p.directives[key][name] = true
+				set[name] = true
 			}
 		}
+		return set
 	}
 	for _, f := range s.files {
 		for _, d := range f.Decls {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
 				if fn, ok := s.info.Defs[d.Name].(*types.Func); ok {
-					add(funcKey(fn), d.Doc)
+					if set := add(nil, d.Doc); set != nil {
+						s.directives[funcKey(fn)] = set
+					}
 				}
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
@@ -220,12 +247,15 @@ func (p *Program) collectDirectives(s *source) {
 						continue
 					}
 					key := s.path + "." + ts.Name.Name
+					var set map[string]bool
 					if len(d.Specs) == 1 {
-						add(key, d.Doc)
+						set = add(set, d.Doc)
 					}
-					add(key, ts.Doc, ts.Comment)
-					if _, isFunc := s.info.Defs[ts.Name].Type().Underlying().(*types.Signature); !isFunc && p.hasDirective(key, "readonly") {
-						p.errorf(ts.Pos(), "//js:readonly has no effect here")
+					if set = add(set, ts.Doc, ts.Comment); set != nil {
+						s.directives[key] = set
+					}
+					if _, isFunc := s.info.Defs[ts.Name].Type().Underlying().(*types.Signature); !isFunc && set["readonly"] {
+						errorf(ts.Pos(), "//js:readonly has no effect here")
 					}
 				}
 			}
@@ -238,7 +268,9 @@ func (p *Program) collectDirectives(s *source) {
 			for _, m := range it.Methods.List {
 				for _, name := range m.Names {
 					if fn, ok := s.info.Defs[name].(*types.Func); ok {
-						add(p.ifaceMethodKey(fn), m.Doc, m.Comment)
+						if set := add(nil, m.Doc, m.Comment); set != nil {
+							s.methods[fn] = set
+						}
 					}
 				}
 			}
@@ -252,20 +284,13 @@ func (p *Program) collectDirectives(s *source) {
 				}
 				name, _, _ := strings.Cut(text, " ")
 				if !knownDirectives[name] {
-					p.errorf(c.Pos(), "unknown directive //js:%s", name)
+					errorf(c.Pos(), "unknown directive //js:%s", name)
 				} else if !used[c] {
-					p.errorf(c.Pos(), "//js:%s has no effect here", name)
+					errorf(c.Pos(), "//js:%s has no effect here", name)
 				}
 			}
 		}
 	}
-}
-
-// ifaceMethodKey identifies a method of an interface by where it is declared.
-func (p *Program) ifaceMethodKey(fn *types.Func) string {
-	fn = fn.Origin()
-	pos := p.fset.Position(fn.Pos())
-	return fmt.Sprintf("iface:%s:%d:%s", pos.Filename, pos.Line, fn.Name())
 }
 
 func (p *Program) errorf(pos token.Pos, format string, args ...any) {
@@ -408,17 +433,29 @@ func (p *Program) typeInfo(t types.Type) *TypeInfo {
 		obj := n.Obj()
 		key = obj.Pkg().Path() + "." + obj.Name()
 		if obj.Parent() != obj.Pkg().Scope() {
-			key += fmt.Sprintf("$%d", obj.Pos()) // declared in a function
+			number := 0 // declared in a function
+			if s := p.sources[obj.Pkg().Path()]; s != nil {
+				number = s.locals[obj]
+			}
+			key += "$" + itoa(number)
 		}
 	} else {
 		key = types.TypeString(t.Underlying(), nil)
 	}
 	ti := p.types[key]
-	if ti != nil {
+	if ti != nil && !ti.stale {
+		if n == nil {
+			// The types of its fields could be from an older build.
+			ti.Struct = t.Underlying().(*types.Struct)
+		}
 		return ti
 	}
-	ti = &TypeInfo{Named: n}
-	p.types[key] = ti
+	if ti == nil {
+		ti = &TypeInfo{}
+		p.types[key] = ti
+	}
+	// Other packages keep pointers to it, so it is updated in place.
+	*ti = TypeInfo{Named: n, shape: key + " " + types.TypeString(t.Underlying(), nil)}
 	if n == nil {
 		ti.Struct = t.Underlying().(*types.Struct)
 		return ti

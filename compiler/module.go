@@ -100,7 +100,8 @@ func relative(from, to string) string {
 	return up + to
 }
 
-func (p *Program) generate(roots []*source) (*Result, error) {
+// generate returns the output, and how many modules had to be generated again.
+func (p *Program) generate(roots []*source) (*Result, int, error) {
 	var pkgs []*loweredPkg
 	for _, pkg := range p.lowered {
 		if pkg.external == "" {
@@ -109,21 +110,32 @@ func (p *Program) generate(roots []*source) (*Result, error) {
 	}
 	paths, err := modulePaths(pkgs, roots)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	out := &Result{}
+	generated := 0
 	used := map[string]bool{}
 	// Generate importers first, so that each package knows which unexported
 	// names other modules use.
 	crossRefs := map[string]map[string]bool{}
+	states := map[*TypeInfo]string{}
 	for _, pkg := range slices.Backward(pkgs) {
-		g := &gen{Program: p, pkg: pkg, path: paths[pkg.path], names: map[*Sym]string{}, imports: map[string]string{}, polyfills: map[string]bool{}}
-		code := g.module(paths, crossRefs)
-		if code == "" && !slices.Contains(roots, pkg.source) {
+		g := &gen{Program: p, pkg: pkg, path: paths[pkg.path], names: map[*Sym]string{}, imports: map[string]string{}, polyfills: map[string]bool{}, states: states}
+		o := g.output(paths, crossRefs)
+		if g.uses != nil {
+			generated++
+		}
+		for pkg, names := range o.uses {
+			if crossRefs[pkg] == nil {
+				crossRefs[pkg] = map[string]bool{}
+			}
+			maps.Copy(crossRefs[pkg], names)
+		}
+		if o.code == "" && !slices.Contains(roots, pkg.source) {
 			continue
 		}
-		maps.Copy(used, g.polyfills)
-		out.Files = append(out.Files, File{Path: g.path, Package: pkg.path, Code: code})
+		maps.Copy(used, o.polyfills)
+		out.Files = append(out.Files, File{Path: g.path, Package: pkg.path, Code: o.code})
 	}
 	if len(used) > 0 {
 		out.Files = append(out.Files, File{Path: polyfillPath, Code: polyfillFile(used)})
@@ -132,7 +144,7 @@ func (p *Program) generate(roots []*source) (*Result, error) {
 	for _, r := range roots {
 		out.Entries = append(out.Entries, paths[r.path])
 	}
-	return out, nil
+	return out, generated, nil
 }
 
 // item is a top-level declaration, ready to print.
@@ -141,16 +153,17 @@ type item struct {
 	blank bool // put an empty line before it
 }
 
-func (g *gen) module(paths map[string]string, crossRefs map[string]map[string]bool) string {
+func (g *gen) module(paths map[string]string) string {
 	pr := g.pruner
-	g.crossRefs = crossRefs[g.pkg.path]
 	var funcs, consts, vars []*Decl
 	for _, d := range g.pkg.decls {
 		if !pr.live[d] {
 			continue
 		}
 		if d.Func != nil {
-			d.Func = tidy(d.Func)
+			if !d.tidy {
+				d.Func, d.tidy = tidy(d.Func), true
+			}
 			funcs = append(funcs, d)
 		} else if d.Sym != nil && d.Sym.Kind == SymConst {
 			consts = append(consts, d)
@@ -169,7 +182,8 @@ func (g *gen) module(paths map[string]string, crossRefs map[string]map[string]bo
 		return 1
 	})
 	for _, d := range vars {
-		if d.Init != nil {
+		if d.Init != nil && !d.tidy {
+			d.tidy = true
 			holder := tidy(&Func{Body: []Stmt{&Return{d.Init}}})
 			d.Init = holder.Body[0].(*Return).X
 		}
@@ -225,7 +239,7 @@ func (g *gen) module(paths map[string]string, crossRefs map[string]map[string]bo
 			assign(ti.fromJSON.Sym)
 		}
 	}
-	imports := g.findImports(everything, crossRefs)
+	imports := g.findImports(everything)
 	pkgNames := map[string]string{}
 	for _, s := range g.sources {
 		pkgNames[s.path] = s.name
@@ -408,13 +422,7 @@ func (g *gen) module(paths map[string]string, crossRefs map[string]map[string]bo
 
 	var out []js.Stmt
 	for _, imp := range imports {
-		from := ""
-		if s := g.sources[imp]; s.external != "" {
-			from = s.external
-		} else {
-			from = relative(g.path, paths[imp])
-		}
-		out = append(out, js.Import{Namespace: g.imports[imp], From: from})
+		out = append(out, js.Import{Namespace: g.imports[imp], From: g.importFrom(imp, paths)})
 	}
 	if len(g.polyfills) > 0 {
 		names := slices.Sorted(maps.Keys(g.polyfills))
@@ -538,17 +546,17 @@ func (g *gen) bodies(funcs, consts, vars []*Decl, liveTypes []*TypeInfo) []any {
 
 // findImports returns the packages that the module refers to, sorted, and notes
 // which of their names it uses.
-func (g *gen) findImports(everything []any, crossRefs map[string]map[string]bool) []string {
+func (g *gen) findImports(everything []any) []string {
 	found := map[string]bool{}
 	ref := func(pkg, name string) {
 		if pkg == g.pkg.path {
 			return
 		}
 		found[pkg] = true
-		if crossRefs[pkg] == nil {
-			crossRefs[pkg] = map[string]bool{}
+		if g.uses[pkg] == nil {
+			g.uses[pkg] = map[string]bool{}
 		}
-		crossRefs[pkg][name] = true
+		g.uses[pkg][name] = true
 	}
 	var copied func(ti *TypeInfo)
 	copied = func(ti *TypeInfo) {
@@ -619,14 +627,15 @@ func (g *gen) classesFor(vars []*Decl) map[*TypeInfo]bool {
 					ti = g.typeInfo(n.Type)
 				}
 			case *SymRef:
-				if d := g.pruner.decls[n.Sym]; d != nil && !seen[d] {
+				// Other packages cannot refer to this one's classes.
+				if d := g.pruner.decls[n.Sym]; d != nil && n.Sym.Pkg == g.pkg.path && !seen[d] {
 					seen[d] = true
 					if d.Func != nil {
 						visit(d.Func)
 					}
 				}
 			}
-			if ti != nil && ti.emit && !out[ti] {
+			if ti != nil && ti.emit && !out[ti] && ti.Sym.Pkg == g.pkg.path {
 				out[ti] = true
 				for _, f := range ti.Forwarders {
 					if f.keep {

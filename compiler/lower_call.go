@@ -158,7 +158,7 @@ func (l *lower) methodCall(n ast.Node, x Expr, sel *types.Selection, fn *types.F
 		return &Call{Fun: l.hiddenLocal(tp, "method", fn.Name()), Args: append([]Expr{x}, args...), Layout: shift(layout)}
 	}
 	if isInterface(t) {
-		async := l.hasDirective(l.ifaceMethodKey(fn), "async")
+		async := l.methodDirective(fn, "async")
 		l.calleeAsync = async
 		x := &IfaceCall{X: x, Name: fn.Name(), Method: methodKey(fn), Args: args, Layout: layout}
 		if !async || l.noAwait {
@@ -319,7 +319,7 @@ func (l *lower) methodArg(t types.Type, name string, callee *types.Func, param i
 	facts := l.factsFor(funcKey(fn))
 	async := facts.Async
 	if isInterface(t) {
-		async = l.hasDirective(l.ifaceMethodKey(fn), "async")
+		async = l.methodDirective(fn, "async")
 	}
 	if async {
 		l.errorf(n, "async method %s used where %s expects a sync method", displayName(l.src, fn), displayName(l.src, callee))
@@ -576,7 +576,7 @@ func isPure(x Expr) bool {
 		switch n := n.(type) {
 		case *Call, *IfaceCall, *Await:
 			pure = false
-		case *New:
+		case *NewExpr:
 			if g, ok := n.Fun.(*Global); !ok || g.Name != "Map" && g.Name != "Array" {
 				pure = false
 			}
@@ -887,7 +887,7 @@ func (l *lower) makeCall(call *ast.CallExpr) Expr {
 	t := l.info.TypeOf(call)
 	switch u := core(t).(type) {
 	case *types.Map:
-		return &New{Fun: &Global{"Map"}}
+		return &NewExpr{Fun: &Global{"Map"}}
 	case *types.Slice:
 		if v := l.info.Types[call.Args[1]].Value; v != nil {
 			if n, _ := constant.Int64Val(constant.ToInt(v)); n == 0 {
@@ -900,7 +900,7 @@ func (l *lower) makeCall(call *ast.CallExpr) Expr {
 		if len(call.Args) > 1 {
 			size = l.expr(call.Args[1])
 		}
-		return &New{Fun: &Polyfill{"Chan"}, Args: []Expr{size, l.zeroFunc(u.Elem(), call)}}
+		return &NewExpr{Fun: &Polyfill{"Chan"}, Args: []Expr{size, l.zeroFunc(u.Elem(), call)}}
 	}
 	return l.unsupported(call, "make with this type")
 }
@@ -1047,7 +1047,7 @@ func (l *lower) jsCall(call *ast.CallExpr, fn *types.Func, layout Layout) Expr {
 	case "Invoke":
 		return &Call{Fun: x, Args: raw(0), Layout: layout}
 	case "New":
-		return &New{Fun: x, Args: raw(0)}
+		return &NewExpr{Fun: x, Args: raw(0)}
 	case "String", "Int", "Float", "Bool":
 		return x
 	case "IsNull":
