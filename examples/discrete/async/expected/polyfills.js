@@ -1,18 +1,19 @@
 export class GoPanic extends Error {
   constructor(value) {
-    super("panic: " + String(value))
+    super("panic: " + (value?.Error?.() ?? String(value)))
     this.value = value
   }
 }
 
-class jsError {
+class JSError {
   constructor(error) { this.error = error }
   Error() { return String(this.error?.message ?? this.error) }
 }
 
+// Returns what was thrown as a Go error.
 function toError(e) {
-  if (e instanceof GoPanic && typeof e.value?.Error === "function") return e.value
-  return new jsError(e)
+  if (!(e instanceof GoPanic)) return new JSError(e)
+  return typeof e.value?.Error === "function" ? e.value : new JSError(e.value)
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))

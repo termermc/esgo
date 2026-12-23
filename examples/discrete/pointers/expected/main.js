@@ -16,7 +16,7 @@ function main() {
   console.log(total)
 
   const c = { N: 0 }
-  inc({ get v() { return c.N }, set v(v) { c.N = v } })
+  inc({ get v() { return c.N }, set v($v) { c.N = $v } })
   console.log(c.N)
 }
 

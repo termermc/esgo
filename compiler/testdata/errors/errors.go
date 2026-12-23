@@ -1,0 +1,205 @@
+// Package errors holds valid Go that esgo cannot compile, or refuses to.
+package errors
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+type Plain struct{ X int }
+
+//js:typed
+type Value struct{ X int }
+
+func (v Value) Get() int { return v.X }
+
+//js:typed
+type Ptr struct{ X int }
+
+func (p *Ptr) Get() int { return p.X }
+
+type Getter interface{ Get() int }
+
+type ID int
+
+func (id *ID) Get() int { return int(*id) }
+
+func bits(a, b int) int {
+	a |= b            // want "the bitwise operator | is not supported yet"
+	return a<<2 | b&1 // want "the bitwise operator | is not supported yet"
+}
+
+func narrow(n int) uint8 {
+	return uint8(n) // want "converting to a smaller integer type is not supported yet"
+}
+
+func chars(s, sep string) {
+	strings.Split(s, "")            // want "strings.Split with a separator that is empty or not constant is not supported yet"
+	strings.Split(s, sep)           // want "strings.Split with a separator that is empty or not constant is not supported yet"
+	strings.ReplaceAll(s, sep, "x") // want "strings.ReplaceAll with a separator that is empty or not constant is not supported yet"
+	strings.Title(s)                // want "strings.Title is not supported by esgo"
+}
+
+func early(n int) (out int) {
+	defer func() { recover() }()
+	if n > 1 {
+		return 1 // want "returning before the end of a function that recovers or has several defers is not supported yet"
+	}
+	return 2
+}
+
+func forms(p *Ptr, v Value) {
+	var g Getter = p
+	g = v
+	g = &v              // want "*Value cannot be stored in an interface, because type checks use Value"
+	_, _ = any(g).(Ptr) // want "type checks for Ptr must use *Ptr"
+}
+
+func boxedID(id ID) Getter {
+	return &id // want "storing a pointer to ID, which is not a struct, in an interface is not supported yet"
+}
+
+func slow() { time.Sleep(1) }
+
+func call(f func()) { f() }
+
+func asyncValue() {
+	call(slow)              // want "async function used where a sync function is expected; use a named function type with //js:async"
+	call(func() { slow() }) // want "async function used where a sync function is expected; use a named function type with //js:async"
+}
+
+func useLater(p Plain) int {
+	time.Sleep(1)
+	return p.X
+}
+
+func asyncStruct() {
+	p := Plain{1}
+	useLater(Plain{2})
+	useLater(p) // want "passing a struct that could change to an async function is not supported yet"
+	p.X = 5
+}
+
+func keep[T any](list []T, v T) []T { return append(list, v) }
+
+func same[T comparable](a, b T) bool { return a == b }
+
+func generics(p Plain) {
+	keep([]Plain{}, p) // want "keep keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	same(p, p)         // want "same compares values of type Plain, which is not supported yet"
+	keep([]*Plain{}, &p)
+}
+
+func writes(s []int) { s[0] = 1 }
+
+func writesToo(s []int) { writes(s) }
+
+func subslices(s []int, f func([]int)) {
+	writesToo(s[1:])      // want "writesToo writes to subslice; use slices.Clone"
+	f(s[1:])              // want "cannot tell whether this call writes to subslice; use slices.Clone"
+	copy(s[1:], []int{1}) // want "copy writes to subslice; use slices.Clone"
+	s[1:][0] = 1          // want "write through subslice; use slices.Clone"
+}
+
+func channels(a, b chan int) {
+	select { // want "select is not supported yet"
+	case <-a:
+	case <-b:
+	}
+}
+
+//js:inline
+func big() { // want "//js:inline functions must have one simple statement"
+	println(1)
+	println(2)
+}
+
+//js:ref // want "//js:ref has no effect here"
+var misplaced int
+
+func printing() { fmt.Println("x") } // want "fmt.Println is not supported by esgo"
+
+func fillAll(s ...int) { s[0] = 1 }
+
+func variadic(s []int) {
+	fillAll(1, 2)
+	fillAll(s...) // want "fillAll writes to its variadic parameter, which would not change this slice; use slices.Clone"
+}
+
+type counter struct{ n int }
+
+var total counter
+
+//js:readonly
+func (c *counter) Peek() int { c.n++; return c.n } // want "//js:readonly function counter.Peek writes to its receiver"
+
+func (c *counter) add() { c.n++ }
+
+//js:readonly
+func (c *counter) Next() int {
+	c.add() // want "//js:readonly function counter.Next writes to its receiver"
+	return c.n
+}
+
+//js:readonly
+func bump(c *counter) {
+	c.n++ // want "//js:readonly function bump writes to a parameter"
+}
+
+//js:readonly
+func bumpTotal() {
+	total.add() // want "//js:readonly function bumpTotal writes to a variable declared outside it"
+}
+
+//js:readonly
+func waits() { // want "//js:readonly function waits waits, so other code can run"
+	slow()
+}
+
+// These only write to what they create.
+//
+//js:readonly
+func fresh(c counter) *counter {
+	c.n++
+	d := &counter{}
+	d.n = c.n
+	d.add()
+	return d
+}
+
+type viewer interface {
+	//js:readonly
+	View() int
+}
+
+type goodView struct{ c *counter }
+
+func (g goodView) View() int { return g.c.n }
+
+type badView struct{ c *counter }
+
+func (b *badView) View() int { b.c.add(); return b.c.n }
+
+func view[V viewer](v V) int { return v.View() }
+
+func views(c *counter) {
+	var v viewer = goodView{c}
+	v = &badView{c} // want "*badView cannot be used as viewer, because its method View must be readonly, but writes to its receiver"
+	println(v.View())
+	println(view(&badView{c})) // want "*badView cannot be used as viewer, because its method View must be readonly, but writes to its receiver"
+}
+
+//js:readonly
+type reader func(c *counter) int
+
+func read(f reader) int { return f(&total) }
+
+func readers() {
+	read(func(c *counter) int { return c.n })
+	read(func(c *counter) int { c.n++; return c.n })     // want "reader must be readonly, but this function writes to a parameter"
+	read(func(c *counter) int { total.n++; return c.n }) // want "reader must be readonly, but this function writes to a variable declared outside it"
+}
+
+//js:readonly // want "//js:readonly has no effect here"
+var alsoMisplaced int

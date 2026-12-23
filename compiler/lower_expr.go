@@ -1,0 +1,1188 @@
+package compiler
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"strconv"
+)
+
+func itoa(i int) string { return strconv.Itoa(i) }
+
+// bitwise holds the operators that JavaScript limits to 32 bits.
+var bitwise = map[string]bool{"&": true, "|": true, "^": true, "<<": true, ">>": true, "&^": true}
+
+// expr lowers an expression, without copying its value.
+func (l *lower) expr(e ast.Expr) Expr {
+	e = ast.Unparen(e)
+	if x := l.held[e]; x != nil {
+		return x
+	}
+	tv := l.info.Types[e]
+	if tv.IsNil() {
+		return &Null{} // convert changes this if it is a slice
+	}
+	if tv.Value != nil {
+		if b, ok := tv.Type.Underlying().(*types.Basic); ok && b.Info()&types.IsComplex != 0 {
+			return l.unsupported(e, "complex numbers")
+		}
+		if c := l.constRef(e); c != nil {
+			return c
+		}
+		// Keep the names of constants that are part of a longer string.
+		if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.ADD && isString(tv.Type) && l.namesConst(b) {
+			return &Binary{"+", l.expr(b.X), l.expr(b.Y)}
+		}
+		return l.constant(tv.Value, tv.Type)
+	}
+	switch e := e.(type) {
+	case *ast.Ident:
+		return l.ident(e)
+	case *ast.SelectorExpr:
+		return l.selector(e)
+	case *ast.CallExpr:
+		return l.call(e, false)
+	case *ast.BinaryExpr:
+		return l.binary(e)
+	case *ast.UnaryExpr:
+		return l.unary(e)
+	case *ast.StarExpr:
+		return l.deref(l.base(e.X), l.info.TypeOf(e))
+	case *ast.IndexExpr:
+		return l.index(e)
+	case *ast.SliceExpr:
+		return l.slice(e)
+	case *ast.CompositeLit:
+		return l.composite(e, l.info.TypeOf(e))
+	case *ast.FuncLit:
+		return l.funcLit(e, false)
+	case *ast.TypeAssertExpr:
+		return l.typeAssert(e)
+	case *ast.IndexListExpr:
+		return l.genericFuncValue(e, e.X)
+	}
+	return l.unsupported(e, "this expression")
+}
+
+// deref returns the value that a pointer refers to.
+func (l *lower) deref(x Expr, elem types.Type) Expr {
+	if l.needsBox(elem) {
+		return &Member{X: x, Name: "v"}
+	}
+	return x
+}
+
+// constRef returns a reference to a named constant in the output, if e is one.
+func (l *lower) constRef(e ast.Expr) Expr {
+	var id *ast.Ident
+	switch e := e.(type) {
+	case *ast.Ident:
+		id = e
+	case *ast.SelectorExpr:
+		id = e.Sel
+	default:
+		return nil
+	}
+	c, ok := l.info.ObjectOf(id).(*types.Const)
+	if !ok || c.Pkg() == nil || c.Parent() != c.Pkg().Scope() {
+		return nil
+	}
+	if s := l.sources[c.Pkg().Path()]; s == nil || s.std {
+		return nil
+	}
+	if n := namedType(c.Type()); n != nil && n.Obj().Pkg() != nil {
+		// Standard types such as time.Duration are converted when inlined, so
+		// using the value lets the conversion be done now.
+		if s := l.sources[n.Obj().Pkg().Path()]; s == nil || s.std {
+			return nil
+		}
+	}
+	return &SymRef{l.sym(c.Pkg().Path(), c.Name(), SymConst, c.Exported())}
+}
+
+// namesConst reports whether a concatenation refers to a named constant.
+func (l *lower) namesConst(e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.ADD {
+		return l.namesConst(b.X) || l.namesConst(b.Y)
+	}
+	return l.constRef(e) != nil
+}
+
+func (l *lower) constant(v constant.Value, t types.Type) Expr {
+	if v.Kind() == constant.String {
+		return &StrLit{constant.StringVal(v)}
+	}
+	if isFloat(t) || v.Kind() == constant.Complex {
+		v = constant.ToFloat(v)
+	} else if i := constant.ToInt(v); isInteger(t) && i.Kind() == constant.Int {
+		v = i
+	}
+	text, ok := constText(v)
+	if !ok {
+		return &Undefined{}
+	}
+	return &Lit{text}
+}
+
+// cond lowers a condition, where undefined can stand for false.
+func (l *lower) cond(e ast.Expr) Expr {
+	e = ast.Unparen(e)
+	if l.info.Types[e].Value == nil {
+		switch e := e.(type) {
+		case *ast.UnaryExpr:
+			if e.Op == token.NOT {
+				return &Unary{"!", l.cond(e.X)}
+			}
+		case *ast.BinaryExpr:
+			if e.Op == token.LAND || e.Op == token.LOR {
+				return &Binary{e.Op.String(), l.cond(e.X), l.cond(e.Y)}
+			}
+		}
+	}
+	x := l.expr(e)
+	if b, ok := x.(*Binary); ok && b.Op == "??" {
+		if lit, ok := b.Y.(*Lit); ok && lit.Text == "false" {
+			return b.X
+		}
+	}
+	return x
+}
+
+// store lowers a value that is kept somewhere of type t, copying it if both
+// places could be used to modify it. A nil t means the value's own type.
+func (l *lower) store(e ast.Expr, t types.Type) Expr {
+	x := l.expr(e)
+	from := l.info.TypeOf(e)
+	if from == nil {
+		return x
+	}
+	if typeParam(from) != nil {
+		if !l.isFresh(e) {
+			if facts, i := l.tparamIndex(from); facts != nil {
+				l.setInt(facts.Stores, i)
+			}
+		}
+	} else if l.copied(from) && !l.isFresh(e) && !l.movable(e) {
+		x = &Copy{x, from}
+	}
+	return l.convert(e, x, t)
+}
+
+// value is like store, for places that a generic function does not keep.
+func (l *lower) value(e ast.Expr, t types.Type) Expr {
+	if typeParam(l.info.TypeOf(e)) != nil {
+		return l.convert(e, l.expr(e), t)
+	}
+	return l.store(e, t)
+}
+
+// movable reports whether e is a struct variable that is not used again.
+func (l *lower) movable(e ast.Expr) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	v, _ := l.info.ObjectOf(id).(*types.Var)
+	return v != nil && l.owned[v] && !l.aliased[v] && l.vars[v].lastUse(id.Pos())
+}
+
+// isFresh reports whether a struct value was just created, so that nothing else
+// refers to it.
+func (l *lower) isFresh(e ast.Expr) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.CompositeLit:
+		return true
+	case *ast.CallExpr:
+		if l.info.Types[e.Fun].IsType() {
+			return l.isFresh(e.Args[0])
+		}
+		if fn := calledFunc(l.info, e); fn != nil {
+			// A generic function does not copy the values it returns.
+			if r := fn.Origin().Signature().Results(); r.Len() == 1 && typeParam(r.At(0).Type()) != nil {
+				return false
+			}
+		}
+		return true
+	case *ast.UnaryExpr:
+		return e.Op == token.ARROW
+	}
+	return false
+}
+
+// convert converts a lowered value to type t.
+func (l *lower) convert(e ast.Expr, x Expr, t types.Type) Expr {
+	if t == nil {
+		return x
+	}
+	from := l.info.TypeOf(e)
+	if _, isNil := x.(*Null); isNil {
+		if _, ok := core(t).(*types.Slice); ok {
+			return &Array{}
+		}
+	}
+	if _, ok := t.Underlying().(*types.Signature); ok && typeParam(t) == nil {
+		if l.asyncValue(e) && !l.isAsyncType(t) {
+			l.errorf(e, "async function used where a sync function is expected; use a named function type with //js:async")
+		}
+	}
+	l.checkReadonlyFunc(e, t)
+	if !isInterface(t) {
+		return x
+	}
+	return l.toIface(e, x, from, t)
+}
+
+func (l *lower) toIface(n ast.Node, x Expr, from, to types.Type) Expr {
+	if !isInterface(to) || from == nil || isInterface(from) {
+		return x
+	}
+	if b, ok := from.(*types.Basic); ok && b.Kind() == types.UntypedNil {
+		return &Null{}
+	}
+	l.checkReadonlyMethods(n, from, to)
+	if typeParam(from) != nil {
+		if facts, i := l.tparamIndex(from); facts != nil {
+			l.setInt(facts.Boxes, i)
+		}
+		return x
+	}
+	elem, isPtr := deref(from)
+	if l.structType(elem) != nil {
+		if namedType(elem) == nil {
+			return x
+		}
+		ti := l.typeInfo(elem)
+		if ti.Typed && ti.PtrForm != isPtr {
+			have, want := "*"+l.typeName(elem), l.typeName(elem)
+			if !isPtr {
+				have, want = want, have
+			}
+			l.errorf(n, "%s cannot be stored in an interface, because type checks use %s", have, want)
+		}
+		l.checkForwarders(n, elem)
+		return &ToIface{x, ti}
+	}
+	if isPtr && l.wraps(elem) && namedType(elem).NumMethods() > 0 {
+		l.unsupported(n, "storing a pointer to "+l.typeName(elem)+", which is not a struct, in an interface")
+	}
+	if !isPtr && l.wraps(from) {
+		l.checkForwarders(n, from)
+		return &ToIface{x, l.typeInfo(from)}
+	}
+	return x
+}
+
+// checkForwarders reports methods that cannot be called through an interface,
+// because they need hidden arguments that the caller would not know.
+func (l *lower) checkForwarders(n ast.Node, t types.Type) {
+	named := namedType(l.stdType(t))
+	if named == nil || named.TypeArgs().Len() == 0 {
+		return
+	}
+	for m := range named.Origin().Methods() {
+		if len(l.factsFor(funcKey(m)).Hidden) > 0 {
+			l.errorf(n, "storing %s in an interface is not supported yet, because its method %s depends on a type argument", l.typeName(t), m.Name())
+			return
+		}
+	}
+}
+
+// asyncValue reports whether e is a function known to be async.
+func (l *lower) asyncValue(e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if t := l.info.TypeOf(e); t != nil && l.isAsyncType(t) {
+		return true
+	}
+	switch e := e.(type) {
+	case *ast.FuncLit:
+		return l.factsFor(l.src.path + ".lit$" + itoa(int(e.Pos()))).Async
+	case *ast.Ident:
+		switch obj := l.info.ObjectOf(e).(type) {
+		case *types.Var:
+			return l.funcVars[obj] != nil && l.funcVars[obj].Async
+		case *types.Func:
+			return l.factsFor(funcKey(obj)).Async
+		}
+	case *ast.SelectorExpr:
+		if fn, ok := l.info.ObjectOf(e.Sel).(*types.Func); ok {
+			if sel := l.info.Selections[e]; sel != nil && isInterface(sel.Recv()) {
+				return l.hasDirective(l.ifaceMethodKey(fn), "async")
+			}
+			return l.factsFor(funcKey(fn)).Async
+		}
+	}
+	return false
+}
+
+// isAsyncType reports whether t is a named function type marked //js:async.
+func (l *lower) isAsyncType(t types.Type) bool {
+	n := namedType(t)
+	return n != nil && n.Obj().Pkg() != nil && l.hasDirective(n.Obj().Pkg().Path()+"."+n.Obj().Name(), "async")
+}
+
+func (l *lower) ident(id *ast.Ident) Expr {
+	switch obj := l.info.ObjectOf(id).(type) {
+	case *types.Var:
+		return l.varRef(obj)
+	case *types.Func:
+		if in, ok := l.info.Instances[id]; ok {
+			return l.funcValue(id, obj, in.TypeArgs)
+		}
+		return l.funcValue(id, obj, nil)
+	}
+	return l.unsupported(id, id.Name)
+}
+
+// funcValue lowers a reference to a function that is not called.
+func (l *lower) funcValue(n ast.Node, fn *types.Func, targs *types.TypeList) Expr {
+	if !l.checkStd(n, fn) {
+		return &Undefined{}
+	}
+	facts := l.factsFor(funcKey(fn))
+	for i := range targs.Len() {
+		if l.copied(targs.At(i)) {
+			return l.unsupported(n, "using a generic function of a struct as a value")
+		}
+	}
+	if len(facts.Hidden) == 0 && facts.Inline == nil {
+		return l.funcRef(fn)
+	}
+	return l.wrapFunc(fn.Signature(), func(args []Expr) Expr {
+		return l.staticCall(n, fn, args, targs, Layout{})
+	})
+}
+
+// funcRef refers to a function without calling it.
+func (l *lower) funcRef(fn *types.Func) Expr {
+	if l.hasDirective(funcKey(fn), "polyfill") {
+		return &Polyfill{fn.Name()}
+	}
+	return &SymRef{l.funcSym(fn)}
+}
+
+// wrapFunc returns an arrow function with the given signature that evaluates
+// call with its parameters.
+func (l *lower) wrapFunc(sig *types.Signature, call func(args []Expr) Expr) *Func {
+	f := &Func{OneLine: true, Rest: sig.Variadic()}
+	var args []Expr
+	for i := range sig.Params().Len() {
+		name := sig.Params().At(i).Name()
+		if name == "" || name == "_" {
+			name = "a" + itoa(i)
+		}
+		p := &Local{Name: name}
+		f.Params = append(f.Params, p)
+		var arg Expr = &LocalRef{p}
+		if sig.Variadic() && i == sig.Params().Len()-1 {
+			arg = &Spread{arg}
+		}
+		args = append(args, arg)
+	}
+	outer, out := l.noAwait, l.out
+	l.noAwait, l.out = true, nil
+	x := call(args)
+	extra := l.out
+	l.noAwait, l.out = outer, out
+	if x != nil {
+		extra = append(extra, &Return{x})
+	}
+	f.Body = extra
+	return f
+}
+
+func (l *lower) genericFuncValue(e ast.Expr, x ast.Expr) Expr {
+	var id *ast.Ident
+	switch x := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+	}
+	if fn, ok := l.info.ObjectOf(id).(*types.Func); ok && id != nil {
+		return l.funcValue(e, fn, l.info.Instances[id].TypeArgs)
+	}
+	return l.unsupported(e, "this expression")
+}
+
+// path follows embedded fields, returning the last one's value and type.
+func (l *lower) path(x Expr, t types.Type, index []int) (Expr, types.Type) {
+	for _, i := range index {
+		elem := t
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			elem = p.Elem()
+		}
+		f := elem.Underlying().(*types.Struct).Field(i)
+		x, t = l.member(x, f.Name()), f.Type()
+	}
+	return x, t
+}
+
+// member selects a field. Selecting from a copy does not need the copy.
+func (l *lower) member(x Expr, name string) Expr {
+	if c, ok := x.(*Copy); ok {
+		x = c.X
+	}
+	return &Member{X: x, Name: name}
+}
+
+// base lowers the left side of a selector. Selecting from a missing or nil
+// pointer throws, so a map access needs no fallback.
+func (l *lower) base(e ast.Expr) Expr {
+	if ix, m := l.mapIndex(e); ix != nil {
+		if _, isPtr := deref(m.Elem()); isPtr {
+			return &Call{Fun: &Member{X: l.expr(ix.X), Name: "get"}, Args: []Expr{l.value(ix.Index, m.Key())}}
+		}
+	}
+	return l.expr(e)
+}
+
+func (l *lower) selector(e *ast.SelectorExpr) Expr {
+	sel := l.info.Selections[e]
+	if sel == nil {
+		switch obj := l.info.ObjectOf(e.Sel).(type) {
+		case *types.Var:
+			if s := l.sources[obj.Pkg().Path()]; s == nil || s.std && s.types.Scope().Lookup(obj.Name()) == nil {
+				l.errorf(e, "%s.%s is not supported by esgo", obj.Pkg().Name(), obj.Name())
+				return &Undefined{}
+			}
+			return &SymRef{l.varSym(obj)}
+		case *types.Func:
+			return l.funcValue(e, obj, l.info.Instances[e.Sel].TypeArgs)
+		}
+		return l.unsupported(e, "this selector")
+	}
+	switch sel.Kind() {
+	case types.FieldVal:
+		x, _ := l.path(l.base(e.X), sel.Recv(), sel.Index())
+		return x
+	case types.MethodVal:
+		fn := sel.Obj().(*types.Func)
+		if !isInterface(sel.Recv()) && !l.checkStd(e, fn) {
+			return &Undefined{}
+		}
+		sig := sel.Type().(*types.Signature)
+		if l.stable(e.X) || l.isJSValue(l.info.TypeOf(e.X)) {
+			return l.wrapFunc(sig, func(args []Expr) Expr { return l.methodCall(e, l.recvExpr(e, sel, fn), sel, fn, args, Layout{}) })
+		}
+		// The receiver is evaluated now: ((x) => (args) => T_M(x, args))(recv)
+		recv := l.recvExpr(e, sel, fn)
+		if t := l.info.TypeOf(e.X); l.copied(t) {
+			if _, ptrRecv := deref(fn.Signature().Recv().Type()); !ptrRecv && !l.isFresh(e.X) {
+				recv = &Copy{recv, t}
+			}
+		}
+		x := &Local{Name: "x"}
+		f := l.wrapFunc(sig, func(args []Expr) Expr { return l.methodCall(e, &LocalRef{x}, sel, fn, args, Layout{}) })
+		return &Call{Fun: &Func{Params: []*Local{x}, Body: []Stmt{&Return{f}}, OneLine: true}, Args: []Expr{recv}}
+	case types.MethodExpr:
+		fn := sel.Obj().(*types.Func)
+		if len(sel.Index()) == 1 && !isInterface(sel.Recv()) && typeParam(sel.Recv()) == nil {
+			facts := l.factsFor(funcKey(fn))
+			elem, isPtr := deref(sel.Recv())
+			_, ptrRecv := deref(fn.Signature().Recv().Type())
+			sameRecv := isPtr == ptrRecv || !l.needsBox(elem)
+			if sameRecv && len(facts.Hidden) == 0 && facts.Inline == nil && l.checkStd(e, fn) {
+				return &SymRef{l.funcSym(fn)}
+			}
+		}
+		return l.wrapFunc(l.info.TypeOf(e).(*types.Signature), func(args []Expr) Expr {
+			return l.methodCall(e, args[0], sel, fn, args[1:], Layout{})
+		})
+	}
+	return l.unsupported(e, "this method expression")
+}
+
+// checkStd reports standard library functions that esgo does not implement.
+func (l *lower) checkStd(n ast.Node, fn *types.Func) bool {
+	fn = fn.Origin()
+	if fn.Pkg() == nil {
+		return true
+	}
+	s := l.sources[fn.Pkg().Path()]
+	if s != nil && !s.std {
+		return true
+	}
+	if s != nil {
+		if recv := recvNamed(fn); recv != nil {
+			if t, ok := s.types.Scope().Lookup(recv.Obj().Name()).(*types.TypeName); ok {
+				obj, _, _ := types.LookupFieldOrMethod(t.Type(), true, s.types, fn.Name())
+				if _, ok := obj.(*types.Func); ok {
+					return true
+				}
+			}
+		} else if _, ok := s.types.Scope().Lookup(fn.Name()).(*types.Func); ok {
+			return true
+		}
+	}
+	l.errorf(n, "%s is not supported by esgo", displayName(l.src, fn))
+	return false
+}
+
+func (l *lower) binary(e *ast.BinaryExpr) Expr {
+	t := l.info.TypeOf(e.X)
+	switch e.Op {
+	case token.LAND, token.LOR:
+		return &Binary{e.Op.String(), l.expr(e.X), l.expr(e.Y)}
+	case token.EQL, token.NEQ:
+		xNil, yNil := l.info.Types[e.X].IsNil(), l.info.Types[e.Y].IsNil()
+		var x Expr
+		if xNil {
+			x = l.equal(l.expr(e.Y), l.info.TypeOf(e.Y), &Null{}, nil, true, e)
+		} else {
+			x = l.equal(l.expr(e.X), t, l.expr(e.Y), l.info.TypeOf(e.Y), yNil, e)
+		}
+		if e.Op == token.EQL {
+			return x
+		}
+		if b, ok := x.(*Binary); ok && b.Op == "===" {
+			return &Binary{"!==", b.X, b.Y}
+		} else if ok && b.Op == "==" {
+			return &Binary{"!=", b.X, b.Y}
+		}
+		return &Unary{"!", x}
+	case token.LSS, token.LEQ, token.GTR, token.GEQ:
+		return &Binary{e.Op.String(), l.expr(e.X), l.expr(e.Y)}
+	}
+	if bitwise[e.Op.String()] {
+		return l.arith(e.Op.String(), nil, nil, l.info.TypeOf(e), e) // reports an error
+	}
+	return l.arith(e.Op.String(), l.expr(e.X), l.expr(e.Y), l.info.TypeOf(e), e)
+}
+
+// arith lowers an arithmetic operation with a result of type t.
+func (l *lower) arith(op string, x, y Expr, t types.Type, n ast.Node) Expr {
+	if bitwise[op] {
+		return l.unsupported(n, "the bitwise operator "+op)
+	}
+	if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsComplex != 0 {
+		return l.unsupported(n, "complex numbers")
+	}
+	if tp := typeParam(t); tp != nil && op != "+" && op != "-" && op != "*" {
+		ints, floats := typeSet(tp)
+		if ints && floats {
+			return l.unsupported(n, "dividing a type that could be an integer or a float")
+		}
+		if ints {
+			t = types.Typ[types.Int]
+		}
+	}
+	switch {
+	case op == "/" && isInteger(t):
+		return &IntDiv{x, y}
+	case op == "%":
+		return &IntRem{x, y}
+	}
+	return &Binary{op, x, y}
+}
+
+// typeSet reports whether a type parameter allows integers and floats.
+func typeSet(tp *types.TypeParam) (ints, floats bool) {
+	var visit func(t types.Type)
+	visit = func(t types.Type) {
+		switch u := t.Underlying().(type) {
+		case *types.Interface:
+			for e := range u.EmbeddedTypes() {
+				visit(e)
+			}
+		case *types.Union:
+			for term := range u.Terms() {
+				visit(term.Type())
+			}
+		case *types.Basic:
+			ints = ints || isInteger(u)
+			floats = floats || isFloat(u)
+		}
+	}
+	visit(tp.Constraint())
+	return
+}
+
+// equal lowers x == y.
+func (l *lower) equal(x Expr, tx types.Type, y Expr, ty types.Type, isNil bool, n ast.Node) Expr {
+	if isNil {
+		if _, ok := core(tx).(*types.Slice); ok {
+			name := "s"
+			if b, ok := n.(*ast.BinaryExpr); ok {
+				if id, ok := ast.Unparen(b.X).(*ast.Ident); ok {
+					name = id.Name
+				}
+			}
+			l.errorf(n, "cannot compare slice to nil; use len(%s) == 0", name)
+			return &Undefined{}
+		}
+		if b, ok := x.(*Binary); ok && b.Op == "??" {
+			if _, ok := b.Y.(*Null); ok {
+				x = b.X
+			}
+		}
+		return &Binary{"==", x, &Null{}}
+	}
+	if tp := typeParam(tx); tp != nil {
+		if facts, i := l.tparamIndex(tx); facts != nil {
+			l.setInt(facts.Compares, i)
+		}
+		return &Binary{"===", x, y}
+	}
+	ix, iy := isInterface(tx), isInterface(ty)
+	if ix && iy {
+		return &Call{Fun: &Polyfill{"equal"}, Args: []Expr{x, y}}
+	}
+	if ix || iy {
+		if ix {
+			y = l.toIface(n, y, ty, tx)
+		} else {
+			x = l.toIface(n, x, tx, ty)
+		}
+		_, wx := x.(*ToIface)
+		_, wy := y.(*ToIface)
+		elemX, ptrX := deref(tx)
+		elemY, ptrY := deref(ty)
+		if wx && !ptrX && l.structType(elemX) != nil || wy && !ptrY && l.structType(elemY) != nil {
+			return l.unsupported(n, "comparing a struct with an interface")
+		}
+		if wx && !ptrX || wy && !ptrY {
+			return &Call{Fun: &Polyfill{"equal"}, Args: []Expr{x, y}}
+		}
+		return &Binary{"===", x, y}
+	}
+	if _, ok := tx.Underlying().(*types.Array); ok {
+		return l.unsupported(n, "comparing arrays")
+	}
+	if l.structType(tx) != nil {
+		ti := l.typeInfo(tx)
+		if ti.Sym == nil {
+			return l.unsupported(n, "comparing unnamed structs")
+		}
+		l.checkComparable(ti.Struct, n)
+		return &Equal{x, y, ti}
+	}
+	return &Binary{"===", x, y}
+}
+
+func (l *lower) checkComparable(s *types.Struct, n ast.Node) {
+	for f := range s.Fields() {
+		if _, ok := f.Type().Underlying().(*types.Array); ok {
+			l.unsupported(n, "comparing arrays")
+		}
+		if l.structType(f.Type()) != nil && l.typeInfo(f.Type()).Sym == nil {
+			l.unsupported(n, "comparing unnamed structs")
+		}
+	}
+}
+
+func (l *lower) unary(e *ast.UnaryExpr) Expr {
+	switch e.Op {
+	case token.NOT:
+		return &Unary{"!", l.expr(e.X)}
+	case token.SUB:
+		return &Unary{"-", l.expr(e.X)}
+	case token.ADD:
+		return l.expr(e.X)
+	case token.XOR:
+		return l.unsupported(e, "the bitwise operator ^")
+	case token.ARROW:
+		l.markAsync(e, "channel receive")
+		return &Index{X: &Await{&Call{Fun: &Member{X: l.expr(e.X), Name: "recv"}}}, I: &Lit{"0"}}
+	case token.AND:
+		if pkg := l.foreignVar(e.X); pkg != "" {
+			l.errorf(e, "cannot take address of variable of package %s", pkg)
+		}
+		return l.address(e.X)
+	}
+	return l.unsupported(e, "this operator")
+}
+
+// address lowers &e.
+func (l *lower) address(e ast.Expr) Expr {
+	e = ast.Unparen(e)
+	t := l.info.TypeOf(e)
+	if !l.needsBox(t) {
+		return l.expr(e)
+	}
+	if lit, ok := e.(*ast.CompositeLit); ok {
+		return &Box{l.expr(lit)}
+	}
+	switch e := e.(type) {
+	case *ast.Ident:
+		v := l.info.ObjectOf(e).(*types.Var)
+		if m, ok := l.varRef(v).(*Member); ok && m.Name == "v" {
+			return m.X
+		}
+		return &FieldPtr{l.varRef(v)}
+	case *ast.StarExpr:
+		return l.expr(e.X)
+	case *ast.SelectorExpr:
+		if l.info.Selections[e] == nil || l.stableObject(e.X) {
+			return &FieldPtr{l.expr(e)}
+		}
+		// The struct is found now: ((x) => ({ get v() { return x.N } }))(p.next)
+		if m, ok := l.expr(e).(*Member); ok {
+			x := &Local{Name: "x"}
+			return &Call{
+				Fun:  &Func{Params: []*Local{x}, OneLine: true, Body: []Stmt{&Return{&FieldPtr{&Member{X: &LocalRef{x}, Name: m.Name}}}}},
+				Args: []Expr{m.X},
+			}
+		}
+	case *ast.IndexExpr:
+		if l.stableObject(e.X) && l.stable(e.Index) {
+			return &FieldPtr{l.expr(e)}
+		}
+		if m, ok := l.expr(e).(*Index); ok {
+			s, i := &Local{Name: "s"}, &Local{Name: "i"}
+			return &Call{
+				Fun: &Func{Params: []*Local{s, i}, OneLine: true, Body: []Stmt{&Return{
+					&FieldPtr{&Index{X: &LocalRef{s}, I: &LocalRef{i}, Checked: true}},
+				}}},
+				Args: []Expr{m.X, m.I},
+			}
+		}
+	}
+	return l.unsupported(e, "a pointer to part of a value that could change; put the value in a variable")
+}
+
+// stableObject reports whether e always refers to the same object, even if the
+// object's contents change.
+func (l *lower) stableObject(e ast.Expr) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		v, ok := l.info.ObjectOf(e).(*types.Var)
+		if !ok {
+			return false
+		}
+		vi := l.vars[v]
+		return vi == nil || vi.assigns == 0 && !l.selfAppended(v) || vi.addrTaken && !l.needsBox(v.Type())
+	case *ast.SelectorExpr:
+		// A nested struct is replaced in place, not reassigned.
+		sel := l.info.Selections[e]
+		return sel != nil && sel.Kind() == types.FieldVal && l.structType(l.info.TypeOf(e)) != nil && l.stableObject(e.X)
+	}
+	return false
+}
+
+func (l *lower) isNotNull(e ast.Expr) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	v, _ := l.info.ObjectOf(id).(*types.Var)
+	return v != nil && l.notNull[v]
+}
+
+// mapGet lowers a map access.
+func (l *lower) mapGet(ix *ast.IndexExpr, m *types.Map) Expr {
+	get := &Call{
+		Fun:  &Member{X: l.expr(ix.X), Name: "get", Optional: !l.isNotNull(ix.X)},
+		Args: []Expr{l.value(ix.Index, m.Key())},
+	}
+	zero := l.zero(m.Elem(), ix)
+	if _, ok := zero.(*Undefined); ok {
+		return get
+	}
+	return &Binary{"??", get, zero}
+}
+
+func (l *lower) index(e *ast.IndexExpr) Expr {
+	if tv := l.info.Types[e.X]; tv.IsType() || tv.Type == nil {
+		return l.genericFuncValue(e, e.X)
+	}
+	t := l.info.TypeOf(e.X)
+	if _, ok := t.Underlying().(*types.Signature); ok {
+		return l.genericFuncValue(e, e.X)
+	}
+	if ix, m := l.mapIndex(e); ix != nil {
+		return l.mapGet(ix, m)
+	}
+	if l.fn.jsArgs != nil {
+		if id, ok := ast.Unparen(e.X).(*ast.Ident); ok && l.info.ObjectOf(id) == l.fn.jsArgs.args {
+			if n, ok := constant.Int64Val(constant.ToInt(valueOr(l.info.Types[e.Index].Value))); ok && int(n) < len(l.fn.jsArgs.params) {
+				return &LocalRef{l.fn.jsArgs.params[n]}
+			}
+		}
+	}
+	if isString(t) {
+		x := l.expr(e.X)
+		return &Call{Fun: &Member{X: x, Name: "charCodeAt"}, Args: []Expr{&Bounded{l.expr(e.Index), x}}}
+	}
+	if _, ok := core(t).(*types.Interface); ok {
+		return l.unsupported(e, "indexing a type parameter")
+	}
+	return &Index{X: l.expr(e.X), I: l.expr(e.Index), Checked: true}
+}
+
+func valueOr(v constant.Value) constant.Value {
+	if v == nil {
+		return constant.MakeUnknown()
+	}
+	return v
+}
+
+func (l *lower) slice(e *ast.SliceExpr) Expr {
+	t := l.info.TypeOf(e.X)
+	u := core(t)
+	if p, ok := u.(*types.Pointer); ok {
+		u = p.Elem().Underlying()
+	}
+	if _, ok := u.(*types.Array); ok {
+		return l.unsupported(e, "slicing an array")
+	}
+	if e.Slice3 {
+		return l.unsupported(e, "a slice expression with a capacity")
+	}
+	x := l.expr(e.X)
+	if isString(t) && e.Low == nil && e.High == nil {
+		return x
+	}
+	var args []Expr
+	if e.Low != nil {
+		args = append(args, l.expr(e.Low))
+	} else if e.High != nil {
+		args = append(args, &Lit{"0"})
+	}
+	if e.High != nil {
+		args = append(args, l.expr(e.High))
+	}
+	return &Call{Fun: &Member{X: x, Name: "slice"}, Args: args}
+}
+
+// layout records the line breaks in a list between two delimiters.
+func (l *lower) layout(open token.Pos, items []ast.Expr, end token.Pos) Layout {
+	var out Layout
+	prev := open
+	for _, item := range items {
+		out.NL = append(out.NL, l.line(item.Pos()) > l.line(prev))
+		prev = item.End()
+	}
+	out.Close = len(items) > 0 && l.line(end) > l.line(prev)
+	return out
+}
+
+// composite lowers a composite literal of type t.
+func (l *lower) composite(e *ast.CompositeLit, t types.Type) Expr {
+	layout := l.layout(e.Lbrace, e.Elts, e.Rbrace)
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem() // an elided &T
+	}
+	elem := func(x ast.Expr, t types.Type) Expr {
+		if lit, ok := x.(*ast.CompositeLit); ok && lit.Type == nil {
+			return l.composite(lit, t)
+		}
+		return l.store(x, t)
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		return l.structLit(e, t, u, layout, elem)
+	case *types.Slice, *types.Array:
+		et := u.(interface{ Elem() types.Type }).Elem()
+		out := &Array{Layout: layout}
+		for i, x := range e.Elts {
+			if kv, ok := x.(*ast.KeyValueExpr); ok {
+				n, exact := constant.Int64Val(constant.ToInt(l.info.Types[kv.Key].Value))
+				if !exact || int(n) != i {
+					return l.unsupported(e, "a literal with elements out of order")
+				}
+				x = kv.Value
+			}
+			out.Elems = append(out.Elems, elem(x, et))
+		}
+		if a, ok := u.(*types.Array); ok {
+			for len(out.Elems) < int(a.Len()) {
+				if len(out.Elems) > 64 {
+					return l.unsupported(e, "a large array literal")
+				}
+				out.Elems = append(out.Elems, l.zero(et, e))
+				out.Layout = Layout{}
+			}
+		}
+		return out
+	case *types.Map:
+		entries := &Array{Layout: layout}
+		for _, x := range e.Elts {
+			kv := x.(*ast.KeyValueExpr)
+			entries.Elems = append(entries.Elems, &Array{Elems: []Expr{elem(kv.Key, u.Key()), elem(kv.Value, u.Elem())}})
+		}
+		m := &New{Fun: &Global{"Map"}}
+		if len(entries.Elems) > 0 {
+			m.Args = []Expr{entries}
+		}
+		return m
+	}
+	return l.unsupported(e, "this literal")
+}
+
+func (l *lower) structLit(e *ast.CompositeLit, t types.Type, s *types.Struct, layout Layout, elem func(ast.Expr, types.Type) Expr) Expr {
+	if l.isStdWithoutVersion(t) {
+		l.errorf(e, "type %s is not supported by esgo", l.typeName(t))
+		return &Undefined{}
+	}
+	ti := l.typeInfo(t)
+	c := &Construct{Type: ti, Fields: make([]Expr, s.NumFields())}
+	last, impure := -1, 0
+	ordered := true
+	all := true
+	for i, x := range e.Elts {
+		at := i
+		if kv, ok := x.(*ast.KeyValueExpr); ok {
+			x = kv.Value
+			name := kv.Key.(*ast.Ident).Name
+			found := false
+			for j := range s.NumFields() {
+				if s.Field(j).Name() == name {
+					at = j
+					found = true
+				}
+			}
+			if !found {
+				return l.unsupported(e, "setting the field of an embedded struct in a literal")
+			}
+		}
+		c.Fields[at] = elem(x, s.Field(at).Type())
+		if !isPure(c.Fields[at]) {
+			impure++
+		}
+		if at < last {
+			ordered = false
+		}
+		last = at
+	}
+	if !ordered && impure > 1 {
+		l.unsupported(e, "a struct literal that calls functions for fields out of order; put the values in variables")
+	}
+	for i := range c.Fields {
+		if c.Fields[i] == nil {
+			all = false
+			c.Fields[i] = l.zero(s.Field(i).Type(), e)
+		}
+	}
+	if all && ordered {
+		c.Layout = layout
+	} else if layout.Close {
+		// Keep one field per line if the source had that.
+		c.Layout = Layout{NL: make([]bool, len(c.Fields)), Close: true}
+		for i := range c.Layout.NL {
+			c.Layout.NL[i] = true
+		}
+	}
+	return c
+}
+
+// isStdWithoutVersion reports whether t is a standard library struct that esgo
+// does not implement.
+func (l *lower) isStdWithoutVersion(t types.Type) bool {
+	n := namedType(t)
+	if n == nil || n.Obj().Pkg() == nil || l.isJSValue(t) {
+		return false
+	}
+	s := l.sources[n.Obj().Pkg().Path()]
+	if s == nil {
+		return n.Obj().Pkg().Path() != metaPath
+	}
+	return s.std && s.types.Scope().Lookup(n.Obj().Name()) == nil
+}
+
+// tupleValue lowers an expression with several results, including comma-ok forms,
+// to an array.
+func (l *lower) tupleValue(e ast.Expr) Expr {
+	e = ast.Unparen(e)
+	switch e := e.(type) {
+	case *ast.IndexExpr:
+		if ix, m := l.mapIndex(e); ix != nil {
+			if !l.repeatable(ix.X) || !l.repeatable(ix.Index) {
+				return l.unsupported(e, "this comma-ok map access")
+			}
+			key := l.value(ix.Index, m.Key())
+			has := &Call{Fun: &Member{X: l.expr(ix.X), Name: "has", Optional: true}, Args: []Expr{key}}
+			return &Array{Elems: []Expr{l.mapGet(ix, m), &Binary{"??", has, &Lit{"false"}}}}
+		}
+	case *ast.TypeAssertExpr:
+		x, t := l.expr(e.X), l.info.TypeOf(e.Type)
+		if !repeats(x) && !isConstant(x) {
+			return l.unsupported(e, "this comma-ok type assertion")
+		}
+		has := l.typeTest(x, t, e.Type)
+		return &Array{Elems: []Expr{&Cond{has, l.unwrap(x, t), l.zero(t, e)}, has}}
+	case *ast.UnaryExpr:
+		return l.unsupported(e, "this channel receive")
+	}
+	return l.expr(e)
+}
+
+// zero returns the zero value of t.
+func (l *lower) zero(t types.Type, n ast.Node) Expr {
+	if tp := typeParam(t); tp != nil {
+		return &Call{Fun: l.hiddenLocal(tp, "zero", "")}
+	}
+	if l.isJSValue(t) {
+		return &Undefined{}
+	}
+	switch u := l.stdType(t).Underlying().(type) {
+	case *types.Basic:
+		switch {
+		case u.Info()&types.IsString != 0:
+			return &StrLit{}
+		case u.Info()&types.IsBoolean != 0:
+			return &Lit{"false"}
+		case u.Info()&types.IsNumeric != 0:
+			return &Lit{"0"}
+		}
+		return &Null{}
+	case *types.Slice:
+		return &Array{}
+	case *types.Struct:
+		if l.isStdWithoutVersion(t) {
+			l.errorf(n, "type %s is not supported by esgo", l.typeName(t))
+			return &Undefined{}
+		}
+		c := &Construct{Type: l.typeInfo(t)}
+		for f := range u.Fields() {
+			c.Fields = append(c.Fields, l.zero(f.Type(), n))
+		}
+		return c
+	case *types.Array:
+		if u.Len() <= 16 {
+			a := &Array{}
+			for range u.Len() {
+				a.Elems = append(a.Elems, l.zero(u.Elem(), n))
+			}
+			return a
+		}
+		return l.filled(&Lit{strconv.FormatInt(u.Len(), 10)}, u.Elem(), n)
+	}
+	return &Null{}
+}
+
+// filled returns an array with n zero values.
+func (l *lower) filled(n Expr, elem types.Type, at ast.Node) Expr {
+	zero := l.zero(elem, at)
+	switch zero.(type) {
+	case *Lit, *StrLit, *Null:
+		return &Call{Fun: &Member{X: &New{Fun: &Global{"Array"}, Args: []Expr{n}}, Name: "fill"}, Args: []Expr{zero}}
+	}
+	return &Call{Fun: &Member{X: &Global{"Array"}, Name: "from"}, Args: []Expr{
+		&Object{Props: []Prop{{"length", n}}}, &Func{Body: []Stmt{&Return{zero}}, OneLine: true},
+	}}
+}
+
+func (l *lower) zeroFunc(t types.Type, n ast.Node) Expr {
+	if tp := typeParam(t); tp != nil {
+		return l.hiddenLocal(tp, "zero", "")
+	}
+	return &Func{Body: []Stmt{&Return{l.zero(t, n)}}, OneLine: true}
+}
+
+func (l *lower) typeAssert(e *ast.TypeAssertExpr) Expr {
+	x := l.expr(e.X)
+	t := l.info.TypeOf(e.Type)
+	if !isSimpleRef(x) {
+		// The value is needed twice in development, so only a variable can be
+		// checked. The type itself is always validated.
+		l.typeTest(&Null{}, t, e.Type)
+		return l.unwrap(x, t)
+	}
+	return &TypeAssert{X: l.unwrap(x, t), Test: l.typeTest(x, t, e.Type), Name: l.typeName(t)}
+}
+
+// unwrap returns the concrete value in an interface known to hold a t.
+func (l *lower) unwrap(x Expr, t types.Type) Expr {
+	if !isInterface(t) && l.wraps(t) {
+		return &Member{X: x, Name: "$v"}
+	}
+	return x
+}
+
+// typeTest lowers a check of whether an interface holds a type.
+func (l *lower) typeTest(x Expr, t types.Type, n ast.Node) Expr {
+	if tp := typeParam(t); tp != nil {
+		return &TypeTest{X: x, Class: l.hiddenLocal(tp, "type", "")}
+	}
+	if isInterface(t) {
+		var methods []string
+		for m := range t.Underlying().(*types.Interface).Methods() {
+			methods = append(methods, methodKey(m))
+		}
+		if len(methods) == 0 {
+			return &Binary{"!=", x, &Null{}}
+		}
+		return &TypeTest{X: x, Methods: methods}
+	}
+	elem, isPtr := deref(t)
+	n2 := namedType(elem)
+	if n2 != nil {
+		if l.isStdWithoutVersion(elem) || l.structType(elem) == nil && isPtr {
+			l.errorf(n, "cannot check for type %s", l.typeName(t))
+			return &Lit{"false"}
+		}
+		ti := l.typeInfo(elem)
+		if !ti.Typed {
+			l.errorf(n, "%s does not support type checks; add //js:typed", l.typeName(elem))
+			return &Lit{"false"}
+		}
+		if ti.Struct != nil && ti.PtrForm != isPtr {
+			want := l.typeName(elem)
+			if ti.PtrForm {
+				want = "*" + want
+			}
+			l.errorf(n, "type checks for %s must use %s", l.typeName(elem), want)
+			return &Lit{"false"}
+		}
+		return &TypeTest{X: x, Type: ti}
+	}
+	if b, ok := t.(*types.Basic); ok {
+		switch {
+		case b.Info()&types.IsString != 0:
+			return &TypeTest{X: x, Typeof: "string"}
+		case b.Info()&types.IsBoolean != 0:
+			return &TypeTest{X: x, Typeof: "boolean"}
+		case b.Info()&types.IsNumeric != 0:
+			l.errorf(n, "cannot check for numeric type %s", b.Name())
+			return &Lit{"false"}
+		}
+	}
+	l.errorf(n, "cannot check for type %s", l.typeName(t))
+	return &Lit{"false"}
+}
+
+// useType records a type declared in this package, and builds the class methods
+// that interfaces call.
+func (l *lower) useType(t types.Type) {
+	if l.structType(t) == nil && !l.wraps(t) {
+		return
+	}
+	ti := l.typeInfo(t)
+	l.pkg.types = append(l.pkg.types, ti)
+	ti.Forwarders = nil
+	ti.fromJSON = nil
+	ti.built = false
+	named := namedType(t)
+	var this Expr = &Global{"this"}
+	recv := types.Type(types.NewPointer(named))
+	if ti.Struct == nil {
+		this = &Member{X: this, Name: "$v"}
+		recv = named
+	}
+	outer := l.fn
+	l.fn = &funcCtx{name: "forwarder", facts: &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}}}
+	for tp := range named.TypeParams().TypeParams() {
+		l.fn.tparams = append(l.fn.tparams, tp)
+	}
+	l.fn.hidden = map[hiddenArg]*Local{}
+	quiet := l.quiet
+	l.quiet = true
+	for sel := range types.NewMethodSet(recv).Methods() {
+		fn := sel.Obj().(*types.Func)
+		sig := sel.Type().(*types.Signature)
+		changed := l.changed
+		f := l.wrapFunc(sig, func(args []Expr) Expr { return l.methodCall(nil, this, sel, fn, args, Layout{}) })
+		l.changed = changed
+		// Only return if there is something to return.
+		if n := len(f.Body); n == 0 {
+			// Nothing to do.
+		} else if ret, ok := f.Body[n-1].(*Return); ok && sig.Results().Len() == 0 && !l.calleeAsync {
+			f.Body[len(f.Body)-1] = &ExprStmt{ret.X}
+		}
+		ti.Forwarders = append(ti.Forwarders, &Forwarder{Name: fn.Name(), Key: methodKey(fn), Func: f})
+	}
+	l.quiet = quiet
+	l.fn = outer
+}

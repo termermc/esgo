@@ -1,0 +1,469 @@
+package compiler
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Program holds what is known about every package being compiled.
+type Program struct {
+	*loader
+	syms       map[string]*Sym
+	types      map[string]*TypeInfo
+	facts      map[string]*FuncFacts
+	directives map[string]map[string]bool
+	lowered    []*loweredPkg
+	reassigned map[*Sym]bool
+	diags      []Diagnostic
+	pruner     *pruner
+}
+
+// loweredPkg is a package after lowering.
+type loweredPkg struct {
+	*source
+	decls []*Decl
+	inits [][]Stmt
+	types []*TypeInfo // in source order
+}
+
+// FuncFacts is what callers need to know about a function.
+type FuncFacts struct {
+	Async bool
+	// Effects is what it could change that belongs to its callers.
+	Effects effects
+	// WritesTo holds where it clearly changes a value that is not its own: the
+	// index of a parameter, or one of the constants below.
+	WritesTo map[int]token.Pos
+	// Hidden lists the hidden arguments that a generic function needs.
+	Hidden map[hiddenArg]bool
+	// WritesParam holds the slice parameters whose elements it assigns.
+	WritesParam map[int]bool
+	// Stores and Compares hold type parameters whose values it stores or
+	// compares, which it could not do correctly for structs.
+	Stores, Compares, Boxes map[int]bool
+	// Inline is the body to use at calls, for //js:inline functions.
+	Inline *inlineBody
+	// CallsRecover is set if it calls recover directly.
+	CallsRecover bool
+}
+
+const (
+	toReceiver = -1
+	toOuter    = -2 // a variable declared outside the function
+)
+
+type inlineBody struct {
+	params []*Local
+	rest   bool
+	stmt   Stmt // one statement, or
+	result Expr // a result
+}
+
+// hiddenArg identifies a hidden argument: something about a type parameter.
+type hiddenArg struct {
+	param int
+	kind  string // zero, type, or method
+	name  string // method name
+}
+
+func (h hiddenArg) label() string {
+	if h.kind == "method" {
+		return h.name
+	}
+	return h.kind
+}
+
+func sortedHidden(m map[hiddenArg]bool) []hiddenArg {
+	order := map[string]int{"zero": 0, "method": 1, "type": 2}
+	return slices.SortedFunc(maps.Keys(m), func(a, b hiddenArg) int {
+		if a.param != b.param {
+			return a.param - b.param
+		}
+		if a.kind != b.kind {
+			return order[a.kind] - order[b.kind]
+		}
+		return strings.Compare(a.name, b.name)
+	})
+}
+
+// TypeInfo describes a struct type, or a named type with methods.
+type TypeInfo struct {
+	Sym    *Sym
+	Named  *types.Named  // nil for an unnamed struct
+	Struct *types.Struct // nil for other types, which are wrapped in interfaces
+	// Typed types support type checks.
+	Typed bool
+	// Ref types are never copied.
+	Ref      bool
+	PtrForm  bool // stored in interfaces as pointers
+	External bool
+	Pos      token.Pos
+	// Forwarders are the class methods that interfaces can call.
+	Forwarders []*Forwarder
+	fromJSON   *Decl
+	built      bool
+
+	// Set by whole-program analysis.
+	emit     bool // emit a class
+	needCopy bool
+	needEq   bool
+}
+
+// Forwarder is a class method that calls a freestanding function.
+type Forwarder struct {
+	Name string
+	Key  string // name and signature
+	Func *Func
+	keep bool
+}
+
+func (p *Program) sym(pkg, name string, kind SymKind, exported bool) *Sym {
+	key := pkg + "." + name
+	s := p.syms[key]
+	if s == nil {
+		s = &Sym{Pkg: pkg, Name: name, Kind: kind, Exported: exported}
+		p.syms[key] = s
+	}
+	return s
+}
+
+func (p *Program) factsFor(key string) *FuncFacts {
+	f := p.facts[key]
+	if f == nil {
+		f = &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}}
+		p.facts[key] = f
+	}
+	return f
+}
+
+// recvNamed returns the named type of a method's receiver.
+func recvNamed(fn *types.Func) *types.Named {
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return nil
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	n, _ := t.(*types.Named)
+	return n
+}
+
+func funcName(fn *types.Func) string {
+	if n := recvNamed(fn); n != nil {
+		return n.Obj().Name() + "_" + fn.Name()
+	}
+	return fn.Name()
+}
+
+func funcKey(fn *types.Func) string {
+	fn = fn.Origin()
+	if fn.Pkg() == nil {
+		return fn.FullName()
+	}
+	return fn.Pkg().Path() + "." + funcName(fn)
+}
+
+func (p *Program) funcSym(fn *types.Func) *Sym {
+	fn = fn.Origin()
+	return p.sym(fn.Pkg().Path(), funcName(fn), SymFunc, fn.Exported())
+}
+
+// methodKey identifies a method when looking for unused ones. Checks for
+// interface types look at names only, so this does too.
+func methodKey(fn *types.Func) string { return fn.Name() }
+
+func (p *Program) hasDirective(key, name string) bool { return p.directives[key][name] }
+
+var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true}
+
+// collectDirectives reads the //js: comments of a package.
+func (p *Program) collectDirectives(s *source) {
+	used := map[*ast.Comment]bool{}
+	add := func(key string, groups ...*ast.CommentGroup) {
+		for _, g := range groups {
+			if g == nil {
+				continue
+			}
+			for _, c := range g.List {
+				text, ok := strings.CutPrefix(c.Text, "//js:")
+				if !ok {
+					continue
+				}
+				used[c] = true
+				name, _, _ := strings.Cut(text, " ")
+				if p.directives[key] == nil {
+					p.directives[key] = map[string]bool{}
+				}
+				p.directives[key][name] = true
+			}
+		}
+	}
+	for _, f := range s.files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if fn, ok := s.info.Defs[d.Name].(*types.Func); ok {
+					add(funcKey(fn), d.Doc)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok {
+						continue
+					}
+					key := s.path + "." + ts.Name.Name
+					if len(d.Specs) == 1 {
+						add(key, d.Doc)
+					}
+					add(key, ts.Doc, ts.Comment)
+					if _, isFunc := s.info.Defs[ts.Name].Type().Underlying().(*types.Signature); !isFunc && p.hasDirective(key, "readonly") {
+						p.errorf(ts.Pos(), "//js:readonly has no effect here")
+					}
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			it, ok := n.(*ast.InterfaceType)
+			if !ok {
+				return true
+			}
+			for _, m := range it.Methods.List {
+				for _, name := range m.Names {
+					if fn, ok := s.info.Defs[name].(*types.Func); ok {
+						add(p.ifaceMethodKey(fn), m.Doc, m.Comment)
+					}
+				}
+			}
+			return true
+		})
+		for _, g := range f.Comments {
+			for _, c := range g.List {
+				text, ok := strings.CutPrefix(c.Text, "//js:")
+				if !ok {
+					continue
+				}
+				name, _, _ := strings.Cut(text, " ")
+				if !knownDirectives[name] {
+					p.errorf(c.Pos(), "unknown directive //js:%s", name)
+				} else if !used[c] {
+					p.errorf(c.Pos(), "//js:%s has no effect here", name)
+				}
+			}
+		}
+	}
+}
+
+// ifaceMethodKey identifies a method of an interface by where it is declared.
+func (p *Program) ifaceMethodKey(fn *types.Func) string {
+	fn = fn.Origin()
+	pos := p.fset.Position(fn.Pos())
+	return fmt.Sprintf("iface:%s:%d:%s", pos.Filename, pos.Line, fn.Name())
+}
+
+func (p *Program) errorf(pos token.Pos, format string, args ...any) {
+	p.diags = append(p.diags, Diagnostic{Pos: p.fset.Position(pos), Message: fmt.Sprintf(format, args...)})
+}
+
+func isString(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+func isInteger(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsInteger != 0
+}
+
+func isFloat(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsFloat != 0
+}
+
+func isInterface(t types.Type) bool {
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Interface)
+	return ok
+}
+
+// core is like Underlying, but for a type parameter it returns the underlying
+// type that all of its possible types share, if there is one.
+func core(t types.Type) types.Type {
+	tp := typeParam(t)
+	if tp == nil {
+		return t.Underlying()
+	}
+	var found types.Type
+	same := true
+	var visit func(t types.Type)
+	visit = func(t types.Type) {
+		switch u := t.Underlying().(type) {
+		case *types.Interface:
+			for e := range u.EmbeddedTypes() {
+				visit(e)
+			}
+		case *types.Union:
+			for term := range u.Terms() {
+				visit(term.Type())
+			}
+		default:
+			same = same && (found == nil || types.Identical(found, u))
+			found = u
+		}
+	}
+	visit(tp.Constraint())
+	if found == nil || !same {
+		return t.Underlying()
+	}
+	return found
+}
+
+func typeParam(t types.Type) *types.TypeParam {
+	tp, _ := types.Unalias(t).(*types.TypeParam)
+	return tp
+}
+
+func namedType(t types.Type) *types.Named {
+	n, _ := types.Unalias(t).(*types.Named)
+	return n
+}
+
+func deref(t types.Type) (types.Type, bool) {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		return p.Elem(), true
+	}
+	return t, false
+}
+
+// isJSValue reports whether t is js.Value or is defined as it. Its values are
+// bare JavaScript values.
+func (p *Program) isJSValue(t types.Type) bool {
+	if typeParam(t) != nil || p.js == nil {
+		return false
+	}
+	return types.Identical(t.Underlying(), p.js.Scope().Lookup("Value").Type().Underlying())
+}
+
+func (p *Program) isJSType(t types.Type, name string) bool {
+	n := namedType(t)
+	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "syscall/js" && n.Obj().Name() == name
+}
+
+// stdType returns esgo's version of a standard library type, or t itself.
+func (p *Program) stdType(t types.Type) types.Type {
+	n := namedType(t)
+	if n == nil || n.Obj().Pkg() == nil {
+		return t
+	}
+	s := p.sources[n.Obj().Pkg().Path()]
+	if s == nil || !s.std || s.types == n.Obj().Pkg() {
+		return t
+	}
+	if obj, ok := s.types.Scope().Lookup(n.Obj().Name()).(*types.TypeName); ok {
+		if n.TypeArgs().Len() == 0 {
+			return obj.Type()
+		}
+	}
+	return t
+}
+
+// structType returns the struct type underlying t, if its values are JavaScript
+// objects that Go would copy.
+func (p *Program) structType(t types.Type) *types.Struct {
+	if typeParam(t) != nil || p.isJSValue(t) || p.isJSType(t, "Func") {
+		return nil
+	}
+	s, _ := p.stdType(t).Underlying().(*types.Struct)
+	return s
+}
+
+// copied reports whether values of type t are copied when Go copies them.
+func (p *Program) copied(t types.Type) bool {
+	if a, ok := t.Underlying().(*types.Array); ok && typeParam(t) == nil {
+		_ = a
+		return true
+	}
+	if p.structType(t) == nil {
+		return false
+	}
+	return !p.typeInfo(t).Ref
+}
+
+// typeInfo returns the description of a struct type or a named type.
+func (p *Program) typeInfo(t types.Type) *TypeInfo {
+	t = p.stdType(t)
+	n := namedType(t)
+	key := ""
+	if n != nil {
+		n = n.Origin()
+		obj := n.Obj()
+		key = obj.Pkg().Path() + "." + obj.Name()
+		if obj.Parent() != obj.Pkg().Scope() {
+			key += fmt.Sprintf("$%d", obj.Pos()) // declared in a function
+		}
+	} else {
+		key = types.TypeString(t.Underlying(), nil)
+	}
+	ti := p.types[key]
+	if ti != nil {
+		return ti
+	}
+	ti = &TypeInfo{Named: n}
+	p.types[key] = ti
+	if n == nil {
+		ti.Struct = t.Underlying().(*types.Struct)
+		return ti
+	}
+	obj := n.Obj()
+	if p.structType(n) != nil {
+		ti.Struct = n.Underlying().(*types.Struct)
+	}
+	ti.Sym = p.sym(obj.Pkg().Path(), strings.TrimPrefix(key, obj.Pkg().Path()+"."), SymClass, obj.Exported() && obj.Parent() == obj.Pkg().Scope())
+	ti.Pos = obj.Pos()
+	ti.Ref = p.hasDirective(key, "ref")
+	if s := p.sources[obj.Pkg().Path()]; s != nil {
+		ti.External = s.external != ""
+	}
+	for m := range n.Methods() {
+		if _, ok := types.Unalias(m.Signature().Recv().Type()).(*types.Pointer); ok {
+			ti.PtrForm = true
+		}
+	}
+	errType := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	ti.Typed = p.hasDirective(key, "typed") || types.Implements(n, errType) || types.Implements(types.NewPointer(n), errType)
+	return ti
+}
+
+// wraps reports whether values of a concrete type are wrapped in interfaces.
+func (p *Program) wraps(t types.Type) bool {
+	n := namedType(t)
+	if n == nil || n.Obj().Pkg() == nil || isInterface(t) || typeParam(t) != nil || p.structType(t) != nil {
+		return false
+	}
+	if p.isJSType(t, "Value") || p.isJSType(t, "Func") {
+		return false
+	}
+	return n.NumMethods() > 0 || p.typeInfo(t).Typed
+}
+
+func constText(v constant.Value) (string, bool) {
+	switch v.Kind() {
+	case constant.Bool:
+		return v.String(), true
+	case constant.Int:
+		return v.ExactString(), true
+	case constant.Float:
+		f, _ := constant.Float64Val(v)
+		return formatFloat(f), true
+	}
+	return "", false
+}

@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"pkg.termer.net/esgo/examples/dom"
-	"pkg.termer.net/esgo/examples/meta"
 	"pkg.termer.net/esgo/examples/ui"
+	"pkg.termer.net/esgo/meta"
 )
 
 type Props struct {

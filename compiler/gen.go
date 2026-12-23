@@ -1,0 +1,572 @@
+package compiler
+
+import (
+	"go/types"
+	"slices"
+
+	"pkg.termer.net/esgo/compiler/internal/js"
+)
+
+// gen turns the IR of one package into a JavaScript module.
+type gen struct {
+	*Program
+	pkg       *loweredPkg
+	path      string
+	names     map[*Sym]string
+	imports   map[string]string // package path to namespace
+	polyfills map[string]bool
+	exports   []string        // renamed exports
+	crossRefs map[string]bool // names that other modules use
+}
+
+// name returns how this module refers to a package-level name.
+func (g *gen) name(s *Sym) string {
+	if s.Pkg == g.pkg.path {
+		return g.names[s]
+	}
+	return g.imports[s.Pkg] + "." + s.Name
+}
+
+func (g *gen) ident(s *Sym) js.Expr {
+	if s.Pkg == g.pkg.path {
+		return js.Ident{Name: g.names[s]}
+	}
+	return js.Member{X: js.Ident{Name: g.imports[s.Pkg]}, Name: s.Name}
+}
+
+func (g *gen) polyfill(name string) js.Expr {
+	g.polyfills[name] = true
+	return js.Ident{Name: name}
+}
+
+func (g *gen) exprs(list []Expr) []js.Expr {
+	out := make([]js.Expr, len(list))
+	for i, e := range list {
+		out[i] = g.expr(e)
+	}
+	return out
+}
+
+func (g *gen) list(list []Expr, layout Layout) js.List {
+	return js.List{Items: g.exprs(list), NL: layout.NL, Close: layout.Close}
+}
+
+func (g *gen) local(l *Local) string {
+	if l.JS == "" {
+		return js.SafeName(l.Name)
+	}
+	return l.JS
+}
+
+func (g *gen) expr(e Expr) js.Expr {
+	switch e := e.(type) {
+	case nil:
+		return nil
+	case *Lit:
+		return js.Lit{Text: e.Text}
+	case *StrLit:
+		return js.Str{Value: e.Value}
+	case *Null:
+		return js.Ident{Name: "null"}
+	case *Undefined:
+		return js.Ident{Name: "undefined"}
+	case *LocalRef:
+		return js.Ident{Name: g.local(e.Local)}
+	case *SymRef:
+		return g.ident(e.Sym)
+	case *Global:
+		return js.Ident{Name: e.Name}
+	case *Polyfill:
+		return g.polyfill(e.Name)
+	case *Binary:
+		return js.Binary{Op: e.Op, X: g.expr(e.X), Y: g.expr(e.Y)}
+	case *Unary:
+		return js.Unary{Op: e.Op, X: g.expr(e.X)}
+	case *Cond:
+		return js.Cond{Test: g.expr(e.Test), A: g.expr(e.A), B: g.expr(e.B)}
+	case *IntDiv:
+		return js.Call{Fun: js.Member{X: js.Ident{Name: "Math"}, Name: "trunc"}, Args: js.Args(js.Binary{Op: "/", X: g.expr(e.X), Y: g.divisor(e.Y)})}
+	case *IntRem:
+		return js.Binary{Op: "%", X: g.expr(e.X), Y: g.divisor(e.Y)}
+	case *Member:
+		return js.Member{X: g.expr(e.X), Name: e.Name, Optional: e.Optional}
+	case *Index:
+		x, i := g.expr(e.X), g.expr(e.I)
+		if e.Checked && g.cfg.Development && repeats(e.X) {
+			i = js.Call{Fun: g.polyfill("at"), Args: js.Args(i, js.Member{X: x, Name: "length"})}
+		}
+		return js.Index{X: x, I: i}
+	case *Bounded:
+		i := g.expr(e.I)
+		if g.cfg.Development && repeats(e.X) {
+			i = js.Call{Fun: g.polyfill("at"), Args: js.Args(i, js.Member{X: g.expr(e.X), Name: "length"})}
+		}
+		return i
+	case *Call:
+		return js.Call{Fun: g.expr(e.Fun), Args: g.list(e.Args, e.Layout)}
+	case *New:
+		return js.Call{Fun: g.expr(e.Fun), Args: js.Args(g.exprs(e.Args)...), New: true}
+	case *IfaceCall:
+		return js.Call{Fun: js.Member{X: g.expr(e.X), Name: e.Name}, Args: g.list(e.Args, e.Layout)}
+	case *Await:
+		return js.Unary{Op: "await", X: g.expr(e.X)}
+	case *Spread:
+		return js.Spread{X: g.expr(e.X)}
+	case *Array:
+		return js.Array{List: g.list(e.Elems, e.Layout)}
+	case *Object:
+		var o js.Object
+		for _, p := range e.Props {
+			o.Props = append(o.Props, js.Prop{Name: p.Name, Value: g.expr(p.Value)})
+		}
+		return o
+	case *Construct:
+		return g.construct(e.Type, g.exprs(e.Fields), e.Layout)
+	case *Copy:
+		return g.copy(e.X, e.Type)
+	case *Equal:
+		return js.Call{Fun: g.helper(e.Type, "equal"), Args: js.Args(g.expr(e.X), g.expr(e.Y))}
+	case *Box:
+		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X)}}}
+	case *FieldPtr:
+		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X), Accessor: true}}}
+	case *ToIface:
+		if e.Type.Struct == nil && e.Type.emit {
+			return js.Call{Fun: g.ident(e.Type.Sym), Args: js.Args(g.expr(e.X)), New: true}
+		}
+		return g.expr(e.X)
+	case *TypeTest:
+		return g.typeTest(e)
+	case *TypeAssert:
+		if g.cfg.Development {
+			return js.Call{Fun: g.polyfill("assertType"), Args: js.Args(g.expr(e.X), g.expr(e.Test), js.Str{Value: e.Name})}
+		}
+		return g.expr(e.X)
+	case *FromJSON:
+		return g.ident(e.Type.fromJSON.Sym)
+	case *Func:
+		a := js.Arrow{Params: g.params(e), Async: e.Async, OneLine: e.OneLine}
+		if ret, ok := single(e.Body).(*Return); ok && e.OneLine && ret.X != nil {
+			a.Expr = g.expr(ret.X)
+			return a
+		}
+		a.Body = g.stmts(e.Body)
+		return a
+	}
+	panic("esgo: cannot generate this expression")
+}
+
+func single(body []Stmt) Stmt {
+	if len(body) == 1 {
+		return body[0]
+	}
+	return nil
+}
+
+func (g *gen) divisor(y Expr) js.Expr {
+	x := g.expr(y)
+	if _, isLit := y.(*Lit); g.cfg.Development && !isLit {
+		return js.Call{Fun: g.polyfill("divisor"), Args: js.Args(x)}
+	}
+	return x
+}
+
+// repeats reports whether an expression can be generated twice.
+func repeats(e Expr) bool {
+	switch e := e.(type) {
+	case *LocalRef, *SymRef, *Global:
+		return true
+	case *Member:
+		return !e.Optional && repeats(e.X)
+	}
+	return false
+}
+
+func (g *gen) params(f *Func) []js.Param {
+	out := make([]js.Param, len(f.Params))
+	for i, p := range f.Params {
+		out[i] = js.Param{Name: g.local(p), Rest: f.Rest && i == len(f.Params)-1}
+	}
+	return out
+}
+
+func (g *gen) construct(ti *TypeInfo, fields []js.Expr, layout Layout) js.Expr {
+	if ti.emit {
+		var args []js.Expr
+		for i, f := range fields {
+			if ti.Struct.Field(i).Name() != "_" {
+				args = append(args, f)
+			}
+		}
+		return js.Call{Fun: g.ident(ti.Sym), Args: js.List{Items: args, NL: layout.NL, Close: layout.Close}, New: true}
+	}
+	o := js.Object{NL: layout.NL, Close: layout.Close}
+	for i, f := range fields {
+		if name := ti.Struct.Field(i).Name(); name != "_" {
+			o.Props = append(o.Props, js.Prop{Name: name, Value: f})
+		}
+	}
+	return o
+}
+
+// hasCopiedFields reports whether copying a struct must also copy its fields.
+func (p *Program) hasCopiedFields(s *types.Struct) bool {
+	for f := range s.Fields() {
+		if p.copied(f.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+// usesCopyFunc reports whether to copy with a generated function.
+func (p *Program) usesCopyFunc(ti *TypeInfo, x Expr) bool {
+	if ti.Sym == nil || ti.External {
+		return false
+	}
+	return ti.emit || x != nil && !repeats(x) && p.hasCopiedFields(ti.Struct)
+}
+
+// markCopy records the copy functions that copying a value needs.
+func (pr *pruner) markCopy(x Expr, t types.Type) {
+	if a, ok := t.Underlying().(*types.Array); ok {
+		if pr.copied(a.Elem()) {
+			pr.markCopy(&LocalRef{}, a.Elem())
+		}
+		return
+	}
+	ti := pr.typeInfo(t)
+	if pr.usesCopyFunc(ti, x) {
+		if ti.needCopy {
+			return
+		}
+		ti.needCopy = true
+		x = &LocalRef{}
+	}
+	for f := range ti.Struct.Fields() {
+		if pr.copied(f.Type()) {
+			pr.markCopy(x, f.Type())
+		}
+	}
+}
+
+func (g *gen) copy(x Expr, t types.Type) js.Expr {
+	if a, ok := t.Underlying().(*types.Array); ok {
+		if !g.copied(a.Elem()) {
+			return js.Array{List: js.Args(js.Spread{X: g.expr(x)})}
+		}
+		item := &Local{Name: "x"}
+		return js.Call{Fun: js.Member{X: g.expr(x), Name: "map"}, Args: js.Args(js.Arrow{
+			Params: []js.Param{{Name: "x"}}, Expr: g.copy(&LocalRef{item}, a.Elem()),
+		})}
+	}
+	ti := g.typeInfo(t)
+	if g.usesCopyFunc(ti, x) {
+		return js.Call{Fun: g.helper(ti, "copy"), Args: js.Args(g.expr(x))}
+	}
+	if !repeats(x) && g.hasCopiedFields(ti.Struct) {
+		return js.Call{Fun: js.Arrow{Params: []js.Param{{Name: "x"}}, Expr: g.copyFields(ti, &LocalRef{&Local{Name: "x"}})}, Args: js.Args(g.expr(x))}
+	}
+	return g.copyFields(ti, x)
+}
+
+func (g *gen) copyFields(ti *TypeInfo, x Expr) js.Expr {
+	if ti.emit {
+		var fields []js.Expr
+		for f := range ti.Struct.Fields() {
+			fields = append(fields, g.copyField(f, x))
+		}
+		return g.construct(ti, fields, Layout{})
+	}
+	o := js.Object{Props: []js.Prop{{Value: js.Spread{X: g.expr(x)}}}}
+	for f := range ti.Struct.Fields() {
+		if g.copied(f.Type()) {
+			o.Props = append(o.Props, js.Prop{Name: f.Name(), Value: g.copyField(f, x)})
+		}
+	}
+	return o
+}
+
+func (g *gen) copyField(f *types.Var, x Expr) js.Expr {
+	m := &Member{X: x, Name: f.Name()}
+	if g.copied(f.Type()) {
+		return g.copy(m, f.Type())
+	}
+	return g.expr(m)
+}
+
+// helper refers to a function generated for a type: Name_copy or Name_equal.
+func (g *gen) helper(ti *TypeInfo, kind string) js.Expr {
+	name := ti.Sym.Name + "_" + kind
+	if ti.Sym.Pkg == g.pkg.path {
+		return js.Ident{Name: name}
+	}
+	return js.Member{X: js.Ident{Name: g.imports[ti.Sym.Pkg]}, Name: name}
+}
+
+func (g *gen) equalFields(ti *TypeInfo) js.Expr {
+	var out js.Expr
+	for f := range ti.Struct.Fields() {
+		if f.Name() == "_" {
+			continue
+		}
+		a, b := js.Expr(js.Member{X: js.Ident{Name: "a"}, Name: f.Name()}), js.Expr(js.Member{X: js.Ident{Name: "b"}, Name: f.Name()})
+		var eq js.Expr
+		switch {
+		case g.structType(f.Type()) != nil:
+			eq = js.Call{Fun: g.helper(g.typeInfo(f.Type()), "equal"), Args: js.Args(a, b)}
+		case isInterface(f.Type()):
+			eq = js.Call{Fun: g.polyfill("equal"), Args: js.Args(a, b)}
+		default:
+			eq = js.Binary{Op: "===", X: a, Y: b}
+		}
+		if out == nil {
+			out = eq
+		} else {
+			out = js.Binary{Op: "&&", X: out, Y: eq}
+		}
+	}
+	if out == nil {
+		return js.Lit{Text: "true"}
+	}
+	return out
+}
+
+func (g *gen) typeTest(e *TypeTest) js.Expr {
+	x := g.expr(e.X)
+	switch {
+	case e.Typeof != "":
+		return js.Binary{Op: "===", X: js.Unary{Op: "typeof", X: x}, Y: js.Str{Value: e.Typeof}}
+	case e.Class != nil:
+		return js.Binary{Op: "instanceof", X: x, Y: g.expr(e.Class)}
+	case e.Type != nil:
+		return js.Binary{Op: "instanceof", X: x, Y: g.ident(e.Type.Sym)}
+	}
+	var out js.Expr
+	for _, name := range e.Methods {
+		test := js.Binary{Op: "===", X: js.Unary{Op: "typeof", X: js.Member{X: x, Name: name, Optional: true}}, Y: js.Str{Value: "function"}}
+		if out == nil {
+			out = test
+		} else {
+			out = js.Binary{Op: "&&", X: out, Y: test}
+		}
+	}
+	return out
+}
+
+func (g *gen) stmts(list []Stmt) []js.Stmt {
+	var out []js.Stmt
+	for _, s := range list {
+		out = append(out, g.stmt(s)...)
+	}
+	return out
+}
+
+func one(s []js.Stmt) js.Stmt {
+	if len(s) != 1 {
+		panic("esgo: expected one statement")
+	}
+	return s[0]
+}
+
+func (g *gen) stmt(s Stmt) []js.Stmt {
+	switch s := s.(type) {
+	case *Blank:
+		return []js.Stmt{js.Blank{}}
+	case *Declare:
+		var out []js.Stmt
+		for i, l := range s.Locals {
+			kind := "const"
+			if l.Reassigned && !l.Boxed {
+				kind = "let"
+			}
+			d := js.Declarator{Target: js.Ident{Name: g.local(l)}}
+			if s.Inits[i] != nil {
+				d.Init = g.expr(s.Inits[i])
+			}
+			if n := len(out); n > 0 {
+				if last := out[n-1].(js.VarDecl); last.Kind == kind {
+					last.Decls = append(last.Decls, d)
+					out[n-1] = last
+					continue
+				}
+			}
+			out = append(out, js.VarDecl{Kind: kind, Decls: []js.Declarator{d}})
+		}
+		return out
+	case *Destructure:
+		kind := "const"
+		for _, l := range s.Locals {
+			if l != nil && l.Reassigned {
+				kind = "let"
+			}
+		}
+		return []js.Stmt{js.VarDecl{Kind: kind, Decls: []js.Declarator{{Target: g.pattern(s.Locals), Init: g.expr(s.X)}}}}
+	case *Assign:
+		return []js.Stmt{js.Assign{Op: s.Op, X: g.expr(s.Target), Y: g.expr(s.X)}}
+	case *AssignTuple:
+		var items []js.Expr
+		for _, t := range s.Targets {
+			items = append(items, g.expr(t))
+		}
+		return []js.Stmt{js.Assign{Op: "=", X: js.Array{List: js.Args(items...)}, Y: g.expr(s.X)}}
+	case *Replace:
+		return []js.Stmt{js.ExprStmt{X: js.Call{
+			Fun: js.Member{X: js.Ident{Name: "Object"}, Name: "assign"}, Args: js.Args(g.expr(s.Target), g.expr(s.X)),
+		}}}
+	case *IncDec:
+		return []js.Stmt{js.Update{Op: s.Op, X: g.expr(s.X)}}
+	case *ExprStmt:
+		return []js.Stmt{js.ExprStmt{X: g.expr(s.X)}}
+	case *Append:
+		elems := g.exprs(s.Elems)
+		if s.Push {
+			return []js.Stmt{js.ExprStmt{X: js.Call{Fun: js.Member{X: g.expr(s.Slice), Name: "push"}, Args: js.Args(elems...)}}}
+		}
+		return []js.Stmt{js.Assign{Op: "=", X: g.expr(s.Target), Y: js.Array{List: js.Args(append([]js.Expr{js.Spread{X: g.expr(s.Slice)}}, elems...)...)}}}
+	case *If:
+		return []js.Stmt{js.If{Cond: g.expr(s.Cond), Then: g.stmts(s.Then), Else: g.stmts(s.Else)}}
+	case *For:
+		if s.Init == nil && s.Post == nil && s.Cond != nil {
+			return []js.Stmt{js.While{Cond: g.expr(s.Cond), Body: g.stmts(s.Body)}}
+		}
+		out := js.For{Body: g.stmts(s.Body)}
+		if s.Init != nil {
+			init := g.stmt(s.Init)
+			if len(init) > 1 {
+				// A loop can only declare one kind of variable.
+				var d js.VarDecl
+				d.Kind = "let"
+				for _, v := range init {
+					d.Decls = append(d.Decls, v.(js.VarDecl).Decls...)
+				}
+				init = []js.Stmt{d}
+			}
+			out.Init = one(init)
+		}
+		if s.Cond != nil {
+			out.Cond = g.expr(s.Cond)
+		}
+		if s.Post != nil {
+			out.Post = one(g.stmt(s.Post))
+		}
+		return []js.Stmt{out}
+	case *ForOf:
+		out := js.ForOf{Kind: "const", X: g.expr(s.X), Await: s.Await, Body: g.stmts(s.Body)}
+		for _, l := range s.Locals {
+			if l.Reassigned {
+				out.Kind = "let"
+			}
+		}
+		if s.Tuple {
+			out.Target = g.pattern(s.Locals)
+		} else {
+			out.Target = js.Ident{Name: g.local(s.Locals[0])}
+		}
+		return []js.Stmt{out}
+	case *Switch:
+		out := js.Switch{Tag: g.expr(s.Tag)}
+		for i, c := range s.Cases {
+			jc := js.Case{Values: g.exprs(c.Values), Body: g.stmts(c.Body)}
+			if !c.Fallthrough && i < len(s.Cases)-1 && !leaves(jc.Body) {
+				jc.Body = append(jc.Body, js.Branch{Kind: "break"})
+			}
+			jc.Block = len(declared(c.Body)) > 0
+			out.Cases = append(out.Cases, jc)
+		}
+		return []js.Stmt{out}
+	case *Return:
+		if s.X == nil {
+			return []js.Stmt{js.Return{}}
+		}
+		return []js.Stmt{js.Return{X: g.expr(s.X)}}
+	case *Branch:
+		return []js.Stmt{js.Branch{Kind: s.Kind, Label: s.Label}}
+	case *Labeled:
+		body := g.stmt(s.Body)
+		if len(body) != 1 {
+			return append([]js.Stmt{}, body...)
+		}
+		return []js.Stmt{js.Labeled{Label: s.Label, Body: body[0]}}
+	case *Block:
+		return []js.Stmt{js.Block{Body: g.stmts(s.Body)}}
+	case *Panic:
+		return []js.Stmt{js.Throw{X: js.Call{Fun: g.polyfill("GoPanic"), Args: js.Args(g.expr(s.X)), New: true}}}
+	case *TryFinally:
+		return []js.Stmt{js.Try{Body: g.stmts(s.Body), Finally: append([]js.Stmt{}, g.stmts(s.Finally)...)}}
+	case *DeferScope:
+		list, state := js.Ident{Name: g.local(s.Defers)}, js.Ident{Name: g.local(s.State)}
+		return []js.Stmt{
+			js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: list, Init: js.Array{}}}},
+			js.VarDecl{Kind: "let", Decls: []js.Declarator{{Target: state, Init: js.Ident{Name: "null"}}}},
+			js.Try{Body: g.stmts(s.Body), Var: "e", Catch: []js.Stmt{js.Assign{Op: "=", X: state, Y: js.Ident{Name: "e"}}}},
+			js.ExprStmt{X: js.Call{Fun: g.polyfill("runDefers"), Args: js.Args(list, state)}},
+		}
+	}
+	panic("esgo: cannot generate this statement")
+}
+
+func leaves(body []js.Stmt) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch body[len(body)-1].(type) {
+	case js.Return, js.Throw, js.Branch:
+		return true
+	}
+	return false
+}
+
+func (g *gen) pattern(locals []*Local) js.Expr {
+	items := make([]js.Expr, len(locals))
+	for i, l := range locals {
+		if l != nil {
+			items[i] = js.Ident{Name: g.local(l)}
+		}
+	}
+	for len(items) > 0 && items[len(items)-1] == nil {
+		items = items[:len(items)-1]
+	}
+	return js.Array{List: js.Args(items...)}
+}
+
+func (g *gen) function(name string, f *Func, export bool) js.Func {
+	return js.Func{Name: name, Params: g.params(f), Body: g.stmts(f.Body), Async: f.Async, OneLine: f.OneLine, Export: export}
+}
+
+// tidy applies simplifications that need the whole function, after inlining.
+func tidy(f *Func) *Func {
+	return rewrite(f, func(x Expr) Expr {
+		if f, ok := x.(*Func); ok {
+			f.Body = spliceLast(f)
+		}
+		return x
+	}).(*Func)
+}
+
+// spliceLast replaces a call to a function literal at the end of a function with
+// the literal's body.
+func spliceLast(f *Func) []Stmt {
+	n := len(f.Body)
+	if n == 0 {
+		return f.Body
+	}
+	s, ok := f.Body[n-1].(*ExprStmt)
+	if !ok {
+		return f.Body
+	}
+	call, ok := s.X.(*Call)
+	if !ok {
+		return f.Body
+	}
+	inner, ok := call.Fun.(*Func)
+	if !ok {
+		return f.Body
+	}
+	body, ok := (*lower)(nil).spliceCall(call, true)
+	if !ok {
+		return f.Body
+	}
+	f.OneLine = n == 1 && inner.OneLine
+	return append(slices.Clone(f.Body[:n-1]), body...)
+}

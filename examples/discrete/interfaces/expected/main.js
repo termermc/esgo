@@ -11,8 +11,8 @@ class User {
 function Tag_Name(t) { return "#" + t }
 
 class Tag {
-  constructor(v) { this.v = v }
-  Name() { return Tag_Name(this.v) }
+  constructor($v) { this.$v = $v }
+  Name() { return Tag_Name(this.$v) }
 }
 
 function Team_Name(t) { return "team" }

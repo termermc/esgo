@@ -9,6 +9,8 @@ export class Chan {
     this.zero = zero
   }
 
+  get length() { return this.#buffer.length }
+
   send(value) {
     if (this.#closed) throw new Error("panic: send on closed channel")
     const receiver = this.#receivers.shift()

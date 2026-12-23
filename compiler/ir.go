@@ -1,0 +1,441 @@
+package compiler
+
+import (
+	"go/token"
+	"go/types"
+	"reflect"
+)
+
+// The IR is a tree shaped like the Go source. Go behavior that is implicit in
+// the source, such as copying a struct or awaiting a call, is a node here, so
+// that generating JavaScript needs no further analysis.
+
+// Expr is an IR expression.
+type Expr any
+
+// Stmt is an IR statement.
+type Stmt any
+
+// Local is a local variable.
+type Local struct {
+	Name string
+	// Boxed variables are stored as { v }, because their address is taken.
+	Boxed bool
+	// Reassigned variables are declared with let.
+	Reassigned bool
+	// JS is the final name, set when generating.
+	JS string
+}
+
+// SymKind says what a Sym refers to.
+type SymKind int
+
+const (
+	SymFunc SymKind = iota
+	SymVar
+	SymConst
+	SymClass
+)
+
+// Sym is a package-level name in the output.
+type Sym struct {
+	Pkg, Name string
+	Kind      SymKind
+	Exported  bool
+}
+
+type (
+	// Lit is a literal number, or JavaScript text such as true.
+	Lit struct{ Text string }
+	// StrLit is a string literal.
+	StrLit struct{ Value string }
+	// Null is Go's nil.
+	Null struct{}
+	// Undefined is js.Undefined().
+	Undefined struct{}
+	// LocalRef reads or writes a local variable.
+	LocalRef struct{ Local *Local }
+	// SymRef refers to a package-level name.
+	SymRef struct{ Sym *Sym }
+	// Global refers to a JavaScript global.
+	Global struct{ Name string }
+	// Polyfill refers to a function in the polyfill file.
+	Polyfill struct{ Name string }
+	// Binary is an operation with the same meaning in Go and JavaScript.
+	Binary struct {
+		Op   string
+		X, Y Expr
+	}
+	// Unary is a prefix operation.
+	Unary struct {
+		Op string
+		X  Expr
+	}
+	// Cond is Test ? A : B.
+	Cond struct{ Test, A, B Expr }
+	// IntDiv is integer division.
+	IntDiv struct {
+		X, Y Expr
+	}
+	// IntRem is integer remainder.
+	IntRem struct{ X, Y Expr }
+	// Member is a property access.
+	Member struct {
+		X        Expr
+		Name     string
+		Optional bool
+	}
+	// Index is an access to a slice or array element. Checked accesses are
+	// tested against the bounds in development builds.
+	Index struct {
+		X, I    Expr
+		Checked bool
+	}
+	// Bounded is the index I. It is tested against the length of X in
+	// development builds.
+	Bounded struct{ I, X Expr }
+	// Call calls a function.
+	Call struct {
+		Fun    Expr
+		Args   []Expr
+		Layout Layout
+	}
+	// New is a JavaScript constructor call.
+	New struct {
+		Fun  Expr
+		Args []Expr
+	}
+	// IfaceCall calls a method through an interface.
+	IfaceCall struct {
+		X      Expr
+		Method string // for finding unused methods
+		Name   string
+		Args   []Expr
+		Layout Layout
+	}
+	// Await waits for a promise.
+	Await struct{ X Expr }
+	// Spread passes a slice as separate arguments.
+	Spread struct{ X Expr }
+	// Array is a slice literal, or a tuple.
+	Array struct {
+		Elems  []Expr
+		Layout Layout
+	}
+	// Object is a plain JavaScript object.
+	Object struct{ Props []Prop }
+	// Construct creates a struct. Fields are in declaration order.
+	Construct struct {
+		Type   *TypeInfo
+		Fields []Expr
+		Layout Layout
+	}
+	// Copy copies a struct or array.
+	Copy struct {
+		X    Expr
+		Type types.Type
+	}
+	// Equal compares two values of a struct type.
+	Equal struct {
+		X, Y Expr
+		Type *TypeInfo
+	}
+	// Box creates the storage of a boxed variable.
+	Box struct{ X Expr }
+	// FieldPtr is a pointer to a field or element of a primitive type.
+	FieldPtr struct{ X Expr }
+	// ToIface converts a concrete value to an interface.
+	ToIface struct {
+		X    Expr
+		Type *TypeInfo
+	}
+	// TypeTest reports whether X, an interface, holds a type.
+	TypeTest struct {
+		X Expr
+		// One of these is set.
+		Type    *TypeInfo
+		Typeof  string
+		Methods []string // names and signatures
+		Class   Expr     // for a type parameter
+	}
+	// TypeAssert checks a single-value type assertion in development builds.
+	TypeAssert struct {
+		X    Expr // the value
+		Test Expr
+		Name string
+	}
+	// FromJSON refers to the function that decodes JSON into a struct.
+	FromJSON struct{ Type *TypeInfo }
+	// Func is a function literal.
+	Func struct {
+		Params  []*Local
+		Rest    bool
+		Body    []Stmt
+		Async   bool
+		OneLine bool
+	}
+)
+
+// Prop is a property in an Object.
+type Prop struct {
+	Name  string
+	Value Expr
+}
+
+// Layout records where the source broke lines in a list.
+type Layout struct {
+	NL    []bool
+	Close bool
+}
+
+type (
+	// Declare declares variables with a shared initializer list.
+	Declare struct {
+		Locals []*Local
+		Inits  []Expr // one per local; nil means no initializer
+	}
+	// Destructure declares variables from a tuple. Nil locals are skipped.
+	Destructure struct {
+		Locals []*Local
+		X      Expr
+	}
+	// Assign assigns X to Target with an operator.
+	Assign struct {
+		Op     string
+		Target Expr
+		X      Expr
+	}
+	// AssignTuple assigns the elements of X to targets.
+	AssignTuple struct {
+		Targets []Expr
+		X       Expr
+	}
+	// Replace replaces the contents of a struct: *p = v.
+	Replace struct{ Target, X Expr }
+	// IncDec is X++ or X--.
+	IncDec struct {
+		Op string
+		X  Expr
+	}
+	// ExprStmt evaluates X.
+	ExprStmt struct{ X Expr }
+	// Append appends to a slice variable. Push is set if the slice is known not
+	// to be shared.
+	Append struct {
+		Target Expr
+		Slice  Expr
+		Elems  []Expr
+		Push   bool
+	}
+	// If is an if statement.
+	If struct {
+		Cond       Expr
+		Then, Else []Stmt
+	}
+	// For is a loop. Init, Cond, and Post are optional.
+	For struct {
+		Init Stmt
+		Cond Expr
+		Post Stmt
+		Body []Stmt
+	}
+	// ForOf loops over an iterable. More than one local destructures.
+	ForOf struct {
+		Locals []*Local
+		Tuple  bool
+		X      Expr
+		Await  bool
+		Body   []Stmt
+	}
+	// Switch is a switch on a value.
+	Switch struct {
+		Tag   Expr
+		Cases []*Case
+	}
+	// Case is a clause of a Switch. No values means default.
+	Case struct {
+		Values      []Expr
+		Body        []Stmt
+		Fallthrough bool
+	}
+	// Return returns X, which may be nil.
+	Return struct{ X Expr }
+	// Branch is break or continue.
+	Branch struct{ Kind, Label string }
+	// Labeled is a labeled statement.
+	Labeled struct {
+		Label string
+		Body  Stmt
+	}
+	// Block is a nested block.
+	Block struct{ Body []Stmt }
+	// Panic throws a Go panic.
+	Panic struct{ X Expr }
+	// TryFinally runs Finally when Body exits.
+	TryFinally struct{ Body, Finally []Stmt }
+	// DeferScope runs a function body that has deferred calls.
+	DeferScope struct {
+		Defers, State *Local
+		Body          []Stmt
+	}
+	// Blank keeps an empty line from the source.
+	Blank struct{}
+)
+
+// Decl is a package-level declaration in the IR.
+type Decl struct {
+	Sym  *Sym
+	Pos  token.Pos
+	Line int
+
+	// Func is set for functions, and Init for variables and constants.
+	Func *Func
+	Init Expr
+	// Zero is set for variables without an initializer.
+	Zero bool
+	// Pure variables can be dropped if they are unused.
+	Pure bool
+	// Reassigned variables are declared with let.
+	Reassigned bool
+	// Names is set when several variables share one initializer.
+	Names []*Sym
+	// BlankBefore is set if the source has an empty line before this.
+	BlankBefore bool
+}
+
+// walk calls f for n and every node below it, including inside functions. If f
+// returns false, the node's children are skipped.
+func walk(n any, f func(any) bool) {
+	if n == nil {
+		return
+	}
+	if list, ok := n.([]Stmt); ok {
+		for _, s := range list {
+			walk(s, f)
+		}
+		return
+	}
+	if !f(n) {
+		return
+	}
+	children(reflect.ValueOf(n), func(v reflect.Value) { walk(v.Interface(), f) })
+}
+
+var (
+	localType = reflect.TypeFor[*Local]()
+	symType   = reflect.TypeFor[*Sym]()
+	infoType  = reflect.TypeFor[*TypeInfo]()
+)
+
+// children calls f for each node directly inside a struct value.
+func children(v reflect.Value, f func(reflect.Value)) {
+	if v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return
+	}
+	for i := range v.NumField() {
+		field := v.Field(i)
+		switch field.Kind() {
+		case reflect.Interface:
+			if !field.IsNil() && isNode(field.Interface()) {
+				f(field.Elem())
+			}
+		case reflect.Slice:
+			for j := range field.Len() {
+				e := field.Index(j)
+				if e.Kind() == reflect.Interface && !e.IsNil() {
+					f(e.Elem())
+				} else if e.Kind() == reflect.Struct || e.Type() == reflect.TypeFor[*Case]() {
+					children(e, f)
+				}
+			}
+		}
+	}
+}
+
+func isNode(v any) bool {
+	_, isType := v.(types.Type)
+	return !isType
+}
+
+// clone copies a tree, giving every local that it declares a new identity, and
+// replacing locals in subst with expressions.
+func clone(n any, subst map[*Local]Expr) any {
+	fresh := map[*Local]*Local{}
+	walk(n, func(n any) bool {
+		declare := func(ls []*Local) {
+			for _, l := range ls {
+				if l != nil {
+					c := *l
+					fresh[l] = &c
+				}
+			}
+		}
+		switch n := n.(type) {
+		case *Declare:
+			declare(n.Locals)
+		case *Destructure:
+			declare(n.Locals)
+		case *ForOf:
+			declare(n.Locals)
+		case *Func:
+			declare(n.Params)
+		case *DeferScope:
+			declare([]*Local{n.Defers, n.State})
+		}
+		return true
+	})
+	var copyValue func(v reflect.Value) reflect.Value
+	copyValue = func(v reflect.Value) reflect.Value {
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() || !isNode(v.Interface()) {
+				return v
+			}
+			if ref, ok := v.Interface().(*LocalRef); ok {
+				if e, ok := subst[ref.Local]; ok {
+					return reflect.ValueOf(e)
+				}
+			}
+			return copyValue(v.Elem())
+		case reflect.Pointer:
+			if v.IsNil() || v.Type() == symType || v.Type() == infoType {
+				return v
+			}
+			if v.Type() == localType {
+				if l, ok := fresh[v.Interface().(*Local)]; ok {
+					return reflect.ValueOf(l)
+				}
+				return v
+			}
+			c := reflect.New(v.Type().Elem())
+			c.Elem().Set(copyValue(v.Elem()))
+			return c
+		case reflect.Struct:
+			c := reflect.New(v.Type()).Elem()
+			c.Set(v)
+			for i := range v.NumField() {
+				c.Field(i).Set(copyValue(v.Field(i)))
+			}
+			return c
+		case reflect.Slice:
+			if v.IsNil() {
+				return v
+			}
+			c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+			for i := range v.Len() {
+				c.Index(i).Set(copyValue(v.Index(i)))
+			}
+			return c
+		}
+		return v
+	}
+	if ref, ok := n.(*LocalRef); ok {
+		if e, ok := subst[ref.Local]; ok {
+			return e
+		}
+	}
+	return copyValue(reflect.ValueOf(n)).Interface()
+}

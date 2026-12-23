@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"pkg.termer.net/esgo/examples/meta"
+	"pkg.termer.net/esgo/meta"
 )
 
 func double(n int) meta.Promise[int] {

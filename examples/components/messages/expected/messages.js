@@ -1,9 +1,14 @@
-import * as json from "./json.js"
 import * as ui from "../../../ui/ui.js"
+import { unmarshal } from "./polyfills.js"
 
 function Message_fromJSON(m, v) {
-  if (v.count != null) m.Count = v.count
-  if (v.message != null) m.Text = v.message
+  if (v.count != null) {
+    m.Count = v.count
+  }
+  if (v.message != null) {
+    m.Text = v.message
+  }
+  return m
 }
 
 export function Messages(h) {
@@ -21,7 +26,7 @@ export function Messages(h) {
     source.addEventListener("message", (e) => {
       const data = e.data
       const msg = { Count: 0, Text: "" }
-      const err = json.Unmarshal(data, msg, Message_fromJSON)
+      const err = unmarshal(data, msg, Message_fromJSON)
       if (err != null) {
         return
       }

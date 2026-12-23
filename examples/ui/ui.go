@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"pkg.termer.net/esgo/examples/dom"
-	"pkg.termer.net/esgo/examples/meta"
+	"pkg.termer.net/esgo/meta"
 )
 
 // Render returns a component's current content.
@@ -60,6 +60,7 @@ type ignored struct{}
 
 func (ignored) add(*element) {}
 
+//js:readonly
 func El(tag string, items ...Item) Node {
 	var e element
 	for _, item := range items {
@@ -72,22 +73,48 @@ func El(tag string, items ...Item) Node {
 	return Node{open + e.content.String() + "</" + tag + ">"}
 }
 
-func Div(items ...Item) Node     { return El("div", items...) }
-func Span(items ...Item) Node    { return El("span", items...) }
-func P(items ...Item) Node       { return El("p", items...) }
-func Ul(items ...Item) Node      { return El("ul", items...) }
-func Li(items ...Item) Node      { return El("li", items...) }
-func Form(items ...Item) Node    { return El("form", items...) }
-func Input(items ...Item) Node   { return El("input", items...) }
-func Button(items ...Item) Node  { return El("button", items...) }
-func Text(s string) Node         { return Node{html.EscapeString(s)} }
-func Attr(name, val string) Item { return attr{name, val} }
-func Key(k int) Item             { return ignored{} }
+//js:readonly
+func Div(items ...Item) Node { return El("div", items...) }
 
+//js:readonly
+func Span(items ...Item) Node { return El("span", items...) }
+
+//js:readonly
+func P(items ...Item) Node { return El("p", items...) }
+
+//js:readonly
+func Ul(items ...Item) Node { return El("ul", items...) }
+
+//js:readonly
+func Li(items ...Item) Node { return El("li", items...) }
+
+//js:readonly
+func Form(items ...Item) Node { return El("form", items...) }
+
+//js:readonly
+func Input(items ...Item) Node { return El("input", items...) }
+
+//js:readonly
+func Button(items ...Item) Node { return El("button", items...) }
+
+//js:readonly
+func Text(s string) Node { return Node{html.EscapeString(s)} }
+
+//js:readonly
+func Attr(name, val string) Item { return attr{name, val} }
+
+//js:readonly
+func Key(k int) Item { return ignored{} }
+
+//js:readonly
 func On(event string, f Handler) Item { return ignored{} }
+
+//js:readonly
 func Ref(f func(el dom.Element)) Item { return ignored{} }
 
 // If returns n if cond is true, and otherwise nothing.
+//
+//js:readonly
 func If(cond bool, n Node) Item {
 	if cond {
 		return n
@@ -96,6 +123,8 @@ func If(cond bool, n Node) Item {
 }
 
 // Map renders each value in s.
+//
+//js:readonly
 func Map[T any](s []T, f func(T) Node) Node {
 	var b strings.Builder
 	for _, v := range s {

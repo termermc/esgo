@@ -1,0 +1,725 @@
+package compiler
+
+import (
+	"cmp"
+	"fmt"
+	"go/types"
+	"maps"
+	"path"
+	"reflect"
+	"slices"
+	"strings"
+
+	"pkg.termer.net/esgo/compiler/internal/js"
+)
+
+const polyfillPath = "polyfills.js"
+
+// rewrite applies f to every expression in a tree, children first, and returns
+// the result. It modifies the tree.
+func rewrite(n any, f func(Expr) Expr) any {
+	var visit func(v reflect.Value)
+	visit = func(v reflect.Value) {
+		if v.Kind() == reflect.Pointer {
+			v = v.Elem()
+		}
+		if v.Kind() != reflect.Struct {
+			return
+		}
+		for i := range v.NumField() {
+			field := v.Field(i)
+			switch field.Kind() {
+			case reflect.Interface:
+				if !field.IsNil() && isNode(field.Interface()) {
+					field.Set(reflect.ValueOf(rewrite(field.Interface(), f)))
+				}
+			case reflect.Slice:
+				for j := range field.Len() {
+					e := field.Index(j)
+					if e.Kind() == reflect.Interface && !e.IsNil() {
+						e.Set(reflect.ValueOf(rewrite(e.Interface(), f)))
+					} else if e.Kind() == reflect.Struct || e.Type() == reflect.TypeFor[*Case]() {
+						visit(e)
+					}
+				}
+			}
+		}
+	}
+	visit(reflect.ValueOf(n))
+	return f(n)
+}
+
+// modulePaths decides where each package's module goes. Packages inside the
+// entry package's directory are placed relative to it, and others go in a
+// directory named after their import path.
+func modulePaths(pkgs []*loweredPkg, roots []*source) (map[string]string, error) {
+	base := roots[0].path
+	if len(roots) > 1 {
+		base = path.Dir(base)
+		for _, r := range roots[1:] {
+			for base != "." && base != r.path && !strings.HasPrefix(r.path, base+"/") {
+				base = path.Dir(base)
+			}
+		}
+	}
+	out := map[string]string{}
+	used := map[string]string{polyfillPath: "esgo's polyfills"}
+	for _, p := range pkgs {
+		file := p.path + ".js"
+		if p.path == base && !p.std {
+			file = path.Base(p.path) + ".js"
+			if p.name == "main" {
+				file = "main.js"
+			}
+		} else if rel, ok := strings.CutPrefix(p.path, base+"/"); ok && !p.std {
+			file = rel + ".js"
+		}
+		if other := used[file]; other != "" {
+			return nil, fmt.Errorf("packages %s and %s would both be compiled to %s", other, p.path, file)
+		}
+		used[file] = p.path
+		out[p.path] = file
+	}
+	return out, nil
+}
+
+// relative returns the import specifier for a module from another one.
+func relative(from, to string) string {
+	dir := path.Dir(from)
+	up := ""
+	for dir != "." && !strings.HasPrefix(to, dir+"/") {
+		dir = path.Dir(dir)
+		up += "../"
+	}
+	if dir != "." {
+		to = strings.TrimPrefix(to, dir+"/")
+	}
+	if up == "" {
+		up = "./"
+	}
+	return up + to
+}
+
+func (p *Program) generate(roots []*source) (*Result, error) {
+	var pkgs []*loweredPkg
+	for _, pkg := range p.lowered {
+		if pkg.external == "" {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	paths, err := modulePaths(pkgs, roots)
+	if err != nil {
+		return nil, err
+	}
+	out := &Result{}
+	used := map[string]bool{}
+	// Generate importers first, so that each package knows which unexported
+	// names other modules use.
+	crossRefs := map[string]map[string]bool{}
+	for _, pkg := range slices.Backward(pkgs) {
+		g := &gen{Program: p, pkg: pkg, path: paths[pkg.path], names: map[*Sym]string{}, imports: map[string]string{}, polyfills: map[string]bool{}}
+		code := g.module(paths, crossRefs)
+		if code == "" && !slices.Contains(roots, pkg.source) {
+			continue
+		}
+		maps.Copy(used, g.polyfills)
+		out.Files = append(out.Files, File{Path: g.path, Package: pkg.path, Code: code})
+	}
+	if len(used) > 0 {
+		out.Files = append(out.Files, File{Path: polyfillPath, Code: polyfillFile(used)})
+	}
+	slices.SortFunc(out.Files, func(a, b File) int { return cmp.Compare(a.Path, b.Path) })
+	for _, r := range roots {
+		out.Entries = append(out.Entries, paths[r.path])
+	}
+	return out, nil
+}
+
+// item is a top-level declaration, ready to print.
+type item struct {
+	stmt  js.Stmt
+	blank bool // put an empty line before it
+}
+
+func (g *gen) module(paths map[string]string, crossRefs map[string]map[string]bool) string {
+	pr := g.pruner
+	g.crossRefs = crossRefs[g.pkg.path]
+	var funcs, consts, vars []*Decl
+	for _, d := range g.pkg.decls {
+		if !pr.live[d] {
+			continue
+		}
+		if d.Func != nil {
+			d.Func = tidy(d.Func)
+			funcs = append(funcs, d)
+		} else if d.Sym != nil && d.Sym.Kind == SymConst {
+			consts = append(consts, d)
+		} else {
+			vars = append(vars, d)
+		}
+	}
+	// Go zeroes every variable before running any initializer.
+	slices.SortStableFunc(vars, func(a, b *Decl) int {
+		switch {
+		case a.Zero == b.Zero:
+			return 0
+		case a.Zero:
+			return -1
+		}
+		return 1
+	})
+	for _, d := range vars {
+		if d.Init != nil {
+			holder := tidy(&Func{Body: []Stmt{&Return{d.Init}}})
+			d.Init = holder.Body[0].(*Return).X
+		}
+	}
+	var liveTypes []*TypeInfo
+	for _, ti := range g.pkg.types {
+		if ti.emit || ti.needCopy || ti.needEq || pr.live[ti] {
+			liveTypes = append(liveTypes, ti)
+		}
+	}
+
+	// Choose module-level names. Names used by JavaScript globals are avoided.
+	taken := map[string]bool{}
+	globals := func(n any) {
+		walk(n, func(n any) bool {
+			switch n := n.(type) {
+			case *Global:
+				taken[n.Name] = true
+			default:
+				for _, name := range g.implied(n) {
+					taken[name] = true
+				}
+			}
+			return true
+		})
+	}
+	everything := g.bodies(funcs, consts, vars, liveTypes)
+	for _, n := range everything {
+		globals(n)
+	}
+	assign := func(s *Sym) {
+		if s == nil {
+			return
+		}
+		name := js.SafeName(s.Name)
+		for taken[name] {
+			name += "$"
+		}
+		taken[name] = true
+		g.names[s] = name
+	}
+	for _, d := range slices.Concat(funcs, consts, vars) {
+		assign(d.Sym)
+		for _, s := range d.Names {
+			assign(s)
+		}
+	}
+	for _, ti := range liveTypes {
+		if ti.emit {
+			assign(ti.Sym)
+		}
+		if pr.live[ti] {
+			assign(ti.fromJSON.Sym)
+		}
+	}
+	imports := g.findImports(everything, crossRefs)
+	pkgNames := map[string]string{}
+	for _, s := range g.sources {
+		pkgNames[s.path] = s.name
+	}
+	for _, imp := range imports {
+		base := js.SafeName(pkgNames[imp])
+		name := base
+		for i := 1; taken[name]; i++ {
+			name = fmt.Sprintf("%s$%d", base, i)
+		}
+		taken[name] = true
+		g.imports[imp] = name
+	}
+
+	nm := &namer{outer: func(n any) []string {
+		switch n := n.(type) {
+		case *SymRef:
+			return []string{g.outerName(n.Sym)}
+		case *Global:
+			return []string{n.Name}
+		case *Construct:
+			if n.Type.emit {
+				return []string{g.outerName(n.Type.Sym)}
+			}
+		case *TypeTest:
+			if n.Type != nil {
+				return []string{g.outerName(n.Type.Sym)}
+			}
+		case *ToIface:
+			if n.Type.Sym != nil {
+				return []string{g.outerName(n.Type.Sym)}
+			}
+		case *FromJSON:
+			return []string{g.outerName(n.Type.fromJSON.Sym)}
+		case *Equal:
+			return []string{g.helperRoot(n.Type, "equal")}
+		case *Copy:
+			return g.copyRoots(n.Type)
+		}
+		return g.implied(n)
+	}}
+	for _, n := range everything {
+		if f, ok := n.(*Func); ok {
+			nm.scope(f.Params, f.Body)
+		} else if body, ok := n.([]Stmt); ok {
+			nm.scope(nil, body)
+		} else {
+			nm.nested(n)
+		}
+	}
+
+	exportable := func(s *Sym) bool {
+		return s != nil && g.pkg.name != "main" && (s.Exported || g.exportsHelper(s.Name))
+	}
+	exportName := func(s *Sym) bool {
+		if !exportable(s) {
+			return false
+		}
+		if g.names[s] != s.Name {
+			g.exports = append(g.exports, g.names[s]+" as "+s.Name)
+			return false
+		}
+		return true
+	}
+
+	var body []item
+	add := func(s js.Stmt, blank bool) { body = append(body, item{s, blank}) }
+	for i, d := range consts {
+		s := js.Stmt(js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: js.Ident{Name: g.names[d.Sym]}, Init: g.expr(d.Init)}}})
+		if exportName(d.Sym) {
+			s = js.ExportDecl{Decl: s}
+		}
+		add(s, i == 0 || d.BlankBefore)
+	}
+
+	// Classes are not hoisted, so those that variables need go first.
+	early := g.classesFor(vars)
+	for _, ti := range liveTypes {
+		if early[ti] {
+			for _, s := range g.typeDecls(ti, exportName) {
+				add(s, true)
+			}
+		}
+	}
+	for i, d := range vars {
+		add(g.variable(d, exportName), i == 0)
+	}
+
+	// Each class goes after its type's last method.
+	after := map[*Decl][]*TypeInfo{}
+	var loose []*TypeInfo
+	for _, ti := range liveTypes {
+		if early[ti] {
+			continue
+		}
+		var last *Decl
+		if ti.Sym != nil {
+			for _, d := range funcs {
+				if strings.HasPrefix(d.Sym.Name, ti.Sym.Name+"_") {
+					last = d
+				}
+			}
+		}
+		if last != nil && ti.emit {
+			after[last] = append(after[last], ti)
+		} else {
+			loose = append(loose, ti)
+		}
+	}
+	emitLoose := func(before int) {
+		for len(loose) > 0 && (before < 0 || int(loose[0].Pos) < before) {
+			for _, s := range g.typeDecls(loose[0], exportName) {
+				add(s, true)
+			}
+			loose = loose[1:]
+		}
+	}
+	blank := true
+	liveFuncs := map[*Decl]bool{}
+	for _, d := range funcs {
+		liveFuncs[d] = true
+	}
+	for _, d := range g.pkg.decls {
+		blank = blank || d.BlankBefore
+		if !liveFuncs[d] {
+			continue
+		}
+		at := len(body)
+		emitLoose(int(d.Pos))
+		add(g.function(g.names[d.Sym], d.Func, exportName(d.Sym)), blank || len(body) > at)
+		blank = false
+		for _, ti := range after[d] {
+			for _, s := range g.typeDecls(ti, exportName) {
+				add(s, true)
+			}
+			blank = true
+		}
+	}
+	emitLoose(-1)
+
+	for _, init := range g.pkg.inits {
+		if len(init) == 0 {
+			continue
+		}
+		stmts := g.stmts(init)
+		returns := false
+		walk(init, func(n any) bool {
+			switch n.(type) {
+			case *Func:
+				return false
+			case *Return:
+				returns = true
+			}
+			return true
+		})
+		switch {
+		case returns:
+			stmts = []js.Stmt{js.ExprStmt{X: js.Call{Fun: js.Arrow{Body: stmts}}}}
+		case len(declared(init)) > 0:
+			stmts = []js.Stmt{js.Block{Body: stmts}}
+		}
+		for i, s := range stmts {
+			add(s, i == 0)
+		}
+	}
+	if g.pkg.name == "main" {
+		for _, d := range funcs {
+			if d.Sym.Name == "main" {
+				var call js.Expr = js.Call{Fun: js.Ident{Name: g.names[d.Sym]}}
+				if d.Func.Async {
+					call = js.Unary{Op: "await", X: call}
+				}
+				add(js.ExprStmt{X: call}, true)
+			}
+		}
+	}
+	if len(g.exports) > 0 {
+		add(js.ExportDecl{Names: g.exports}, true)
+	}
+
+	var out []js.Stmt
+	for _, imp := range imports {
+		from := ""
+		if s := g.sources[imp]; s.external != "" {
+			from = s.external
+		} else {
+			from = relative(g.path, paths[imp])
+		}
+		out = append(out, js.Import{Namespace: g.imports[imp], From: from})
+	}
+	if len(g.polyfills) > 0 {
+		names := slices.Sorted(maps.Keys(g.polyfills))
+		out = append(out, js.Import{Names: names, From: relative(g.path, polyfillPath)})
+	}
+	for _, it := range body {
+		if it.blank && len(out) > 0 {
+			out = append(out, js.Blank{})
+		}
+		out = append(out, it.stmt)
+	}
+	return js.Print(out)
+}
+
+// implied returns the globals and polyfills that generating a node adds.
+func (g *gen) implied(n any) []string {
+	switch n := n.(type) {
+	case *Polyfill:
+		return []string{n.Name}
+	case *IntDiv:
+		if g.cfg.Development {
+			return []string{"Math", "divisor"}
+		}
+		return []string{"Math"}
+	case *Replace:
+		return []string{"Object"}
+	case *Panic:
+		return []string{"GoPanic"}
+	case *DeferScope:
+		return []string{"runDefers"}
+	case *Equal:
+		return []string{"equal"}
+	case *IntRem:
+		if g.cfg.Development {
+			return []string{"divisor"}
+		}
+	case *Index:
+		if g.cfg.Development && n.Checked {
+			return []string{"at"}
+		}
+	case *Bounded:
+		if g.cfg.Development {
+			return []string{"at"}
+		}
+	case *TypeAssert:
+		if g.cfg.Development {
+			return []string{"assertType"}
+		}
+	}
+	return nil
+}
+
+// helperRoot is the first part of how this module refers to a type's helper.
+func (g *gen) helperRoot(ti *TypeInfo, kind string) string {
+	if ti.Sym.Pkg == g.pkg.path {
+		return ti.Sym.Name + "_" + kind
+	}
+	return g.imports[ti.Sym.Pkg]
+}
+
+// copyRoots returns the names that copying a value could use.
+func (g *gen) copyRoots(t types.Type) []string {
+	if a, ok := t.Underlying().(*types.Array); ok {
+		return g.copyRoots(a.Elem())
+	}
+	if !g.copied(t) {
+		return nil
+	}
+	ti := g.typeInfo(t)
+	var out []string
+	if ti.Sym != nil && ti.needCopy {
+		out = append(out, g.helperRoot(ti, "copy"))
+	}
+	if ti.Sym != nil && ti.emit {
+		out = append(out, g.outerName(ti.Sym))
+	}
+	for f := range ti.Struct.Fields() {
+		out = append(out, g.copyRoots(f.Type())...)
+	}
+	return out
+}
+
+// outerName is the first part of how this module refers to a name.
+func (g *gen) outerName(s *Sym) string {
+	name, _, _ := strings.Cut(g.name(s), ".")
+	return name
+}
+
+// bodies returns every piece of IR that goes in the module.
+func (g *gen) bodies(funcs, consts, vars []*Decl, liveTypes []*TypeInfo) []any {
+	var out []any
+	for _, d := range funcs {
+		out = append(out, d.Func)
+	}
+	for _, d := range slices.Concat(consts, vars) {
+		if d.Init != nil {
+			out = append(out, d.Init)
+		}
+	}
+	for _, ti := range liveTypes {
+		if g.pruner.live[ti] {
+			out = append(out, ti.fromJSON.Func)
+		}
+		for _, f := range ti.Forwarders {
+			if f.keep {
+				out = append(out, f.Func)
+			}
+		}
+		if ti.needCopy {
+			out = append(out, &Copy{&LocalRef{&Local{Name: "x"}}, ti.Named})
+		}
+		if ti.needEq {
+			out = append(out, &Equal{&Null{}, &Null{}, ti})
+		}
+	}
+	for _, body := range g.pkg.inits {
+		out = append(out, body)
+	}
+	return out
+}
+
+// findImports returns the packages that the module refers to, sorted, and notes
+// which of their names it uses.
+func (g *gen) findImports(everything []any, crossRefs map[string]map[string]bool) []string {
+	found := map[string]bool{}
+	ref := func(pkg, name string) {
+		if pkg == g.pkg.path {
+			return
+		}
+		found[pkg] = true
+		if crossRefs[pkg] == nil {
+			crossRefs[pkg] = map[string]bool{}
+		}
+		crossRefs[pkg][name] = true
+	}
+	var copied func(ti *TypeInfo)
+	copied = func(ti *TypeInfo) {
+		if ti.Sym != nil && ti.needCopy {
+			ref(ti.Sym.Pkg, ti.Sym.Name+"_copy")
+		}
+		for f := range ti.Struct.Fields() {
+			if g.structType(f.Type()) != nil && g.copied(f.Type()) {
+				copied(g.typeInfo(f.Type()))
+			}
+		}
+	}
+	for _, n := range everything {
+		walk(n, func(n any) bool {
+			switch n := n.(type) {
+			case *SymRef:
+				ref(n.Sym.Pkg, n.Sym.Name)
+			case *Construct:
+				if n.Type.emit {
+					ref(n.Type.Sym.Pkg, n.Type.Sym.Name)
+				}
+			case *ToIface:
+				if n.Type.Struct == nil && n.Type.emit {
+					ref(n.Type.Sym.Pkg, n.Type.Sym.Name)
+				}
+			case *TypeTest:
+				if n.Type != nil {
+					ref(n.Type.Sym.Pkg, n.Type.Sym.Name)
+				}
+			case *FromJSON:
+				ref(n.Type.Sym.Pkg, n.Type.Sym.Name+"_fromJSON")
+			case *Copy:
+				if g.structType(n.Type) != nil {
+					copied(g.typeInfo(n.Type))
+				}
+			case *Equal:
+				ref(n.Type.Sym.Pkg, n.Type.Sym.Name+"_equal")
+				for f := range n.Type.Struct.Fields() {
+					if g.structType(f.Type()) != nil {
+						ti := g.typeInfo(f.Type())
+						ref(ti.Sym.Pkg, ti.Sym.Name+"_equal")
+					}
+				}
+			}
+			return true
+		})
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
+// classesFor returns the classes that initializing variables could need.
+func (g *gen) classesFor(vars []*Decl) map[*TypeInfo]bool {
+	out := map[*TypeInfo]bool{}
+	seen := map[any]bool{}
+	var visit func(n any)
+	visit = func(n any) {
+		walk(n, func(n any) bool {
+			var ti *TypeInfo
+			switch n := n.(type) {
+			case *Construct:
+				ti = n.Type
+			case *ToIface:
+				ti = n.Type
+			case *TypeTest:
+				ti = n.Type
+			case *Copy:
+				if g.structType(n.Type) != nil {
+					ti = g.typeInfo(n.Type)
+				}
+			case *SymRef:
+				if d := g.pruner.decls[n.Sym]; d != nil && !seen[d] {
+					seen[d] = true
+					if d.Func != nil {
+						visit(d.Func)
+					}
+				}
+			}
+			if ti != nil && ti.emit && !out[ti] {
+				out[ti] = true
+				for _, f := range ti.Forwarders {
+					if f.keep {
+						visit(f.Func)
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, d := range vars {
+		visit(d.Init)
+	}
+	return out
+}
+
+func (g *gen) variable(d *Decl, exportName func(*Sym) bool) js.Stmt {
+	kind := "const"
+	if d.Reassigned {
+		kind = "let"
+	}
+	decl := js.VarDecl{Kind: kind}
+	if d.Names != nil {
+		items := make([]js.Expr, len(d.Names))
+		for i, s := range d.Names {
+			if s != nil {
+				items[i] = js.Ident{Name: g.names[s]}
+				if exportName(s) {
+					g.exports = append(g.exports, g.names[s])
+				}
+			}
+		}
+		decl.Decls = []js.Declarator{{Target: js.Array{List: js.Args(items...)}, Init: g.expr(d.Init)}}
+		return decl
+	}
+	if d.Sym == nil {
+		return js.ExprStmt{X: g.expr(d.Init)}
+	}
+	init := g.expr(d.Init)
+	if id, ok := init.(js.Ident); ok && id.Name == "undefined" {
+		init, decl.Kind = nil, "let"
+	}
+	decl.Decls = []js.Declarator{{Target: js.Ident{Name: g.names[d.Sym]}, Init: init}}
+	if exportName(d.Sym) {
+		return js.ExportDecl{Decl: decl}
+	}
+	return decl
+}
+
+// exportsHelper reports whether to export a name that Go code cannot refer to
+// from other packages, but generated code can. Development builds export all of
+// them, so that a module does not depend on what imports it.
+func (g *gen) exportsHelper(name string) bool {
+	return g.pkg.name != "main" && (g.cfg.Development || g.crossRefs[name])
+}
+
+// typeDecls returns the class and helper functions of a type.
+func (g *gen) typeDecls(ti *TypeInfo, exportName func(*Sym) bool) []js.Stmt {
+	var out []js.Stmt
+	if ti.emit {
+		c := js.Class{Name: g.names[ti.Sym], Export: exportName(ti.Sym)}
+		if ti.Struct == nil {
+			c.Fields = []string{"$v"}
+		} else {
+			for f := range ti.Struct.Fields() {
+				if f.Name() != "_" {
+					c.Fields = append(c.Fields, f.Name())
+				}
+			}
+		}
+		for _, f := range ti.Forwarders {
+			if f.keep {
+				m := g.function(f.Name, f.Func, false)
+				c.Methods = append(c.Methods, m)
+			}
+		}
+		out = append(out, c)
+	}
+	x := &LocalRef{&Local{Name: "x"}}
+	if ti.needCopy {
+		out = append(out, js.Func{
+			Name: ti.Sym.Name + "_copy", Params: []js.Param{{Name: "x"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_copy"),
+			Body: []js.Stmt{js.Return{X: g.copyFields(ti, x)}},
+		})
+	}
+	if ti.needEq {
+		out = append(out, js.Func{
+			Name: ti.Sym.Name + "_equal", Params: []js.Param{{Name: "a"}, {Name: "b"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_equal"),
+			Body: []js.Stmt{js.Return{X: g.equalFields(ti)}},
+		})
+	}
+	if g.pruner.live[ti] {
+		out = append(out, g.function(g.names[ti.fromJSON.Sym], ti.fromJSON.Func, g.exportsHelper(ti.Sym.Name+"_fromJSON")))
+	}
+	return out
+}

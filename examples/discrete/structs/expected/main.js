@@ -4,6 +4,12 @@ function older(u) {
   return u
 }
 
+function describe(u, change) {
+  u = { ...u, Address: { ...u.Address } }
+  change()
+  return u.Name
+}
+
 function User_Label(u) {
   return u.Name + " (" + u.Address.City + ")"
 }
@@ -23,6 +29,8 @@ function main() {
 
   const c = older(a)
   console.log(a.Age, c.Age)
+
+  console.log(describe(a, () => { a.Name = "Changed" }), a.Name)
 
   const p = a
   User_Rename(p, "Anna")

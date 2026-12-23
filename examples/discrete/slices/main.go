@@ -3,7 +3,7 @@ package main
 import (
 	"slices"
 
-	"pkg.termer.net/esgo/examples/meta"
+	"pkg.termer.net/esgo/meta"
 )
 
 type Cart struct{ Items []string }

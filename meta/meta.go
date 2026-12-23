@@ -1,5 +1,6 @@
-// Package meta is a native stand-in for esgo's meta package, with just enough
-// for the examples to compile and run as ordinary Go.
+// Package meta has operations for esgo that Go has no direct equivalent for. In
+// esgo output, calls become the matching JavaScript syntax. In native Go, they
+// are ordinary functions, so shared code can use them.
 package meta
 
 import "fmt"

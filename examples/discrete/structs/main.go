@@ -15,6 +15,13 @@ func older(u User) User {
 	return u
 }
 
+// Uses its parameter after calling other code, which could change the caller's
+// struct, so it copies it on entry.
+func describe(u User, change func()) string {
+	change()
+	return u.Name
+}
+
 // Only reads its receiver, so nothing is copied.
 func (u User) Label() string {
 	return u.Name + " (" + u.Address.City + ")"
@@ -35,6 +42,8 @@ func main() {
 
 	c := older(a)
 	println(a.Age, c.Age)
+
+	println(describe(a, func() { a.Name = "Changed" }), a.Name)
 
 	p := &a
 	p.Rename("Anna")

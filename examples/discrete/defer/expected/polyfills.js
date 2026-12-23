@@ -1,8 +1,13 @@
 export class GoPanic extends Error {
   constructor(value) {
-    super("panic: " + String(value))
+    super("panic: " + (value?.Error?.() ?? String(value)))
     this.value = value
   }
+}
+
+class JSError {
+  constructor(error) { this.error = error }
+  Error() { return String(this.error?.message ?? this.error) }
 }
 
 class PanicState {
@@ -10,7 +15,8 @@ class PanicState {
   recover() {
     const error = this.error
     this.error = null
-    return error instanceof GoPanic ? error.value : error
+    if (error == null) return null
+    return error instanceof GoPanic ? error.value : new JSError(error)
   }
 }
 
