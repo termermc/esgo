@@ -150,6 +150,20 @@ function unmarshal(text, target, fromJSON) {
     return new JSError(e)
   }
 }`},
+	{"marshal", []string{"JSError", "encodeUTF8"}, `// Encodes x as JSON. toJSON is generated from its type.
+function marshal(x, toJSON) {
+  try {
+    const escape = (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
+    return [encodeUTF8(JSON.stringify(toJSON(x)).replace(/[<>&\u2028\u2029]/g, escape)), null]
+  } catch (e) {
+    return [[], new JSError(e)]
+  }
+}`},
+	{"finite", nil, `// Returns x if JSON can represent it.
+function finite(x) {
+  if (!Number.isFinite(x)) throw new Error("json: unsupported value: " + x)
+  return x
+}`},
 	{"at", []string{"GoPanic"}, `// Development only: returns i if it is within bounds.
 function at(i, length) {
   if (i < 0 || i >= length) {

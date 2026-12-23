@@ -90,7 +90,7 @@ type pruner struct {
 	*program
 	decls     map[*ir.Sym]*ir.Decl
 	classes   map[*ir.Sym]*ir.TypeInfo
-	live      map[any]bool // *ir.Decl, or *ir.TypeInfo with a decoder
+	live      map[any]bool // *ir.Decl or *ir.Codec
 	methods   map[string]bool
 	converted map[*ir.TypeInfo]bool
 	crossRef  map[*ir.Sym]bool
@@ -155,10 +155,10 @@ func (pr *pruner) visit(refs []any) {
 			}
 		case *ir.IfaceCall:
 			pr.methods[n.Method] = true
-		case *ir.FromJSON:
-			if !pr.live[n.Type] && n.Type.FromJSON != nil {
-				pr.live[n.Type] = true
-				pr.visit(n.Type.FromJSON.FindRefs())
+		case *ir.JSON:
+			if c := n.Codec(); !pr.live[c] && c.Decl != nil {
+				pr.live[c] = true
+				pr.visit(c.Decl.FindRefs())
 			}
 		case *ir.Copy:
 			pr.copies = append(pr.copies, n)

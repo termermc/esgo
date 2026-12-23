@@ -176,7 +176,7 @@ func nodeType(n any) *ir.TypeInfo {
 		return n.Type
 	case *ir.TypeTest:
 		return n.Type
-	case *ir.FromJSON:
+	case *ir.JSON:
 		return n.Type
 	case *ir.Equal:
 		return n.Type
@@ -267,8 +267,10 @@ func (l *lower) checkDynamic() {
 		for _, f := range ti.Forwarders {
 			l.findNeeds(f.Func, false, ti.Pos, report)
 		}
-		if ti.FromJSON != nil {
-			l.findNeeds(ti.FromJSON.Func, false, ti.Pos, report)
+		for _, c := range ti.Codecs() {
+			if c.Decl != nil {
+				l.findNeeds(c.Decl.Func, false, ti.Pos, report)
+			}
 		}
 	}
 }
@@ -307,9 +309,13 @@ func (l *lower) findNeeds(n any, loaded bool, pos token.Pos, report func(pkg str
 		if loaded || !l.isDynamicType(ti) {
 			return true
 		}
-		switch n.(type) {
-		case *ir.FromJSON:
-			need(ti.Sym, "%s cannot be decoded from JSON")
+		switch n := n.(type) {
+		case *ir.JSON:
+			if n.Encode {
+				need(ti.Sym, "%s cannot be encoded as JSON")
+			} else {
+				need(ti.Sym, "%s cannot be decoded from JSON")
+			}
 		case *ir.TypeTest:
 			need(ti.Sym, "%s cannot be checked for")
 		case *ir.Construct:

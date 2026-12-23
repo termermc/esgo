@@ -85,7 +85,7 @@ type inlineBody struct {
 // hiddenArg identifies a hidden argument: something about a type parameter.
 type hiddenArg struct {
 	param int
-	kind  string // zero, type, method, json, or boxed
+	kind  string // zero, type, method, json, encode, or boxed
 	name  string // method name
 }
 
@@ -97,7 +97,7 @@ func (h hiddenArg) label() string {
 }
 
 func sortedHidden(m map[hiddenArg]bool) []hiddenArg {
-	order := map[string]int{"zero": 0, "method": 1, "type": 2, "json": 3, "boxed": 4}
+	order := map[string]int{"zero": 0, "method": 1, "type": 2, "json": 3, "encode": 4, "boxed": 5}
 	return slices.SortedFunc(maps.Keys(m), func(a, b hiddenArg) int {
 		if a.param != b.param {
 			return a.param - b.param

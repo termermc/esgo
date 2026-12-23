@@ -82,8 +82,9 @@ func TestDynamicNeeds(t *testing.T) {
 		{"compare", "", "a, b := lazy.Plain{1}, lazy.Plain{2}; println(a == b)", "lazy.Plain cannot be compared"},
 		{"compare inside another", "type own struct{ p lazy.Plain }", "meta.MustDyn(func() { a, b := own{}, own{}; lazy.Use(); println(a == b) })", "lazy.Plain cannot be compared"},
 		{"JSON", "", "var p lazy.Plain; println(json.Unmarshal([]byte(`{}`), &p) == nil)", "lazy.Plain cannot be decoded from JSON"},
+		{"JSON encoding", "", "_, err := json.Marshal([]lazy.Plain{{1}}); println(err == nil)", "lazy.Plain cannot be encoded as JSON"},
 		{"embedded", "type own struct{ lazy.Method }\ntype getter interface{ Get() int }", "var o *own; var g getter = o; println(g != nil)", "this needs lazy.Method.Get, which cannot be used"},
-		{"all of it in Dyn", "", "meta.MustDyn(func() { m := lazy.Method{1}; var g lazy.Getter = lazy.ID(1); var v any = lazy.Typed{1}; _, ok := v.(lazy.Typed); println(m.Get(), g.Get(), ok, lazy.Plain{} == lazy.Plain{}) })", ""},
+		{"all of it in Dyn", "", "meta.MustDyn(func() { data, _ := json.Marshal(lazy.Method{1}); println(string(data)); m := lazy.Method{1}; var g lazy.Getter = lazy.ID(1); var v any = lazy.Typed{1}; _, ok := v.(lazy.Typed); println(m.Get(), g.Get(), ok, lazy.Plain{} == lazy.Plain{}) })", ""},
 		{"only a type in Dyn", "", "meta.MustDyn(func() { var v any = lazy.Typed{1}; println(v != nil) })", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {

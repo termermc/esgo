@@ -148,6 +148,22 @@ export function unmarshal(text, target, fromJSON) {
   }
 }
 
+// Encodes x as JSON. toJSON is generated from its type.
+export function marshal(x, toJSON) {
+  try {
+    const escape = (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
+    return [encodeUTF8(JSON.stringify(toJSON(x)).replace(/[<>&\u2028\u2029]/g, escape)), null]
+  } catch (e) {
+    return [[], new JSError(e)]
+  }
+}
+
+// Returns x if JSON can represent it.
+export function finite(x) {
+  if (!Number.isFinite(x)) throw new Error("json: unsupported value: " + x)
+  return x
+}
+
 // Development only: returns i if it is within bounds.
 export function at(i, length) {
   if (i < 0 || i >= length) {

@@ -66,7 +66,7 @@ var variants = map[string][]string{
 		// This uses a without importing it.
 		"package c\n\nimport \"example.com/x/b\"\n\nfunc Run(x b.Box) int {\n\tn := x.Both()\n\tcopied := x.P\n\tcopied.X = 7\n\tp := b.Global()\n\tn += p.Show()\n\treturn n + copied.X + x.P.X\n}\n",
 		"package c\n\nimport \"example.com/x/b\"\n\nfunc Run(x b.Box) int {\n\t*b.Global() = x.P\n\treturn b.Decode(`{\"P\":{\"X\":3}}`).P.X + x.P.X\n}\n",
-		"package c\n\nimport \"example.com/x/b\"\n\nfunc Run(x b.Box) int { println(x.Name == \"\"); return x.P.X }\n",
+		"package c\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/x/b\"\n)\n\nfunc Run(x b.Box) int {\n\tdata, _ := json.Marshal([]b.Box{x})\n\tprintln(string(data))\n\treturn x.P.X\n}\n",
 	},
 	"main.go": {
 		"package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n\t\"example.com/x/c\"\n)\n\nfunc use(p a.P, s a.Shower) int { n := s.Show(); return n + p.X }\n\nfunc main() {\n\tbox := b.Decode(`{\"P\":{\"X\":4}}`)\n\tprintln(c.Run(box), a.Double(a.Size), a.Last([]int{box.P.X}))\n\tprintln(use(box.P, box.P))\n\tlist := []a.P{{X: 1}}\n\tlist[0] = a.P{X: 2}\n\tp := a.Ptr(list[0])\n\tp.X++\n\tprintln(list[0].X, p.X, *a.Ptr(3))\n}\n",

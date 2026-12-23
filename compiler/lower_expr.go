@@ -1187,8 +1187,10 @@ func (l *lower) useType(t types.Type) {
 	ti := l.typeInfo(t)
 	l.pkg.types = append(l.pkg.types, ti)
 	ti.Forwarders = nil
-	if ti.DecodedIn != l.pkg {
-		ti.FromJSON = nil
+	for _, c := range ti.Codecs() {
+		if c.CreatedIn != l.pkg {
+			c.Decl = nil
+		}
 	}
 	named := namedType(t)
 	var this ir.Expr = &ir.Global{Name: "this"}

@@ -5,9 +5,18 @@ import (
 	"go/types"
 )
 
-// JSONProblem records why the type cannot be decoded.
-func (ti *TypeInfo) JSONProblem(what string) Expr {
-	ti.JSONProblems = append(ti.JSONProblems, what)
+// Codec is a generated function that decodes or encodes a struct type as JSON.
+type Codec struct {
+	Decl      *Decl
+	CreatedIn any // identifies what was being lowered when Decl was created
+	// Problems says why it cannot work, and Deps holds types whose codecs it uses.
+	Problems []string
+	Deps     []*TypeInfo
+}
+
+// Problem records why the codec cannot work.
+func (c *Codec) Problem(what string) Expr {
+	c.Problems = append(c.Problems, what)
 	return &Undefined{}
 }
 
@@ -25,19 +34,26 @@ type TypeInfo struct {
 	Pos      token.Pos
 	// Forwarders are the class methods that interfaces can call.
 	Forwarders []*Forwarder
-	FromJSON   *Decl
-	DecodedIn  any // identifies what was being lowered when FromJSON was created
-	// JSONProblems says why the type cannot be decoded, and JSONDeps holds types
-	// that decoding it also decodes.
-	JSONProblems []string
-	JSONDeps     []*TypeInfo
-	Stale        bool   // the package that declares it is being lowered again
-	Shape        string // its fields
+	Decoder    Codec
+	Encoder    Codec
+	Stale      bool   // the package that declares it is being lowered again
+	Shape      string // its fields
 
 	// Set by whole-program analysis.
 	Emit     bool // emit a class
 	NeedCopy bool
 	NeedEq   bool
+}
+
+// Codecs returns the type's JSON decoder and encoder.
+func (ti *TypeInfo) Codecs() []*Codec { return []*Codec{&ti.Decoder, &ti.Encoder} }
+
+// Codec returns the codec that the node refers to.
+func (n *JSON) Codec() *Codec {
+	if n.Encode {
+		return &n.Type.Encoder
+	}
+	return &n.Type.Decoder
 }
 
 // Forwarder is a class method that calls a freestanding function.
@@ -54,7 +70,7 @@ func FindRefs(n any) []any {
 	out := []any{}
 	Walk(n, func(n any) bool {
 		switch n.(type) {
-		case *SymRef, *Construct, *ToIface, *TypeTest, *IfaceCall, *FromJSON, *Copy, *Equal:
+		case *SymRef, *Construct, *ToIface, *TypeTest, *IfaceCall, *JSON, *Copy, *Equal:
 			out = append(out, n)
 		}
 		return true

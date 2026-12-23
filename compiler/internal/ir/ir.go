@@ -179,8 +179,11 @@ type (
 		Test Expr
 		Name string
 	}
-	// FromJSON refers to the function that decodes JSON into a struct.
-	FromJSON struct{ Type *TypeInfo }
+	// JSON refers to the function that decodes or encodes a struct type as JSON.
+	JSON struct {
+		Type   *TypeInfo
+		Encode bool
+	}
 	// Dyn loads packages, and then calls F, a *Func that uses them. It is an error,
 	// or throws if Must is set.
 	Dyn struct {

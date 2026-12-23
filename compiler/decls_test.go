@@ -204,7 +204,7 @@ func TestOutput(t *testing.T) {
 	}
 	check("map[a.js:1 b.js:1 c.js:1 encoding/json.js:1 main.js:1 polyfills.js:1]")
 	check("map[]")
-	p.write("c/c.go", variants["c/c.go"][2])
+	p.write("c/c.go", strings.Replace(variants["c/c.go"][0], "copied.X = 7", "copied.X = 8", 1))
 	check("map[c.js:1]")
 	fail = errors.New("no")
 	p.write("c/c.go", variants["c/c.go"][1])

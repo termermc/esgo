@@ -381,6 +381,8 @@ func Split(s, sep string) []string {
 - User code is type-checked against the real standard library, then compiled against esgo's version of each package. Using something that esgo's version lacks is an error that names it.
 - `strings.Split` and `strings.ReplaceAll` need a separator that is constant and not empty.
 - `json.Unmarshal` only accepts a pointer to a named struct, or to a type parameter that is one. The compiler generates a decoder for the type, and passes it to generic functions as a hidden argument. It does not check that JSON values have the right type, and it matches field names by exact case.
+- `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
+- Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, or `[]byte` yet.
 - `errors.AsType` returns nil when it finds nothing, even if the type is a struct.
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
@@ -557,6 +559,12 @@ Facts about exported functions and types form the package summary used for incre
 
 **Decided.** Plugins and hooks never read or write Go source text. Code generators write ordinary Go files before esgo runs, for example with `go generate`, so that editors and native Go builds see the same code.
 
+### Production bundling
+
+**Decided.** File names for caching, minification, and bundling are not the job of the compiler.
+
+**Proposed.** An optional package passes the output to esbuild, through its Go API. It belongs in its own module, so that the compiler does not depend on esbuild. `//js:dynamic` imports become separate chunks. Development builds do not use it.
+
 ### Tools for building on the compiler
 
 **Decided.** The compiler has no features for hot reloading or for any other specific tool. It exposes generic parts to build them from. Hot reloading is a separate package, `hot`, which only uses esgo's public API, so that it can move to its own module and anyone could write a different one. `eval` is acceptable in development.
@@ -686,4 +694,7 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - [ ] `hot`: a setting to send events from another port, so that they do not use up the connections that browsers allow per host. Not urgent.
 - [x] Dynamic imports, for splitting code between pages.
 - [ ] `hot`: show the compiler's warnings.
+- [x] `json.Marshal`.
+- [ ] Decode JSON into everything that can be encoded, such as `*int` and arrays.
+- [ ] An optional package that bundles production output with esbuild.
 - [ ] `select`, `iter` functions, array comparison and slicing, and more of the standard library.

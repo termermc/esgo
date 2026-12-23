@@ -113,9 +113,11 @@ func (g *gen) outputKey() string {
 		b.WriteString(g.typeState(ti))
 	}
 	for _, ti := range g.pkg.types {
-		if g.pruner.live[ti] {
-			for _, t := range g.typesIn(ti.FromJSON.FindRefs()) {
-				b.WriteString(g.typeState(t))
+		for _, c := range ti.Codecs() {
+			if g.pruner.live[c] {
+				for _, t := range g.typesIn(c.Decl.FindRefs()) {
+					b.WriteString(g.typeState(t))
+				}
 			}
 		}
 	}
@@ -163,7 +165,7 @@ func (g *gen) typesIn(refs []any) []*ir.TypeInfo {
 			add(n.Type)
 		case *ir.TypeTest:
 			add(n.Type)
-		case *ir.FromJSON:
+		case *ir.JSON:
 			add(n.Type)
 		case *ir.Equal:
 			add(n.Type)
@@ -198,7 +200,7 @@ func (g *gen) typeState(ti *ir.TypeInfo) string {
 	}
 	var b strings.Builder
 	b.WriteString(ti.Shape)
-	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[ti]} {
+	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[&ti.Decoder], g.pruner.live[&ti.Encoder]} {
 		b.WriteByte(bit(flag))
 	}
 	for _, f := range ti.Forwarders {

@@ -507,15 +507,17 @@ func (c *Compiler) lower(u *unit) error {
 	for _, fn := range u.methods {
 		delete(p.methods, fn)
 	}
-	var decoders []*ir.TypeInfo
+	var codecs []*ir.JSON
 	old := map[string]*ir.TypeInfo{}
 	if u.lowered != nil {
 		for k, ti := range p.types {
 			if ti.Sym != nil && ti.Sym.Pkg == u.path {
 				old[k] = ti
 				ti.Stale = true
-				if ti.FromJSON != nil {
-					decoders = append(decoders, ti)
+				for _, encode := range []bool{false, true} {
+					if n := (&ir.JSON{Type: ti, Encode: encode}); n.Codec().Decl != nil {
+						codecs = append(codecs, n)
+					}
 				}
 			}
 		}
@@ -533,7 +535,7 @@ func (c *Compiler) lower(u *unit) error {
 	}
 
 	p.created, p.diags = nil, nil
-	pkg, err := p.lowerPackage(u.src, decoders)
+	pkg, err := p.lowerPackage(u.src, codecs)
 	if err != nil {
 		return err
 	}

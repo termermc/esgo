@@ -88,7 +88,7 @@ func (l *lower) unsupported(n ast.Node, what string) ir.Expr {
 }
 
 // lowerPackage lowers a package until its facts stop changing.
-func (p *program) lowerPackage(s *source, decoders []*ir.TypeInfo) (*loweredPkg, error) {
+func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error) {
 	vars := analyzeVars(s.info, s.files)
 	a := &lower{program: p, src: s, info: s.info, vars: vars}
 	a.analyzeEffects()
@@ -108,12 +108,12 @@ func (p *program) lowerPackage(s *source, decoders []*ir.TypeInfo) (*loweredPkg,
 		l.lowerFiles()
 		l.checkDynamic()
 		if !l.changed {
-			// Packages that are not lowered again still use these decoders.
+			// Packages that are not lowered again still use these.
 			l.quiet = true
-			l.fn = &funcCtx{name: "decoder", facts: &funcFacts{Hidden: map[hiddenArg]bool{}}}
-			for _, ti := range decoders {
-				if !ti.Stale && ti.Struct != nil {
-					l.fromJSON(ti.Named, nil)
+			l.fn = &funcCtx{name: "codec", facts: &funcFacts{Hidden: map[hiddenArg]bool{}}}
+			for _, n := range codecs {
+				if !n.Type.Stale && n.Type.Struct != nil {
+					l.structCodec(n.Type.Named, n.Encode, nil)
 				}
 			}
 			l.pkg.findRefs()

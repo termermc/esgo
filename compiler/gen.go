@@ -188,8 +188,8 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 			return js.Call{Fun: g.polyfill("assertType"), Args: js.Args(g.expr(e.X), g.expr(e.Test), js.Str{Value: e.Name})}
 		}
 		return g.expr(e.X)
-	case *ir.FromJSON:
-		return g.ident(e.Type.FromJSON.Sym)
+	case *ir.JSON:
+		return g.ident(e.Codec().Decl.Sym)
 	case *ir.Dyn:
 		return g.dyn(e)
 	case *ir.Func:

@@ -116,6 +116,9 @@ func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) 
 		}
 	case "encoding/json.Unmarshal":
 		return l.unmarshal(call), true
+	case "encoding/json.Marshal":
+		x := call.Args[0]
+		return &ir.Call{Fun: &ir.Polyfill{Name: "marshal"}, Args: []ir.Expr{l.expr(x), l.encoder(l.info.TypeOf(x), x)}}, true
 	case "slices.Clone":
 		s, ok := core(l.info.TypeOf(call.Args[0])).(*types.Slice)
 		if !ok {
@@ -295,7 +298,9 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs *
 				out = append(out, l.unsupported(at, "decoding JSON into something other than a named struct"))
 				continue
 			}
-			out = append(out, l.fromJSON(t, at))
+			out = append(out, l.structCodec(t, false, at))
+		case "encode":
+			out = append(out, l.encoder(t, at))
 		case "method":
 			out = append(out, l.methodArg(t, h.name, fn, h.param, at))
 		}
@@ -1314,5 +1319,5 @@ func (l *lower) unmarshal(call *ast.CallExpr) ir.Expr {
 	if tp != nil {
 		return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, l.hiddenLocal(tp, "json", "")}}
 	}
-	return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, l.fromJSON(t, call)}}
+	return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, l.structCodec(t, false, call)}}
 }

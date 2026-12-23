@@ -2,6 +2,7 @@
 package errors
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -246,3 +247,32 @@ func readers() {
 
 //js:readonly // want "//js:readonly has no effect here"
 var alsoMisplaced int
+
+type usesNoJSON struct{ List []*anyJSON }
+
+type anyJSON struct{ V any }
+
+type boxJSON[T any] struct{ V T }
+
+func marshals[T any](v T) {
+	_, _ = json.Marshal(v)
+}
+
+func encodes(v any) {
+	_, _ = json.Marshal(v)                      // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal(usesNoJSON{})           // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal(boxJSON[int]{1})        // want "encoding a generic struct as JSON is not supported yet"
+	_, _ = json.Marshal(map[string]any{"a": 1}) // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal([]byte("a"))            // want "encoding []byte as JSON is not supported yet"
+	_, _ = json.Marshal(struct{ Plain }{})      // want "using JSON with a struct that has embedded fields is not supported yet"
+	_, _ = json.Marshal(struct {                // want "the string option in JSON tags is not supported yet"
+		N int `json:",string"`
+	}{})
+	_, _ = json.Marshal(struct { // want "the omitzero option for a slice in JSON tags is not supported yet"
+		S []int `json:",omitzero"`
+	}{})
+	_, _ = json.Marshal(struct{ F func() }{}) // want "encoding func() as JSON is not supported yet"
+	_, _ = json.Marshal(json.RawMessage(nil)) // want "encoding JSON with MarshalJSON is not supported yet"
+	marshals(anyJSON{})                       // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	marshals(1)
+}

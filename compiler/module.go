@@ -212,7 +212,7 @@ func (g *gen) module(paths map[string]string) File {
 	}
 	var liveTypes []*ir.TypeInfo
 	for _, ti := range g.pkg.types {
-		if ti.Emit || ti.NeedCopy || ti.NeedEq || pr.live[ti] {
+		if ti.Emit || ti.NeedCopy || ti.NeedEq || pr.live[&ti.Decoder] || pr.live[&ti.Encoder] {
 			liveTypes = append(liveTypes, ti)
 		}
 	}
@@ -257,8 +257,10 @@ func (g *gen) module(paths map[string]string) File {
 		if ti.Emit {
 			assign(ti.Sym)
 		}
-		if pr.live[ti] {
-			assign(ti.FromJSON.Sym)
+		for _, c := range ti.Codecs() {
+			if pr.live[c] {
+				assign(c.Decl.Sym)
+			}
 		}
 	}
 	g.paths = paths
@@ -296,8 +298,8 @@ func (g *gen) module(paths map[string]string) File {
 			if n.Type.Sym != nil {
 				return []string{g.outerName(n.Type.Sym)}
 			}
-		case *ir.FromJSON:
-			return []string{g.outerName(n.Type.FromJSON.Sym)}
+		case *ir.JSON:
+			return []string{g.outerName(n.Codec().Decl.Sym)}
 		case *ir.Equal:
 			return []string{g.helperRoot(n.Type, "equal")}
 		case *ir.Copy:
@@ -595,8 +597,10 @@ func (g *gen) bodies(funcs, consts, vars []*ir.Decl, liveTypes []*ir.TypeInfo) [
 		}
 	}
 	for _, ti := range liveTypes {
-		if g.pruner.live[ti] {
-			out = append(out, ti.FromJSON.Func)
+		for _, c := range ti.Codecs() {
+			if g.pruner.live[c] {
+				out = append(out, c.Decl.Func)
+			}
 		}
 		for _, f := range ti.Forwarders {
 			if f.Keep {
@@ -658,8 +662,9 @@ func (g *gen) findImports(everything []any) []string {
 				if n.Type != nil {
 					ref(n.Type.Sym.Pkg, n.Type.Sym.Name)
 				}
-			case *ir.FromJSON:
-				ref(n.Type.Sym.Pkg, n.Type.Sym.Name+"_fromJSON")
+			case *ir.JSON:
+				sym := n.Codec().Decl.Sym
+				ref(sym.Pkg, sym.Name)
 			case *ir.Copy:
 				if g.structType(n.Type) != nil {
 					copied(g.typeInfo(n.Type))
@@ -799,8 +804,10 @@ func (g *gen) typeDecls(ti *ir.TypeInfo, exportName func(*ir.Sym) bool) []js.Stm
 			Body: []js.Stmt{js.Return{X: g.equalFields(ti)}},
 		})
 	}
-	if g.pruner.live[ti] {
-		out = append(out, g.function(g.names[ti.FromJSON.Sym], ti.FromJSON.Func, g.exportsHelper(ti.Sym.Name+"_fromJSON")))
+	for _, c := range ti.Codecs() {
+		if g.pruner.live[c] {
+			out = append(out, g.function(g.names[c.Decl.Sym], c.Decl.Func, g.exportsHelper(c.Decl.Sym.Name)))
+		}
 	}
 	for i := range out {
 		out[i] = js.StmtWithLoc(out[i], int(ti.Pos))
