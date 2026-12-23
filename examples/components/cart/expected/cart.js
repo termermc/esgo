@@ -35,7 +35,7 @@ export function Cart(h) {
   })
 
   const remove = async (ctx, item) => {
-    const r = { item: { ...item }, phase: canUndo, timer: null }
+    const r = { item, phase: canUndo, timer: null }
     r.timer = setTimeout(() => {
       if ((removed.get(item.ID) ?? null) === r && r.phase === canUndo) {
         removed.delete(item.ID)
@@ -68,10 +68,10 @@ export function Cart(h) {
   return () => {
     const items = new Map()
     for (const item of h.props.Items) {
-      items.set(item.ID, { ...item })
+      items.set(item.ID, item)
     }
     for (const [id, r] of removed) {
-      items.set(id, { ...r.item })
+      items.set(id, r.item)
     }
     const visible = []
     let total = 0
@@ -80,7 +80,7 @@ export function Cart(h) {
       if (!ok) {
         continue
       }
-      visible.push({ ...item })
+      visible.push(item)
       if (removed.get(id) == null) {
         total += item.Cents * item.Quantity
       }

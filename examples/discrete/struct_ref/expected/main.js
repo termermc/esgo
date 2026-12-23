@@ -8,17 +8,7 @@ function open(todos) {
   return out
 }
 
-function openRefUse(todos) {
-  const out = []
-  for (const todo of todos) {
-    if (!todo.Done) {
-      out.push(todo)
-    }
-  }
-  return out
-}
-
-function openRefType(notes) {
+function openNotes(notes) {
   const out = []
   for (const note of notes) {
     if (!note.Done) {
@@ -30,10 +20,10 @@ function openRefType(notes) {
 
 function main() {
   const todos = [{ Title: "write", Done: false }, { Title: "read", Done: true }, { Title: "test", Done: false }]
-  console.log(open(todos).length, openRefUse(todos).length)
+  console.log(open(todos).length)
 
   const notes = [{ Title: "write", Done: false }, { Title: "read", Done: true }]
-  console.log(openRefType(notes).length)
+  console.log(openNotes(notes).length)
 }
 
 main()

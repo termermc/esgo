@@ -18,19 +18,7 @@ func open(todos []Todo) []Todo {
 	return out
 }
 
-// Option A: the annotation is on the use.
-func openRefUse(todos []Todo) []Todo {
-	var out []Todo
-	for _, todo := range todos {
-		if !todo.Done {
-			//js:ref
-			out = append(out, todo)
-		}
-	}
-	return out
-}
-
-// Option B: the annotation is on the type.
+// The annotation opts the type out of copying.
 //
 //js:ref
 type Note struct {
@@ -38,7 +26,7 @@ type Note struct {
 	Done  bool
 }
 
-func openRefType(notes []Note) []Note {
+func openNotes(notes []Note) []Note {
 	var out []Note
 	for _, note := range notes {
 		if !note.Done {
@@ -50,8 +38,8 @@ func openRefType(notes []Note) []Note {
 
 func main() {
 	todos := []Todo{{Title: "write"}, {Title: "read", Done: true}, {Title: "test"}}
-	println(len(open(todos)), len(openRefUse(todos)))
+	println(len(open(todos)))
 
 	notes := []Note{{Title: "write"}, {Title: "read", Done: true}}
-	println(len(openRefType(notes)))
+	println(len(openNotes(notes)))
 }

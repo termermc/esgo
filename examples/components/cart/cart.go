@@ -13,6 +13,9 @@ import (
 
 const undoDelay = 2 * time.Second
 
+// Item is never modified after it is created, so it does not need copying.
+//
+//js:ref
 type Item struct {
 	ID       int
 	Title    string

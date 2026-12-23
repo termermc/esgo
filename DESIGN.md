@@ -74,10 +74,11 @@ b.Name = "x"
 - This applies wherever Go copies a value: assignment, arguments, value receivers, returns, `range` variables, and storing into slices, maps, or other structs.
 - The compiler skips the copy when it is provably unnecessary, such as for a new struct literal or a value that is never modified while shared.
 - `//js:ref` opts out of copying. Native Go ignores it and still copies, so shared code must not depend on either behavior.
+- `//js:ref` goes on the type declaration. In the `cart` example, one annotation on the type replaces three on individual uses.
+- A function copies a struct parameter on entry only if it modifies it. Callers never copy.
 
 **Open.**
 
-- Whether `//js:ref` goes on the type declaration or on individual uses. A type annotation makes the type behave the same everywhere; annotating uses gives finer control and is visible where it matters. Deferred until there is example code to compare.
 - Struct equality and struct map keys, since JavaScript compares objects by identity.
 - Fixed-size arrays (`[3]int`), which Go also copies.
 
@@ -403,7 +404,7 @@ For hot module replacement, it also needs:
 
 The [examples](examples/README.md) pair Go with the JavaScript we want. Writing them raised these points.
 
-**Proposed.**
+**Decided.**
 
 - **Struct arguments:** a function copies a struct parameter on entry only if it modifies it. Callers never copy. See `structs`.
 - **Assigning through a pointer:** `*p = v` becomes `Object.assign(p, v)`, so that other references see the change. See `structs`.
@@ -414,9 +415,8 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - **Async local functions:** inference follows a local function variable that is assigned only once. Otherwise, `remove` and `undo` in `cart` would need annotations.
 - **Hidden arguments:** besides zero values and methods, generic functions can need a class to check against (`errors.AsType`) or a JSON decoder (`json.Unmarshal`).
 
-**Open.**
+**Open.** Several of these have no good translation yet, and are left for later.
 
-- **`//js:ref` placement:** `cart` copies every item three times per render, though nothing modifies them. Annotating the `Item` type would fix all three, while annotating uses takes three comments. `struct_ref` shows both forms.
 - **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a `dom` package with native versions that panic. esgo or the framework needs to provide this.
 - **Struct arguments in async functions:** a caller could modify a struct while an async function that received it is waiting, which copying only on modification would not prevent.
 - **`defer` with early returns:** `defer` only shows a return at the end of the function. Returning from the middle needs a labeled block or another form.
@@ -427,5 +427,5 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 
 - [x] Write discrete examples.
 - [x] Write component examples based on Remix's demos.
-- [ ] Settle the open questions above.
+- [ ] Settle the open questions above. Not blocking.
 - [ ] Add examples of development output, with runtime checks and unpruned classes.
