@@ -399,13 +399,33 @@ For hot module replacement, it also needs:
 - Component identities that stay stable across compiles, using the same package path and function name as client entries.
 - Later, a development-only output form that lets a component keep its state when only its render function changed. Setup variables are otherwise locked inside the old closure. Until then, changed components are remounted.
 
+## Lessons from the examples
+
+The [examples](examples/README.md) pair Go with the JavaScript we want. Writing them raised these points.
+
+**Proposed.**
+
+- **Struct arguments:** a function copies a struct parameter on entry only if it modifies it. Callers never copy. See `structs`.
+- **Assigning through a pointer:** `*p = v` becomes `Object.assign(p, v)`, so that other references see the change. See `structs`.
+- **Pointers to fields:** `&c.N` becomes an object with a getter and setter, since there is no box to share. See `pointers`.
+- **Browser types:** wrappers are defined as `type Event js.Value`, not as a struct containing one. They are then the bare JavaScript object with no special handling. See `dom`.
+- **Await:** `meta.Await` panics if the promise fails, and `meta.TryAwait` returns an error. See `async`.
+- **Async function types:** `//js:async` goes on a named function type, as in `ui.Handler`.
+- **Async local functions:** inference follows a local function variable that is assigned only once. Otherwise, `remove` and `undo` in `cart` would need annotations.
+- **Hidden arguments:** besides zero values and methods, generic functions can need a class to check against (`errors.AsType`) or a JSON decoder (`json.Unmarshal`).
+
+**Open.**
+
+- **`//js:ref` placement:** `cart` copies every item three times per render, though nothing modifies them. Annotating the `Item` type would fix all three, while annotating uses takes three comments. `struct_ref` shows both forms.
+- **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a `dom` package with native versions that panic. esgo or the framework needs to provide this.
+- **Struct arguments in async functions:** a caller could modify a struct while an async function that received it is waiting, which copying only on modification would not prevent.
+- **`defer` with early returns:** `defer` only shows a return at the end of the function. Returning from the middle needs a labeled block or another form.
+- **Bitwise operations and fixed-size integers:** JavaScript's bitwise operators work on 32 bits, so `1 << 40` is wrong for `int`. Code such as hash functions relies on `uint32` wrapping, which needs `Math.imul` and `>>> 0`.
+- **Splitting strings by character:** `strings.Split(s, "")` splits into characters in Go, but `.split("")` breaks characters outside the Basic Multilingual Plane, such as emoji.
+
 ## Todo
 
-Write example Go files paired with the JavaScript we want from each. They should help settle the open questions above, and can later become golden tests.
-
-- [ ] `counter`: a component with closures, events, and `strconv`.
-- [ ] `todos`: a list of structs that is edited, filtered, and rendered. Compare `//js:ref` on the type and on individual uses. Also covers `range` copies, subslices, and struct equality.
-- [ ] `fetch`: load data with `meta.Await`. Covers async inference and async event handlers.
-- [ ] `dom`: a small `syscall/js` wrapper using `//js:inline`, to see how close the output gets to bare JavaScript calls.
-
-`counter` and `todos` need a minimal stub `ui` package, since the framework does not exist yet.
+- [x] Write discrete examples.
+- [x] Write component examples based on Remix's demos.
+- [ ] Settle the open questions above.
+- [ ] Add examples of development output, with runtime checks and unpruned classes.
