@@ -3,6 +3,8 @@ package compiler
 import (
 	"go/ast"
 	"go/types"
+
+	"pkg.termer.net/esgo/compiler/internal/ir"
 )
 
 // findKept finds the parameters of a generic function that could be used after
@@ -69,39 +71,39 @@ func onlyBoxed(t types.Type) bool {
 
 // boxFlag returns whether pointers to t are boxes, which is a hidden argument if
 // t is a type parameter.
-func (l *lower) boxFlag(t types.Type) Expr {
+func (l *lower) boxFlag(t types.Type) ir.Expr {
 	if l.anyPointer(t) {
 		return l.hiddenLocal(typeParam(t), "boxed", "")
 	}
 	if l.needsBox(t) {
-		return &Lit{"true"}
+		return &ir.Lit{Text: "true"}
 	}
-	return &Lit{"false"}
+	return &ir.Lit{Text: "false"}
 }
 
 // toPtr returns a pointer to a new variable that holds x.
-func (l *lower) toPtr(x Expr, t types.Type) Expr {
+func (l *lower) toPtr(x ir.Expr, t types.Type) ir.Expr {
 	if l.anyPointer(t) {
-		return &ToPtr{x, l.boxFlag(t)}
+		return &ir.ToPtr{X: x, Boxed: l.boxFlag(t)}
 	}
 	if l.needsBox(t) {
-		return &Box{x}
+		return &ir.Box{X: x}
 	}
 	return x
 }
 
 // fieldPtr returns a pointer to x, a field or element of type t.
-func (l *lower) fieldPtr(x Expr, t types.Type) Expr {
+func (l *lower) fieldPtr(x ir.Expr, t types.Type) ir.Expr {
 	if l.anyPointer(t) {
-		return &Cond{l.boxFlag(t), &FieldPtr{x}, clone(x, nil).(Expr)}
+		return &ir.Cond{Test: l.boxFlag(t), A: &ir.FieldPtr{X: x}, B: ir.Clone(x, nil).(ir.Expr)}
 	}
-	return &FieldPtr{x}
+	return &ir.FieldPtr{X: x}
 }
 
 // sharedBox notes that a variable with a pointer to it starts with a value that
 // something else could refer to. If its type is a type parameter, the value
 // cannot be copied.
-func (l *lower) sharedBox(local *Local) {
+func (l *lower) sharedBox(local *ir.Local) {
 	if t := l.varOf[local].Type(); local.Boxed && l.anyPointer(t) {
 		if facts, i := l.tparamIndex(t); facts != nil {
 			l.setInt(facts.Stores, i)
@@ -111,16 +113,16 @@ func (l *lower) sharedBox(local *Local) {
 
 // returnPointer simplifies a function that only returns a pointer to its
 // parameter: const v = { v: v$1 }; return v.
-func returnPointer(body []Stmt) []Stmt {
+func returnPointer(body []ir.Stmt) []ir.Stmt {
 	if len(body) != 2 {
 		return body
 	}
-	d, isDeclare := body[0].(*Declare)
-	ret, isReturn := body[1].(*Return)
+	d, isDeclare := body[0].(*ir.Declare)
+	ret, isReturn := body[1].(*ir.Return)
 	if !isDeclare || !isReturn || len(d.Locals) != 1 || !d.Locals[0].Boxed {
 		return body
 	}
-	if ref, ok := ret.X.(*LocalRef); !ok || ref.Local != d.Locals[0] {
+	if ref, ok := ret.X.(*ir.LocalRef); !ok || ref.Local != d.Locals[0] {
 		return body
 	}
 	ret.X = d.Inits[0]
@@ -130,7 +132,7 @@ func returnPointer(body []Stmt) []Stmt {
 // autoInline inlines tiny functions that need to know how pointers to a type
 // parameter work, as if they had //js:inline. The caller usually knows that, so
 // nothing remains to check while the program runs.
-func (l *lower) autoInline(facts *FuncFacts, f *Func) {
+func (l *lower) autoInline(facts *funcFacts, f *ir.Func) {
 	inline := false
 	for h := range facts.Hidden {
 		inline = inline || h.kind == "boxed"
@@ -138,23 +140,23 @@ func (l *lower) autoInline(facts *FuncFacts, f *Func) {
 	var root any
 	if len(f.Body) == 1 {
 		switch s := f.Body[0].(type) {
-		case *Return:
+		case *ir.Return:
 			root = s.X
-		case *SetPtr:
+		case *ir.SetPtr:
 			root = s
 		}
 	}
-	if !inline || facts.Async || root == nil || root == Expr(nil) {
+	if !inline || facts.Async || root == nil || root == ir.Expr(nil) {
 		return
 	}
 	size := 0
-	walk(root, func(n any) bool {
+	ir.Walk(root, func(n any) bool {
 		size++
 		switch n := n.(type) {
-		case *LocalRef, *Lit, *StrLit, *Null, *Undefined, *Member, *Binary, *ToPtr, *Deref, *SetPtr:
-		case *Call:
+		case *ir.LocalRef, *ir.Lit, *ir.StrLit, *ir.Null, *ir.Undefined, *ir.Member, *ir.Binary, *ir.ToPtr, *ir.Deref, *ir.SetPtr:
+		case *ir.Call:
 			// Creating a zero value.
-			if _, ok := n.Fun.(*LocalRef); !ok || len(n.Args) > 0 {
+			if _, ok := n.Fun.(*ir.LocalRef); !ok || len(n.Args) > 0 {
 				inline = false
 			}
 		default:
@@ -166,10 +168,10 @@ func (l *lower) autoInline(facts *FuncFacts, f *Func) {
 		return
 	}
 	body := &inlineBody{params: f.Params, rest: f.Rest}
-	if s, ok := root.(*SetPtr); ok {
-		body.stmt = clone(s, nil).(Stmt)
+	if s, ok := root.(*ir.SetPtr); ok {
+		body.stmt = ir.Clone(s, nil).(ir.Stmt)
 	} else {
-		body.result = clone(root, nil)
+		body.result = ir.Clone(root, nil)
 	}
 	if facts.Inline == nil {
 		l.changed = true

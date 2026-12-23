@@ -25,7 +25,9 @@ type mounted struct {
 // instance is a component that is on the page.
 type instance struct {
 	at      *mounted
+	setup   js.Value // the function that created it
 	handle  js.Value // a *Handle[P]
+	given   js.Value // the props from its parent
 	render  Render
 	mounted []func() // to run once it is on the page
 	cleanup []func()
@@ -166,7 +168,9 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 	switch {
 	case n.component != nil:
 		m.in = &instance{at: m}
+		m.in.setup = newest(js.ValueOf(n.component.setup))
 		n.component.start(m.in)
+		m.in.given = m.in.handle.Get("props")
 		p.render(m)
 		meta.Push(&added, m.in)
 	case n.tag == "":
@@ -232,7 +236,7 @@ func (p *place) change(m *mounted, n Node) {
 	m.node = n
 	switch {
 	case n.component != nil:
-		n.component.update(m.in)
+		m.in.receive(n)
 		p.render(m)
 	case n.tag == "":
 		p.kids(m, n.kids)
@@ -254,7 +258,7 @@ func same(a, b Node) bool {
 	if a.tag != b.tag || a.key != b.key || (a.component == nil) != (b.component == nil) {
 		return false
 	}
-	return a.component == nil || js.ValueOf(a.component.setup).Equal(js.ValueOf(b.component.setup))
+	return a.component == nil || newest(js.ValueOf(a.component.setup)).Equal(newest(js.ValueOf(b.component.setup)))
 }
 
 // kids changes what is inside m to nodes. Nodes with a key are matched to the old
@@ -280,7 +284,7 @@ func (p *place) kids(m *mounted, nodes []Node) {
 			old = rest[at]
 			at++
 		}
-		if old != nil && !used[old] && same(old.node, n) {
+		if old != nil && !used[old] && same(old.node, n) && !old.replaced() {
 			olds[i] = old
 			used[old] = true
 		}
@@ -442,11 +446,70 @@ func mount(el dom.Element, n Node, hydrate bool) *Root {
 	root.kids = []*mounted{p.add(root, n)}
 	p.clear()
 	start()
+	meta.Push(&roots, root)
 	return &Root{root}
+}
+
+var (
+	roots      []*mounted
+	latest     js.Value // the argument of Refresh, or undefined
+	refreshing bool
+)
+
+// Refresh renders everything on the page again, after functions of the program
+// were replaced. latest returns the newest version of a function. Components whose
+// function was replaced start again, and others keep their state.
+func Refresh(f js.Value) {
+	latest = f
+	refreshing = true
+	for _, m := range roots {
+		if len(m.kids) > 0 {
+			p := &place{parent: m.el, next: m.el.Get("firstChild")}
+			p.kids(m, []Node{m.kids[0].node})
+		}
+	}
+	refreshing = false
+	start()
+}
+
+func newest(f js.Value) js.Value {
+	if latest.IsUndefined() {
+		return f
+	}
+	return latest.Invoke(f)
+}
+
+func current[F any](f F) F { return meta.As[F](newest(js.ValueOf(f))) }
+
+// replaced reports whether m is a component that an older function created.
+func (m *mounted) replaced() bool {
+	return m.in != nil && !m.in.setup.Equal(newest(m.in.setup))
+}
+
+// receive gives new props to a component.
+func (in *instance) receive(n Node) {
+	was, given := in.handle.Get("props"), in.given
+	n.component.update(in)
+	in.given = in.handle.Get("props")
+	if refreshing {
+		// The parent may only render again because of Refresh. Then props from
+		// Submit are newer.
+		json := js.Global().Get("JSON")
+		if json.Call("stringify", given).Equal(json.Call("stringify", in.given)) {
+			in.handle.Set("props", was)
+		}
+	}
 }
 
 // Remove removes the component.
 func (r *Root) Remove() {
 	p := &place{parent: r.m.el, next: js.Null()}
 	p.kids(r.m, nil)
+	var left []*mounted
+	for _, m := range roots {
+		if m != r.m {
+			left = append(left, m)
+		}
+	}
+	roots = left
 }

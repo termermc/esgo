@@ -9,14 +9,16 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"pkg.termer.net/esgo/compiler/internal/ir"
 )
 
-// Program holds what is known about every package being compiled.
-type Program struct {
+// program holds what is known about every package being compiled.
+type program struct {
 	*loader
-	syms       map[string]*Sym
-	types      map[string]*TypeInfo
-	facts      map[string]*FuncFacts
+	syms       map[string]*ir.Sym
+	types      map[string]*ir.TypeInfo
+	facts      map[string]*funcFacts
 	directives map[string]map[string]bool
 	methods    map[*types.Func]map[string]bool // directives of interface methods
 	addrTypes  map[string]map[string]bool      // by package: types of fields and elements that it takes the address of
@@ -31,21 +33,21 @@ type Program struct {
 // loweredPkg is a package after lowering.
 type loweredPkg struct {
 	*source
-	decls []*irDecl
-	inits [][]Stmt
-	types []*TypeInfo // in source order
+	decls []*ir.Decl
+	inits [][]ir.Stmt
+	types []*ir.TypeInfo // in source order
 	// origins says where IR nodes come from, by their address. It is nil if there
 	// are no source maps.
 	origins map[any]origin
 
 	id       int   // different each time a package is lowered
 	initRefs []any // what inits refer to
-	typeRefs []*TypeInfo
+	typeRefs []*ir.TypeInfo
 	outputs  []*output // generated modules, latest first
 }
 
-// FuncFacts is what callers need to know about a function.
-type FuncFacts struct {
+// funcFacts is what callers need to know about a function.
+type funcFacts struct {
 	Async bool
 	// Effects is what it could change that belongs to its callers.
 	Effects effects
@@ -74,10 +76,10 @@ const (
 )
 
 type inlineBody struct {
-	params []*Local
+	params []*ir.Local
 	rest   bool
-	stmt   Stmt // one statement, or
-	result Expr // a result
+	stmt   ir.Stmt // one statement, or
+	result ir.Expr // a result
 }
 
 // hiddenArg identifies a hidden argument: something about a type parameter.
@@ -107,49 +109,11 @@ func sortedHidden(m map[hiddenArg]bool) []hiddenArg {
 	})
 }
 
-// TypeInfo describes a struct type, or a named type with methods.
-type TypeInfo struct {
-	Sym    *Sym
-	Named  *types.Named  // nil for an unnamed struct
-	Struct *types.Struct // nil for other types, which are wrapped in interfaces
-	// Typed types support type checks.
-	Typed bool
-	// Ref types are never copied.
-	Ref      bool
-	PtrForm  bool // stored in interfaces as pointers
-	External bool
-	Pos      token.Pos
-	// Forwarders are the class methods that interfaces can call.
-	Forwarders []*Forwarder
-	fromJSON   *irDecl
-	decodedIn  *loweredPkg // the package being lowered when fromJSON was created
-	// jsonProblems says why the type cannot be decoded, and jsonDeps holds types
-	// that decoding it also decodes.
-	jsonProblems []string
-	jsonDeps     []*TypeInfo
-	stale        bool   // the package that declares it is being lowered again
-	shape        string // its fields
-
-	// Set by whole-program analysis.
-	emit     bool // emit a class
-	needCopy bool
-	needEq   bool
-}
-
-// Forwarder is a class method that calls a freestanding function.
-type Forwarder struct {
-	Name string
-	Key  string // name and signature
-	Func *Func
-	refs []any
-	keep bool
-}
-
-func (p *Program) sym(pkg, name string, kind SymKind, exported bool) *Sym {
+func (p *program) sym(pkg, name string, kind ir.SymKind, exported bool) *ir.Sym {
 	key := pkg + "." + name
 	s := p.syms[key]
 	if s == nil {
-		s = &Sym{Pkg: pkg, Name: name, Kind: kind, Exported: exported}
+		s = &ir.Sym{Pkg: pkg, Name: name, Kind: kind, Exported: exported}
 		p.syms[key] = s
 	}
 	// The declaration could have changed since the last build.
@@ -157,10 +121,10 @@ func (p *Program) sym(pkg, name string, kind SymKind, exported bool) *Sym {
 	return s
 }
 
-func (p *Program) factsFor(key string) *FuncFacts {
+func (p *program) factsFor(key string) *funcFacts {
 	f := p.facts[key]
 	if f == nil {
-		f = &FuncFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}}
+		f = &funcFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}}
 		p.facts[key] = f
 		p.created = append(p.created, key)
 	}
@@ -196,21 +160,21 @@ func funcKey(fn *types.Func) string {
 	return fn.Pkg().Path() + "." + funcName(fn)
 }
 
-func (p *Program) funcSym(fn *types.Func) *Sym {
+func (p *program) funcSym(fn *types.Func) *ir.Sym {
 	fn = fn.Origin()
-	return p.sym(fn.Pkg().Path(), funcName(fn), SymFunc, fn.Exported())
+	return p.sym(fn.Pkg().Path(), funcName(fn), ir.SymFunc, fn.Exported())
 }
 
 // methodKey identifies a method when looking for unused ones. Checks for
 // interface types look at names only, so this does too.
 func methodKey(fn *types.Func) string { return fn.Name() }
 
-func (p *Program) hasDirective(key, name string) bool { return p.directives[key][name] }
+func (p *program) hasDirective(key, name string) bool { return p.directives[key][name] }
 
 var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true}
 
 // methodDirective reports whether an interface method has a directive.
-func (p *Program) methodDirective(fn *types.Func, name string) bool {
+func (p *program) methodDirective(fn *types.Func, name string) bool {
 	return p.methods[fn.Origin()][name]
 }
 
@@ -303,7 +267,7 @@ func (l *loader) collectDirectives(s *source) {
 	}
 }
 
-func (p *Program) errorf(pos token.Pos, format string, args ...any) {
+func (p *program) errorf(pos token.Pos, format string, args ...any) {
 	p.diags = append(p.diags, Diagnostic{Pos: p.fset.Position(pos), Message: fmt.Sprintf(format, args...)})
 }
 
@@ -381,14 +345,14 @@ func deref(t types.Type) (types.Type, bool) {
 
 // isJSValue reports whether t is js.Value or is defined as it. Its values are
 // bare JavaScript values.
-func (p *Program) isJSValue(t types.Type) bool {
+func (p *program) isJSValue(t types.Type) bool {
 	if typeParam(t) != nil || p.js == nil {
 		return false
 	}
 	return types.Identical(t.Underlying(), p.js.Scope().Lookup("Value").Type().Underlying())
 }
 
-func (p *Program) isJSType(t types.Type, name string) bool {
+func (p *program) isJSType(t types.Type, name string) bool {
 	n := namedType(t)
 	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "syscall/js" && n.Obj().Name() == name
 }
@@ -400,7 +364,7 @@ func isPromise(t types.Type) bool {
 }
 
 // stdType returns esgo's version of a standard library type, or t itself.
-func (p *Program) stdType(t types.Type) types.Type {
+func (p *program) stdType(t types.Type) types.Type {
 	n := namedType(t)
 	if n == nil || n.Obj().Pkg() == nil {
 		return t
@@ -419,7 +383,7 @@ func (p *Program) stdType(t types.Type) types.Type {
 
 // structType returns the struct type underlying t, if its values are JavaScript
 // objects that Go would copy.
-func (p *Program) structType(t types.Type) *types.Struct {
+func (p *program) structType(t types.Type) *types.Struct {
 	if typeParam(t) != nil || p.isJSValue(t) || p.isJSType(t, "Func") || isPromise(t) {
 		return nil
 	}
@@ -428,7 +392,7 @@ func (p *Program) structType(t types.Type) *types.Struct {
 }
 
 // copied reports whether values of type t are copied when Go copies them.
-func (p *Program) copied(t types.Type) bool {
+func (p *program) copied(t types.Type) bool {
 	if a, ok := t.Underlying().(*types.Array); ok && typeParam(t) == nil {
 		_ = a
 		return true
@@ -440,7 +404,7 @@ func (p *Program) copied(t types.Type) bool {
 }
 
 // typeInfo returns the description of a struct type or a named type.
-func (p *Program) typeInfo(t types.Type) *TypeInfo {
+func (p *program) typeInfo(t types.Type) *ir.TypeInfo {
 	t = p.stdType(t)
 	n := namedType(t)
 	key := ""
@@ -459,7 +423,7 @@ func (p *Program) typeInfo(t types.Type) *TypeInfo {
 		key = types.TypeString(t.Underlying(), nil)
 	}
 	ti := p.types[key]
-	if ti != nil && !ti.stale {
+	if ti != nil && !ti.Stale {
 		if n == nil {
 			// The types of its fields could be from an older build.
 			ti.Struct = t.Underlying().(*types.Struct)
@@ -467,11 +431,11 @@ func (p *Program) typeInfo(t types.Type) *TypeInfo {
 		return ti
 	}
 	if ti == nil {
-		ti = &TypeInfo{}
+		ti = &ir.TypeInfo{}
 		p.types[key] = ti
 	}
 	// Other packages keep pointers to it, so it is updated in place.
-	*ti = TypeInfo{Named: n, shape: key + " " + types.TypeString(t.Underlying(), nil)}
+	*ti = ir.TypeInfo{Named: n, Shape: key + " " + types.TypeString(t.Underlying(), nil)}
 	if n == nil {
 		ti.Struct = t.Underlying().(*types.Struct)
 		return ti
@@ -480,7 +444,7 @@ func (p *Program) typeInfo(t types.Type) *TypeInfo {
 	if p.structType(n) != nil {
 		ti.Struct = n.Underlying().(*types.Struct)
 	}
-	ti.Sym = p.sym(obj.Pkg().Path(), strings.TrimPrefix(key, obj.Pkg().Path()+"."), SymClass, obj.Exported() && obj.Parent() == obj.Pkg().Scope())
+	ti.Sym = p.sym(obj.Pkg().Path(), strings.TrimPrefix(key, obj.Pkg().Path()+"."), ir.SymClass, obj.Exported() && obj.Parent() == obj.Pkg().Scope())
 	ti.Pos = obj.Pos()
 	ti.Ref = p.hasDirective(key, "ref")
 	if s := p.sources[obj.Pkg().Path()]; s != nil {
@@ -497,7 +461,7 @@ func (p *Program) typeInfo(t types.Type) *TypeInfo {
 }
 
 // wraps reports whether values of a concrete type are wrapped in interfaces.
-func (p *Program) wraps(t types.Type) bool {
+func (p *program) wraps(t types.Type) bool {
 	n := namedType(t)
 	if n == nil || n.Obj().Pkg() == nil || isInterface(t) || typeParam(t) != nil || p.structType(t) != nil {
 		return false

@@ -527,16 +527,39 @@ Facts about exported functions and types form the package summary used for incre
 - `Config.Output` can add code to modules. The source map comment is added after it.
 - Development builds include every polyfill, like other unused code, so that a function can start using one without the page needing a new polyfill file.
 
-A prototype of hot reloading that only uses these worked in a browser. Each module gets a function that calls `eval` inside it, so that new functions see the module's existing variables:
+The compiler's syntax tree is in an internal package, so these parts are the whole API.
 
-```js
-export const $hot = (code, $v) => eval(code)
-```
+### Hot reloading
 
-What `hot` has to solve itself:
+**Proposed.** The `hot` package has three layers, and each can be used without those after it:
 
-- Changed functions must be compared to the last applied version, or components restart without having changed.
-- Functions added after the page loaded are not in the module's scope, and importers do not see new exports.
+- `Output` and `Plan` describe how to update a program. `Output` is a `Config.Output` that registers a function for each module, which calls `eval` inside it, so that new functions see the module's existing variables. `Plan` turns two results into a list of new declarations, or reasons to reload the page.
+- `client.js` applies updates in a browser, and shows compile errors on the page.
+- `Server` is an HTTP handler that serves the modules and sends updates to open pages. Every version has its own URLs, so a page never mixes versions.
+
+`hot` does not know about `ui`, or any other framework. After an update, it calls a function that the page provides, with `latest`, which returns the newest version of a function. `ui.Refresh` uses that to restart components whose function was replaced, and to render the others again with their state.
+
+What can be updated:
+
+| Change | Result |
+| --- | --- |
+| Functions and methods, including new ones | Replaced |
+| New constants, types, and uses of packages that are already loaded | Added |
+| Existing constants, types, and variables, or new variables | Reload |
+| `main`, `init`, and other code that runs at the start | Reload |
+| Packages that are not loaded yet | Reload |
+
+`Server.NeedsReload` can make this stricter. Updates are compared to the last version that the page applied, so that a component does not restart again when something else changes. Names that the page did not have when it loaded are passed into the scope of later updates.
+
+Known limits:
+
+- Code that kept an old function, such as an event listener added outside `ui` or a function stored in a variable, keeps running the old version. `latest` can find the new one.
+- Goroutines that are already running finish with the old code.
+- An edited component loses its own state.
+- HTML that the server renders with native Go stays the same until the server restarts.
+- The server looks for changes by polling, while a page is connected.
+- Each open page uses a connection, and browsers only allow six per host with HTTP/1.1.
+- `ui`'s support for `Refresh` adds about 0.8 KB (0.2 KB compressed) to production builds, because the compiler cannot tell that it is never used.
 
 ## Framework requirements
 
@@ -553,7 +576,7 @@ For hot module replacement, it also needs:
 - Fast repeated compiles in a long-lived process, with errors returned as structured data so a dev server can display them.
 - A list of the modules whose output changed, and what kind of change each one had. `Diff` provides this.
 - Development modules that can be updated in place. `Config.Output` can add this. Functions and classes can be reassigned from inside the module, and importers see the change without being reloaded.
-- A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`: reload the module and its importers, or the whole page.
+- A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`. `hot` reloads the whole page.
 - Component identities that stay stable across compiles, using the same package path and function name as client entries.
 - Later, a development-only output form that lets a component keep its state when only its render function changed. Setup variables are otherwise locked inside the old closure. Until then, changed components are remounted.
 

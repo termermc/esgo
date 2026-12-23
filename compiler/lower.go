@@ -6,11 +6,13 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"pkg.termer.net/esgo/compiler/internal/ir"
 )
 
 // lower turns the typed Go of one package into IR.
 type lower struct {
-	*Program
+	*program
 	src     *source
 	info    *types.Info
 	vars    map[*types.Var]*varInfo
@@ -18,24 +20,24 @@ type lower struct {
 	quiet   bool // errors are not reported, because the package is not compiled
 	changed bool // a fact changed, so the package must be lowered again
 
-	locals   map[*types.Var]*Local
-	varOf    map[*Local]*types.Var
-	subst    map[types.Object]Expr
+	locals   map[*types.Var]*ir.Local
+	varOf    map[*ir.Local]*types.Var
+	subst    map[types.Object]ir.Expr
 	aliased  map[*types.Var]bool // structs that share another variable's value
 	owned    map[*types.Var]bool // struct variables that hold their own copy
 	borrowed map[*types.Var]bool // struct parameters that are the caller's own value
-	funcVars map[*types.Var]*FuncFacts
-	notNull  map[*types.Var]bool // maps that are never nil
-	held     map[ast.Expr]Expr   // expressions that were already evaluated
+	funcVars map[*types.Var]*funcFacts
+	notNull  map[*types.Var]bool  // maps that are never nil
+	held     map[ast.Expr]ir.Expr // expressions that were already evaluated
 	fn       *funcCtx
-	methods  map[string][]*FuncFacts // of all types in the package, by name
-	out      []Stmt
+	methods  map[string][]*funcFacts // of all types in the package, by name
+	out      []ir.Stmt
 	lines    map[*token.File]map[int]bool // lines that comments cover
 	// noAwait makes calls return promises, for go statements. calleeAsync is set
 	// if the last call was to an async function.
 	noAwait, calleeAsync bool
 	rangeAssign          []func() // assignments for the start of the next loop
-	lastInline           Stmt     // set when a call was inlined as a statement
+	lastInline           ir.Stmt  // set when a call was inlined as a statement
 }
 
 // funcCtx is the function being lowered.
@@ -43,46 +45,46 @@ type funcCtx struct {
 	parent  *funcCtx
 	node    ast.Node
 	name    string
-	facts   *FuncFacts
+	facts   *funcFacts
 	sync    bool
 	sig     *types.Signature
 	results []*types.Var // named results
 	params  map[*types.Var]int
 	tparams []*types.TypeParam // of the outermost function
-	hidden  map[hiddenArg]*Local
+	hidden  map[hiddenArg]*ir.Local
 	defers  *deferCtx
-	state   *Local // panic state, in a deferred function that recovers
+	state   *ir.Local // panic state, in a deferred function that recovers
 	jsArgs  *jsArgs
 	inline  bool
 }
 
 type deferCtx struct {
-	list   *Local
-	last   ast.Stmt // the statement where returning is supported
-	result *Local   // holds an unnamed result
+	list   *ir.Local
+	last   ast.Stmt  // the statement where returning is supported
+	result *ir.Local // holds an unnamed result
 }
 
 // jsArgs describes the parameters of a js.FuncOf callback.
 type jsArgs struct {
 	args   *types.Var
-	params []*Local
+	params []*ir.Local
 }
 
 func (l *lower) errorf(n ast.Node, format string, args ...any) {
 	if !l.quiet {
-		l.Program.errorf(n.Pos(), format, args...)
+		l.program.errorf(n.Pos(), format, args...)
 	}
 }
 
-func (l *lower) unsupported(n ast.Node, what string) Expr {
+func (l *lower) unsupported(n ast.Node, what string) ir.Expr {
 	l.errorf(n, "%s is not supported yet", what)
-	return &Undefined{}
+	return &ir.Undefined{}
 }
 
 // lowerPackage lowers a package until its facts stop changing.
-func (p *Program) lowerPackage(s *source, decoders []*TypeInfo) (*loweredPkg, error) {
+func (p *program) lowerPackage(s *source, decoders []*ir.TypeInfo) (*loweredPkg, error) {
 	vars := analyzeVars(s.info, s.files)
-	a := &lower{Program: p, src: s, info: s.info, vars: vars}
+	a := &lower{program: p, src: s, info: s.info, vars: vars}
 	a.analyzeEffects()
 	for pass := 0; ; pass++ {
 		if pass > 50 {
@@ -90,20 +92,20 @@ func (p *Program) lowerPackage(s *source, decoders []*TypeInfo) (*loweredPkg, er
 		}
 		diags := len(p.diags)
 		l := &lower{
-			Program: p, src: s, info: s.info, vars: vars, quiet: s.external != "",
+			program: p, src: s, info: s.info, vars: vars, quiet: s.external != "",
 			pkg:    &loweredPkg{source: s, origins: p.newOrigins()},
-			locals: map[*types.Var]*Local{}, varOf: map[*Local]*types.Var{}, subst: map[types.Object]Expr{},
-			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*FuncFacts{},
-			notNull: map[*types.Var]bool{}, held: map[ast.Expr]Expr{},
+			locals: map[*types.Var]*ir.Local{}, varOf: map[*ir.Local]*types.Var{}, subst: map[types.Object]ir.Expr{},
+			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*funcFacts{},
+			notNull: map[*types.Var]bool{}, held: map[ast.Expr]ir.Expr{},
 			lines: map[*token.File]map[int]bool{}, methods: a.methods,
 		}
 		l.lowerFiles()
 		if !l.changed {
 			// Packages that are not lowered again still use these decoders.
 			l.quiet = true
-			l.fn = &funcCtx{name: "decoder", facts: &FuncFacts{Hidden: map[hiddenArg]bool{}}}
+			l.fn = &funcCtx{name: "decoder", facts: &funcFacts{Hidden: map[hiddenArg]bool{}}}
 			for _, ti := range decoders {
-				if !ti.stale && ti.Struct != nil {
+				if !ti.Stale && ti.Struct != nil {
 					l.fromJSON(ti.Named, nil)
 				}
 			}
@@ -207,7 +209,7 @@ func (l *lower) blankBetween(a, b token.Pos) bool {
 }
 
 func (l *lower) lowerVarInit(init *types.Initializer) {
-	d := &irDecl{Pos: init.Rhs.Pos(), NamePos: init.Lhs[0].Pos(), Line: l.line(init.Rhs.Pos())}
+	d := &ir.Decl{Pos: init.Rhs.Pos(), NamePos: init.Lhs[0].Pos(), Line: l.line(init.Rhs.Pos())}
 	l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
 	l.out = nil
 	if len(init.Lhs) == 1 {
@@ -241,8 +243,8 @@ func (l *lower) reassigned(v *types.Var) bool {
 	return vi != nil && (vi.assigns > 0 || vi.appended || vi.addrTaken)
 }
 
-func (l *lower) varSym(v *types.Var) *Sym {
-	return l.sym(v.Pkg().Path(), v.Name(), SymVar, v.Exported())
+func (l *lower) varSym(v *types.Var) *ir.Sym {
+	return l.sym(v.Pkg().Path(), v.Name(), ir.SymVar, v.Exported())
 }
 
 func (l *lower) lowerGenDecl(d *ast.GenDecl, blank bool, seen map[*types.Var]bool) {
@@ -267,14 +269,14 @@ func (l *lower) lowerGenDecl(d *ast.GenDecl, blank bool, seen map[*types.Var]boo
 					if b, ok := obj.Type().Underlying().(*types.Basic); name.Name == "_" || ok && b.Info()&types.IsComplex != 0 {
 						continue
 					}
-					l.pkg.decls = append(l.pkg.decls, &irDecl{
-						Sym: l.sym(l.src.path, obj.Name(), SymConst, obj.Exported()), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
+					l.pkg.decls = append(l.pkg.decls, &ir.Decl{
+						Sym: l.sym(l.src.path, obj.Name(), ir.SymConst, obj.Exported()), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
 						Init: l.constant(obj.Val(), obj.Type()), Pure: true, BlankBefore: blank,
 					})
 				case *types.Var:
 					if !seen[obj] && name.Name != "_" {
 						l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
-						l.pkg.decls = append(l.pkg.decls, &irDecl{
+						l.pkg.decls = append(l.pkg.decls, &ir.Decl{
 							Sym: l.varSym(obj), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
 							Init: l.zero(obj.Type(), name), Pure: true, BlankBefore: blank,
 							Reassigned: l.reassigned(obj), Zero: true,
@@ -311,7 +313,7 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 	ctx := &funcCtx{
 		node: d, name: displayName(l.src, fn), facts: facts, sig: sig,
 		sync: l.hasDirective(key, "sync"), inline: l.hasDirective(key, "inline"),
-		hidden: map[hiddenArg]*Local{}, params: map[*types.Var]int{},
+		hidden: map[hiddenArg]*ir.Local{}, params: map[*types.Var]int{},
 	}
 	for tp := range sig.RecvTypeParams().TypeParams() {
 		ctx.tparams = append(ctx.tparams, tp)
@@ -320,9 +322,9 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 		ctx.tparams = append(ctx.tparams, tp)
 	}
 	// Give every hidden argument that is known to be needed a parameter.
-	var hidden []*Local
+	var hidden []*ir.Local
 	for _, h := range sortedHidden(facts.Hidden) {
-		local := &Local{Name: ctx.tparams[h.param].Obj().Name() + "_" + h.label()}
+		local := &ir.Local{Name: ctx.tparams[h.param].Obj().Name() + "_" + h.label()}
 		ctx.hidden[h] = local
 		hidden = append(hidden, local)
 	}
@@ -354,7 +356,7 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 	if d.Name.Name == "_" {
 		return
 	}
-	l.pkg.decls = append(l.pkg.decls, &irDecl{Sym: l.funcSym(fn), Name: ctx.name, Type: sig, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: blank})
+	l.pkg.decls = append(l.pkg.decls, &ir.Decl{Sym: l.funcSym(fn), Name: ctx.name, Type: sig, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: blank})
 }
 
 func displayName(s *source, fn *types.Func) string {
@@ -369,22 +371,22 @@ func displayName(s *source, fn *types.Func) string {
 }
 
 // setInline records the body of a //js:inline function.
-func (l *lower) setInline(d *ast.FuncDecl, facts *FuncFacts, f *Func) {
+func (l *lower) setInline(d *ast.FuncDecl, facts *funcFacts, f *ir.Func) {
 	body := &inlineBody{params: f.Params, rest: f.Rest}
-	stmts := slices.DeleteFunc(slices.Clone(f.Body), func(s Stmt) bool { _, ok := s.(*Blank); return ok })
+	stmts := slices.DeleteFunc(slices.Clone(f.Body), func(s ir.Stmt) bool { _, ok := s.(*ir.Blank); return ok })
 	ok := len(stmts) == 1
 	if ok {
-		if ret, isReturn := stmts[0].(*Return); isReturn {
+		if ret, isReturn := stmts[0].(*ir.Return); isReturn {
 			// This is a copy, since the function itself is simplified later.
 			if ok = ret.X != nil; ok {
-				body.result = clone(ret.X, nil)
+				body.result = ir.Clone(ret.X, nil)
 			}
-		} else if e, isExpr := stmts[0].(*ExprStmt); isExpr {
-			body.stmt = clone(e, nil).(Stmt)
-		} else if a, isAssign := stmts[0].(*Assign); isAssign {
-			body.stmt = clone(a, nil).(Stmt)
-		} else if a, isSet := stmts[0].(*SetPtr); isSet {
-			body.stmt = clone(a, nil).(Stmt)
+		} else if e, isExpr := stmts[0].(*ir.ExprStmt); isExpr {
+			body.stmt = ir.Clone(e, nil).(ir.Stmt)
+		} else if a, isAssign := stmts[0].(*ir.Assign); isAssign {
+			body.stmt = ir.Clone(a, nil).(ir.Stmt)
+		} else if a, isSet := stmts[0].(*ir.SetPtr); isSet {
+			body.stmt = ir.Clone(a, nil).(ir.Stmt)
 		} else {
 			ok = false
 		}
@@ -400,13 +402,13 @@ func (l *lower) setInline(d *ast.FuncDecl, facts *FuncFacts, f *Func) {
 }
 
 // function lowers the parameters and body of a function.
-func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, block *ast.BlockStmt, hidden []*Local) *Func {
+func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, block *ast.BlockStmt, hidden []*ir.Local) *ir.Func {
 	outer, outerOut := l.fn, l.out
 	ctx.parent = outer
 	l.fn, l.out = ctx, nil
 	defer func() { l.fn, l.out = outer, outerOut }()
 
-	f := &Func{OneLine: l.line(block.Lbrace) == l.line(block.Rbrace)}
+	f := &ir.Func{OneLine: l.line(block.Lbrace) == l.line(block.Rbrace)}
 	var fields []*ast.Field
 	if recv != nil {
 		fields = append(fields, recv.List...)
@@ -424,7 +426,7 @@ func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, b
 				v, _ = l.info.Defs[name].(*types.Var)
 			}
 			if v == nil || v.Name() == "_" {
-				f.Params = append(f.Params, &Local{Name: "_"})
+				f.Params = append(f.Params, &ir.Local{Name: "_"})
 			} else {
 				f.Params = append(f.Params, l.param(v))
 				if recv == nil || index > 0 {
@@ -476,7 +478,7 @@ func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, b
 				ctx.results = append(ctx.results, v)
 				local := l.declare(v)
 				l.owned[v] = true
-				l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{l.boxed(local, l.zero(v.Type(), name))}})
+				l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{l.boxed(local, l.zero(v.Type(), name))}})
 			}
 		}
 	}
@@ -487,7 +489,7 @@ func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, b
 }
 
 // param declares a parameter, and copies or boxes it if the function needs that.
-func (l *lower) param(v *types.Var) *Local {
+func (l *lower) param(v *types.Var) *ir.Local {
 	local := l.declare(v)
 	vi := l.vars[v]
 	if vi == nil {
@@ -495,8 +497,8 @@ func (l *lower) param(v *types.Var) *Local {
 	}
 	if local.Boxed {
 		// The parameter itself gets another name, and the box takes this one.
-		in := &Local{Name: local.Name, Pos: local.Pos}
-		l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{l.boxed(local, &LocalRef{in})}})
+		in := &ir.Local{Name: local.Name, Pos: local.Pos}
+		l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{l.boxed(local, &ir.LocalRef{Local: in})}})
 		return in
 	}
 	if !l.copied(v.Type()) {
@@ -506,15 +508,15 @@ func (l *lower) param(v *types.Var) *Local {
 	if vi.written || vi.addrTaken || vi.captured || l.seesChanges(v) {
 		local.Reassigned = true
 		l.owned[v] = true
-		l.emit(&Assign{Op: "=", Target: &LocalRef{local}, X: &Copy{&LocalRef{local}, v.Type()}})
+		l.emit(&ir.Assign{Op: "=", Target: &ir.LocalRef{Local: local}, X: &ir.Copy{X: &ir.LocalRef{Local: local}, Type: v.Type()}})
 	} else {
 		l.borrowed[v] = true
 	}
 	return local
 }
 
-func (l *lower) declare(v *types.Var) *Local {
-	local := &Local{Name: v.Name(), Pos: v.Pos()}
+func (l *lower) declare(v *types.Var) *ir.Local {
+	local := &ir.Local{Name: v.Name(), Pos: v.Pos()}
 	if vi := l.vars[v]; vi != nil && vi.addrTaken {
 		local.Boxed = l.needsBox(v.Type())
 	}
@@ -535,14 +537,14 @@ func (l *lower) needsBox(t types.Type) bool {
 	return l.structType(t) == nil
 }
 
-func (l *lower) boxed(local *Local, x Expr) Expr {
+func (l *lower) boxed(local *ir.Local, x ir.Expr) ir.Expr {
 	if local.Boxed {
 		return l.toPtr(x, l.varOf[local].Type())
 	}
 	return x
 }
 
-func (l *lower) emit(s Stmt) { l.out = append(l.out, s) }
+func (l *lower) emit(s ir.Stmt) { l.out = append(l.out, s) }
 
 // functionBody lowers the statements of a function, including its defers.
 func (l *lower) functionBody(ctx *funcCtx, block *ast.BlockStmt) {
@@ -562,29 +564,29 @@ func (l *lower) functionBody(ctx *funcCtx, block *ast.BlockStmt) {
 		outer := l.out
 		l.out = nil
 		l.stmts(block.List[at+1:])
-		l.out = append(outer, &TryFinally{Body: l.out, Finally: finally})
+		l.out = append(outer, &ir.TryFinally{Body: l.out, Finally: finally})
 		return
 	}
 
-	scope := &DeferScope{Defers: &Local{Name: "$defers"}, State: &Local{Name: "$panic", Reassigned: true}}
+	scope := &ir.DeferScope{Defers: &ir.Local{Name: "$defers"}, State: &ir.Local{Name: "$panic", Reassigned: true}}
 	ctx.defers = &deferCtx{list: scope.Defers, last: block.List[len(block.List)-1]}
-	var result Expr
+	var result ir.Expr
 	switch {
 	case len(ctx.results) > 0:
 		result = l.resultRefs(ctx)
 	case ctx.sig.Results().Len() > 0:
-		local := &Local{Name: "$result", Reassigned: true}
+		local := &ir.Local{Name: "$result", Reassigned: true}
 		ctx.defers.result = local
-		var zeros []Expr
+		var zeros []ir.Expr
 		for v := range ctx.sig.Results().Variables() {
 			zeros = append(zeros, l.zero(v.Type(), block))
 		}
 		init := zeros[0]
 		if len(zeros) > 1 {
-			init = &Array{Elems: zeros}
+			init = &ir.Array{Elems: zeros}
 		}
-		l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{init}})
-		result = &LocalRef{local}
+		l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{init}})
+		result = &ir.LocalRef{Local: local}
 	}
 	outer := l.out
 	l.out = nil
@@ -592,7 +594,7 @@ func (l *lower) functionBody(ctx *funcCtx, block *ast.BlockStmt) {
 	scope.Body = l.out
 	l.out = append(outer, scope)
 	if result != nil {
-		l.emit(&Return{result})
+		l.emit(&ir.Return{X: result})
 	}
 }
 
@@ -609,15 +611,15 @@ func inspectFunc(n ast.Node, f func(ast.Node)) {
 	})
 }
 
-func (l *lower) resultRefs(ctx *funcCtx) Expr {
-	refs := make([]Expr, len(ctx.results))
+func (l *lower) resultRefs(ctx *funcCtx) ir.Expr {
+	refs := make([]ir.Expr, len(ctx.results))
 	for i, v := range ctx.results {
 		refs[i] = l.varRef(v)
 	}
 	if len(refs) == 1 {
 		return refs[0]
 	}
-	return &Array{Elems: refs}
+	return &ir.Array{Elems: refs}
 }
 
 // simpleDefer reports whether a function's only defer can be a finally block:
@@ -640,12 +642,12 @@ func (l *lower) simpleDefer(ctx *funcCtx, d *ast.DeferStmt) bool {
 // deferredCall lowers a defer statement. Its arguments are evaluated now. If
 // final is set, it returns the statements for a finally block. Otherwise, it
 // emits a statement that adds the call to the list of deferred calls.
-func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []Stmt {
+func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []ir.Stmt {
 	call := d.Call
-	push := func(f *Func) {
-		l.emit(&ExprStmt{&Call{Fun: &Member{X: &LocalRef{l.fn.defers.list}, Name: "push"}, Args: []Expr{f}}})
+	push := func(f *ir.Func) {
+		l.emit(&ir.ExprStmt{X: &ir.Call{Fun: &ir.Member{X: &ir.LocalRef{Local: l.fn.defers.list}, Name: "push"}, Args: []ir.Expr{f}}})
 	}
-	capture := func(f func()) []Stmt {
+	capture := func(f func()) []ir.Stmt {
 		outer := l.out
 		l.out = nil
 		f()
@@ -667,7 +669,7 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []Stmt {
 		}
 		f := l.funcLit(lit, true)
 		if final {
-			return capture(func() { l.emit(&ExprStmt{l.awaitIf(&Call{Fun: f}, f.Async, call)}) })
+			return capture(func() { l.emit(&ir.ExprStmt{X: l.awaitIf(&ir.Call{Fun: f}, f.Async, call)}) })
 		}
 		if f.Async {
 			l.unsupported(d, "an async deferred call in a function that recovers or has several defers")
@@ -688,11 +690,11 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []Stmt {
 		if x == nil {
 			return
 		}
-		_, awaits = x.(*Await)
+		_, awaits = x.(*ir.Await)
 		if final {
-			l.emit(&ExprStmt{x})
+			l.emit(&ir.ExprStmt{X: x})
 		} else {
-			l.emit(&Return{x})
+			l.emit(&ir.Return{X: x})
 		}
 	})
 	if final {
@@ -701,7 +703,7 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []Stmt {
 	if awaits || !async && l.fn.facts.Async {
 		l.unsupported(d, "an async deferred call in a function that recovers or has several defers")
 	}
-	push(&Func{Body: body, OneLine: true})
+	push(&ir.Func{Body: body, OneLine: true})
 	return nil
 }
 
@@ -710,9 +712,9 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []Stmt {
 func (l *lower) holdArgs(call *ast.CallExpr) bool {
 	hold := func(e ast.Expr) {
 		x := l.store(e, nil)
-		local := &Local{Name: "$a"}
-		l.emit(&Declare{Locals: []*Local{local}, Inits: []Expr{x}})
-		l.held[ast.Unparen(e)] = &LocalRef{local}
+		local := &ir.Local{Name: "$a"}
+		l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{x}})
+		l.held[ast.Unparen(e)] = &ir.LocalRef{Local: local}
 	}
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.SelectorExpr:
@@ -802,7 +804,7 @@ func (l *lower) markAsync(n ast.Node, callee string) {
 	}
 }
 
-func (l *lower) awaitIf(x Expr, async bool, n *ast.CallExpr) Expr {
+func (l *lower) awaitIf(x ir.Expr, async bool, n *ast.CallExpr) ir.Expr {
 	if !async || l.noAwait {
 		return x
 	}
@@ -813,11 +815,11 @@ func (l *lower) awaitIf(x Expr, async bool, n *ast.CallExpr) Expr {
 		name = id.Name
 	}
 	l.markAsync(n, name)
-	return &Await{x}
+	return &ir.Await{X: x}
 }
 
 // hiddenLocal returns the parameter for a hidden argument about tp.
-func (l *lower) hiddenLocal(tp *types.TypeParam, kind, method string) Expr {
+func (l *lower) hiddenLocal(tp *types.TypeParam, kind, method string) ir.Expr {
 	ctx := l.fn
 	for ctx != nil {
 		if i := slices.Index(ctx.tparams, tp); i >= 0 {
@@ -825,17 +827,17 @@ func (l *lower) hiddenLocal(tp *types.TypeParam, kind, method string) Expr {
 			l.set(ctx.facts.Hidden, h)
 			local := ctx.hidden[h]
 			if local == nil {
-				local = &Local{Name: "$pending"}
+				local = &ir.Local{Name: "$pending"}
 				ctx.hidden[h] = local
 			}
-			return &LocalRef{local}
+			return &ir.LocalRef{Local: local}
 		}
 		ctx = ctx.parent
 	}
-	return &Undefined{}
+	return &ir.Undefined{}
 }
 
-func (l *lower) tparamIndex(t types.Type) (*FuncFacts, int) {
+func (l *lower) tparamIndex(t types.Type) (*funcFacts, int) {
 	tp := typeParam(t)
 	for ctx := l.fn; ctx != nil && tp != nil; ctx = ctx.parent {
 		if i := slices.Index(ctx.tparams, tp); i >= 0 {
@@ -846,7 +848,7 @@ func (l *lower) tparamIndex(t types.Type) (*FuncFacts, int) {
 }
 
 // funcLit lowers a function literal.
-func (l *lower) funcLit(lit *ast.FuncLit, deferred bool) *Func {
+func (l *lower) funcLit(lit *ast.FuncLit, deferred bool) *ir.Func {
 	sig := l.info.TypeOf(lit).(*types.Signature)
 	key := fmt.Sprintf("%s.lit$%d", l.src.path, lit.Pos())
 	ctx := &funcCtx{node: lit, name: "literal", facts: l.factsFor(key), sig: sig, params: map[*types.Var]int{}}
@@ -862,12 +864,12 @@ func (l *lower) funcLit(lit *ast.FuncLit, deferred bool) *Func {
 			}
 		})
 		if recovers {
-			ctx.state = &Local{Name: "$p"}
+			ctx.state = &ir.Local{Name: "$p"}
 		}
 	}
 	f := l.function(ctx, nil, lit.Type, lit.Body, nil)
 	if ctx.state != nil {
-		f.Params = append([]*Local{ctx.state}, f.Params...)
+		f.Params = append([]*ir.Local{ctx.state}, f.Params...)
 	}
 	return f
 }

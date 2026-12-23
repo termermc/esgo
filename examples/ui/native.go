@@ -59,3 +59,5 @@ func write(b *strings.Builder, n Node) {
 		b.WriteString("</" + n.tag + ">")
 	}
 }
+
+func current[F any](f F) F { return f }

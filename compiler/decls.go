@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"pkg.termer.net/esgo/compiler/internal/ir"
 	"pkg.termer.net/esgo/compiler/internal/js"
 )
 
@@ -143,11 +144,11 @@ func diffFile(old, new File) []Change {
 }
 
 // describe describes a declaration, apart from its code.
-func (g *gen) describe(kind Kind, d *irDecl) Decl {
+func (g *gen) describe(kind Kind, d *ir.Decl) Decl {
 	out := Decl{Kind: kind, Name: d.Name}
 	syms := d.Names
 	if d.Sym != nil {
-		syms = []*Sym{d.Sym}
+		syms = []*ir.Sym{d.Sym}
 	}
 	var names, goNames, typs []string
 	for _, s := range syms {
@@ -175,7 +176,7 @@ func (g *gen) describe(kind Kind, d *irDecl) Decl {
 }
 
 // describeType describes a class or helper function of a type.
-func (g *gen) describeType(ti *TypeInfo, s js.Stmt) Decl {
+func (g *gen) describeType(ti *ir.TypeInfo, s js.Stmt) Decl {
 	switch s := s.(type) {
 	case js.Class:
 		return Decl{Kind: TypeDecl, Name: ti.Sym.Name, JS: s.Name}

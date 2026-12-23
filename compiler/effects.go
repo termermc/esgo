@@ -90,13 +90,13 @@ func (e *effects) merge(other effects) bool {
 func (l *lower) analyzeEffects() {
 	type function struct {
 		node     ast.Node
-		facts    *FuncFacts
+		facts    *funcFacts
 		changes  []change
 		effects  effects          // what its code does
 		readonly *types.Signature // set if annotated with //js:readonly
 	}
 	var fns []function
-	l.methods = map[string][]*FuncFacts{}
+	l.methods = map[string][]*funcFacts{}
 	for _, f := range l.src.files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -197,7 +197,7 @@ func (l *lower) isReadonlyFunc(t types.Type) bool {
 
 // recordWrites records in facts if a change clearly writes to something that the
 // function fn did not create.
-func (l *lower) recordWrites(fn ast.Node, facts *FuncFacts, c change) bool {
+func (l *lower) recordWrites(fn ast.Node, facts *funcFacts, c change) bool {
 	changed := false
 	add := func(e ast.Expr, pos token.Pos) {
 		root, ok := l.outerRoot(fn, e)
@@ -300,7 +300,7 @@ func (l *lower) outerRoot(fn ast.Node, e ast.Expr) (int, bool) {
 
 // breaksReadonly describes how a function breaks the promise of //js:readonly,
 // or returns "" if that is not known.
-func breaksReadonly(f *FuncFacts) (string, token.Pos) {
+func breaksReadonly(f *funcFacts) (string, token.Pos) {
 	if f.Async {
 		return "waits, so other code can run", token.NoPos
 	}
@@ -345,7 +345,7 @@ func (l *lower) checkReadonlyFunc(e ast.Expr, t types.Type) {
 	if !l.isReadonlyFunc(t) {
 		return
 	}
-	var facts *FuncFacts
+	var facts *funcFacts
 	switch x := ast.Unparen(e).(type) {
 	case *ast.FuncLit:
 		facts = l.litFacts(x)
@@ -373,7 +373,7 @@ func (l *lower) checkReadonlyFunc(e ast.Expr, t types.Type) {
 	}
 }
 
-func (l *lower) litFacts(lit *ast.FuncLit) *FuncFacts {
+func (l *lower) litFacts(lit *ast.FuncLit) *funcFacts {
 	return l.factsFor(l.src.path + ".lit$" + itoa(int(lit.Pos())))
 }
 
@@ -473,7 +473,7 @@ func (l *lower) funcEffects(fn ast.Node, e ast.Expr) effects {
 		}
 		return effects{any: true}
 	}
-	facts := (*FuncFacts)(nil)
+	facts := (*funcFacts)(nil)
 	switch x := e.(type) {
 	case *ast.FuncLit:
 		facts = l.litFacts(x)

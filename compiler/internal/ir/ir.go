@@ -1,14 +1,15 @@
-package compiler
+// Package ir is the compiler's intermediate representation of a program.
+//
+// It is a tree shaped like the Go source. Go behavior that is implicit in the
+// source, such as copying a struct or awaiting a call, is a node here, so that
+// generating JavaScript needs no further analysis.
+package ir
 
 import (
 	"go/token"
 	"go/types"
 	"reflect"
 )
-
-// The IR is a tree shaped like the Go source. Go behavior that is implicit in
-// the source, such as copying a struct or awaiting a call, is a node here, so
-// that generating JavaScript needs no further analysis.
 
 // Expr is an IR expression.
 type Expr any
@@ -298,8 +299,8 @@ type (
 	Blank struct{}
 )
 
-// irDecl is a package-level declaration in the IR.
-type irDecl struct {
+// Decl is a package-level declaration in the IR.
+type Decl struct {
 	Sym     *Sym
 	Name    string     // of functions, as in Go: Type.Method
 	Type    types.Type // of functions
@@ -322,25 +323,25 @@ type irDecl struct {
 	BlankBefore bool
 
 	refs []any // what it refers to, for whole-program analysis
-	tidy bool  // the simplifications of tidy are done
+	Tidy bool  // the simplifications of tidy are done
 }
 
-// walk calls f for n and every node below it, including inside functions. If f
+// Walk calls f for n and every node below it, including inside functions. If f
 // returns false, the node's children are skipped.
-func walk(n any, f func(any) bool) {
+func Walk(n any, f func(any) bool) {
 	if n == nil {
 		return
 	}
 	if list, ok := n.([]Stmt); ok {
 		for _, s := range list {
-			walk(s, f)
+			Walk(s, f)
 		}
 		return
 	}
 	if !f(n) {
 		return
 	}
-	children(reflect.ValueOf(n), func(v reflect.Value) { walk(v.Interface(), f) })
+	children(reflect.ValueOf(n), func(v reflect.Value) { Walk(v.Interface(), f) })
 }
 
 var (
@@ -361,7 +362,7 @@ func children(v reflect.Value, f func(reflect.Value)) {
 		field := v.Field(i)
 		switch field.Kind() {
 		case reflect.Interface:
-			if !field.IsNil() && isNode(field.Interface()) {
+			if !field.IsNil() && IsNode(field.Interface()) {
 				f(field.Elem())
 			}
 		case reflect.Slice:
@@ -377,16 +378,16 @@ func children(v reflect.Value, f func(reflect.Value)) {
 	}
 }
 
-func isNode(v any) bool {
+func IsNode(v any) bool {
 	_, isType := v.(types.Type)
 	return !isType
 }
 
-// clone copies a tree, giving every local that it declares a new identity, and
+// Clone copies a tree, giving every local that it declares a new identity, and
 // replacing locals in subst with expressions.
-func clone(n any, subst map[*Local]Expr) any {
+func Clone(n any, subst map[*Local]Expr) any {
 	fresh := map[*Local]*Local{}
-	walk(n, func(n any) bool {
+	Walk(n, func(n any) bool {
 		declare := func(ls []*Local) {
 			for _, l := range ls {
 				if l != nil {
@@ -413,7 +414,7 @@ func clone(n any, subst map[*Local]Expr) any {
 	copyValue = func(v reflect.Value) reflect.Value {
 		switch v.Kind() {
 		case reflect.Interface:
-			if v.IsNil() || !isNode(v.Interface()) {
+			if v.IsNil() || !IsNode(v.Interface()) {
 				return v
 			}
 			if ref, ok := v.Interface().(*LocalRef); ok {

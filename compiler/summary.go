@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"pkg.termer.net/esgo/compiler/internal/ir"
 )
 
 // A package's summary is everything about it that can affect how the packages
@@ -152,7 +154,7 @@ func (s *source) api() (string, []string) {
 
 // factsSummary returns a hash of the facts that importers of a package can use:
 // those of its exported functions, and of all methods.
-func (p *Program) factsSummary(s *source) string {
+func (p *program) factsSummary(s *source) string {
 	var b strings.Builder
 	var fns []*types.Func
 	for _, obj := range s.info.Defs {
@@ -185,7 +187,7 @@ func (p *Program) factsSummary(s *source) string {
 		slices.Sort(places)
 		fmt.Fprintln(&b, places)
 		if in := f.Inline; in != nil {
-			d := &dumper{b: &b, locals: map[*Local]int{}}
+			d := &dumper{b: &b, locals: map[*ir.Local]int{}}
 			for _, l := range in.params {
 				d.value(reflect.ValueOf(l))
 			}
@@ -204,7 +206,7 @@ func (p *Program) factsSummary(s *source) string {
 // dumper writes IR as text that is the same whenever its meaning is.
 type dumper struct {
 	b      *strings.Builder
-	locals map[*Local]int
+	locals map[*ir.Local]int
 }
 
 func (d *dumper) node(n any) {
@@ -226,17 +228,17 @@ func (d *dumper) value(v reflect.Value) {
 	}
 	if v.CanInterface() {
 		switch x := v.Interface().(type) {
-		case *Local:
+		case *ir.Local:
 			if _, ok := d.locals[x]; !ok {
 				d.locals[x] = len(d.locals)
 			}
 			fmt.Fprintf(d.b, " %%%d:%s:%t:%t", d.locals[x], x.Name, x.Boxed, x.Reassigned)
 			return
-		case *Sym:
+		case *ir.Sym:
 			fmt.Fprintf(d.b, " %s.%s:%d", x.Pkg, x.Name, x.Kind)
 			return
-		case *TypeInfo:
-			fmt.Fprintf(d.b, " type(%s)", x.shape)
+		case *ir.TypeInfo:
+			fmt.Fprintf(d.b, " type(%s)", x.Shape)
 			return
 		case types.Type:
 			fmt.Fprintf(d.b, " type(%s)", types.TypeString(x, nil))

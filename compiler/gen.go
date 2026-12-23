@@ -4,32 +4,33 @@ import (
 	"go/types"
 	"slices"
 
+	"pkg.termer.net/esgo/compiler/internal/ir"
 	"pkg.termer.net/esgo/compiler/internal/js"
 )
 
 // gen turns the IR of one package into a JavaScript module.
 type gen struct {
-	*Program
+	*program
 	pkg       *loweredPkg
 	path      string
-	names     map[*Sym]string
+	names     map[*ir.Sym]string
 	imports   map[string]string // package path to namespace
 	polyfills map[string]bool
 	exports   []string                   // renamed exports
 	crossRefs map[string]bool            // names that other modules use
 	uses      map[string]map[string]bool // names of other modules that this one uses
-	states    map[*TypeInfo]string
+	states    map[*ir.TypeInfo]string
 }
 
 // name returns how this module refers to a package-level name.
-func (g *gen) name(s *Sym) string {
+func (g *gen) name(s *ir.Sym) string {
 	if s.Pkg == g.pkg.path {
 		return g.names[s]
 	}
 	return g.imports[s.Pkg] + "." + s.Name
 }
 
-func (g *gen) ident(s *Sym) js.Expr {
+func (g *gen) ident(s *ir.Sym) js.Expr {
 	if s.Pkg == g.pkg.path {
 		return js.Ident{Name: g.names[s]}
 	}
@@ -41,7 +42,7 @@ func (g *gen) polyfill(name string) js.Expr {
 	return js.Ident{Name: name}
 }
 
-func (g *gen) exprs(list []Expr) []js.Expr {
+func (g *gen) exprs(list []ir.Expr) []js.Expr {
 	out := make([]js.Expr, len(list))
 	for i, e := range list {
 		out[i] = g.expr(e)
@@ -49,11 +50,11 @@ func (g *gen) exprs(list []Expr) []js.Expr {
 	return out
 }
 
-func (g *gen) list(list []Expr, layout Layout) js.List {
+func (g *gen) list(list []ir.Expr, layout ir.Layout) js.List {
 	return js.List{Items: g.exprs(list), NL: layout.NL, Close: layout.Close}
 }
 
-func (g *gen) local(l *Local) string {
+func (g *gen) local(l *ir.Local) string {
 	if l.JS == "" {
 		return js.SafeName(l.Name)
 	}
@@ -61,7 +62,7 @@ func (g *gen) local(l *Local) string {
 }
 
 // localIdent returns the name of a local variable where it is declared.
-func (g *gen) localIdent(l *Local) js.Ident {
+func (g *gen) localIdent(l *ir.Local) js.Ident {
 	id := js.Ident{Loc: js.Loc{At: int(l.Pos)}, Name: g.local(l)}
 	if l.Pos.IsValid() && l.Name != id.Name {
 		id.Orig = l.Name
@@ -69,7 +70,7 @@ func (g *gen) localIdent(l *Local) js.Ident {
 	return id
 }
 
-func (g *gen) expr(e Expr) js.Expr {
+func (g *gen) expr(e ir.Expr) js.Expr {
 	x := g.exprFrom(e)
 	if o, ok := g.origin(e); ok {
 		x = js.WithLoc(x, int(o.pos))
@@ -81,98 +82,98 @@ func (g *gen) expr(e Expr) js.Expr {
 	return x
 }
 
-func (g *gen) exprFrom(e Expr) js.Expr {
+func (g *gen) exprFrom(e ir.Expr) js.Expr {
 	switch e := e.(type) {
 	case nil:
 		return nil
-	case *Lit:
+	case *ir.Lit:
 		return js.Lit{Text: e.Text}
-	case *StrLit:
+	case *ir.StrLit:
 		return js.Str{Value: e.Value}
-	case *Null:
+	case *ir.Null:
 		return js.Ident{Name: "null"}
-	case *Undefined:
+	case *ir.Undefined:
 		return js.Ident{Name: "undefined"}
-	case *LocalRef:
+	case *ir.LocalRef:
 		id := g.localIdent(e.Local)
 		id.Loc = js.Loc{} // this is not where it is declared
 		return id
-	case *SymRef:
+	case *ir.SymRef:
 		return g.ident(e.Sym)
-	case *Global:
+	case *ir.Global:
 		return js.Ident{Name: e.Name}
-	case *Polyfill:
+	case *ir.Polyfill:
 		return g.polyfill(e.Name)
-	case *Binary:
+	case *ir.Binary:
 		return js.Binary{Op: e.Op, X: g.expr(e.X), Y: g.expr(e.Y)}
-	case *Unary:
+	case *ir.Unary:
 		return js.Unary{Op: e.Op, X: g.expr(e.X)}
-	case *Cond:
+	case *ir.Cond:
 		return js.Cond{Test: g.expr(e.Test), A: g.expr(e.A), B: g.expr(e.B)}
-	case *IntDiv:
+	case *ir.IntDiv:
 		return js.Call{Fun: js.Member{X: js.Ident{Name: "Math"}, Name: "trunc"}, Args: js.Args(js.Binary{Op: "/", X: g.expr(e.X), Y: g.divisor(e.Y)})}
-	case *IntRem:
+	case *ir.IntRem:
 		return js.Binary{Op: "%", X: g.expr(e.X), Y: g.divisor(e.Y)}
-	case *Member:
+	case *ir.Member:
 		return js.Member{X: g.expr(e.X), Name: e.Name, Optional: e.Optional}
-	case *Index:
+	case *ir.Index:
 		x, i := g.expr(e.X), g.expr(e.I)
 		if e.Checked && g.cfg.Development && repeats(e.X) {
 			i = js.Call{Fun: g.polyfill("at"), Args: js.Args(i, js.Member{X: x, Name: "length"})}
 		}
 		return js.Index{X: x, I: i}
-	case *Bounded:
+	case *ir.Bounded:
 		i := g.expr(e.I)
 		if g.cfg.Development && repeats(e.X) {
 			i = js.Call{Fun: g.polyfill("at"), Args: js.Args(i, js.Member{X: g.expr(e.X), Name: "length"})}
 		}
 		return i
-	case *Call:
+	case *ir.Call:
 		return js.Call{Fun: g.expr(e.Fun), Args: g.list(e.Args, e.Layout)}
-	case *NewExpr:
+	case *ir.NewExpr:
 		return js.Call{Fun: g.expr(e.Fun), Args: js.Args(g.exprs(e.Args)...), New: true}
-	case *IfaceCall:
+	case *ir.IfaceCall:
 		return js.Call{Fun: js.Member{X: g.expr(e.X), Name: e.Name}, Args: g.list(e.Args, e.Layout)}
-	case *Await:
+	case *ir.Await:
 		return js.Unary{Op: "await", X: g.expr(e.X)}
-	case *Spread:
+	case *ir.Spread:
 		return js.Spread{X: g.expr(e.X)}
-	case *Array:
+	case *ir.Array:
 		return js.Array{List: g.list(e.Elems, e.Layout)}
-	case *Object:
+	case *ir.Object:
 		var o js.Object
 		for _, p := range e.Props {
 			o.Props = append(o.Props, js.Prop{Name: p.Name, Value: g.expr(p.Value)})
 		}
 		return o
-	case *Construct:
+	case *ir.Construct:
 		return g.construct(e.Type, g.exprs(e.Fields), e.Layout)
-	case *Copy:
+	case *ir.Copy:
 		return g.copy(e.X, e.Type)
-	case *Equal:
+	case *ir.Equal:
 		return js.Call{Fun: g.helper(e.Type, "equal"), Args: js.Args(g.expr(e.X), g.expr(e.Y))}
-	case *Box:
+	case *ir.Box:
 		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X)}}}
-	case *ToPtr:
+	case *ir.ToPtr:
 		if name := ptrPolyfill(e); name != "" {
 			return js.Call{Fun: g.polyfill(name), Args: js.Args(g.expr(e.X), g.expr(e.Boxed))}
 		}
-		return g.ifBoxed(e.Boxed, &Box{e.X}, e.X)
-	case *Deref:
+		return g.ifBoxed(e.Boxed, &ir.Box{X: e.X}, e.X)
+	case *ir.Deref:
 		if name := ptrPolyfill(e); name != "" {
 			return js.Call{Fun: g.polyfill(name), Args: js.Args(g.expr(e.X), g.expr(e.Boxed))}
 		}
-		return g.ifBoxed(e.Boxed, &Member{X: e.X, Name: "v"}, e.X)
-	case *FieldPtr:
+		return g.ifBoxed(e.Boxed, &ir.Member{X: e.X, Name: "v"}, e.X)
+	case *ir.FieldPtr:
 		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X), Accessor: true}}}
-	case *ToIface:
-		if e.Type.Struct == nil && e.Type.emit {
+	case *ir.ToIface:
+		if e.Type.Struct == nil && e.Type.Emit {
 			return js.Call{Fun: g.ident(e.Type.Sym), Args: js.Args(g.expr(e.X)), New: true}
 		}
 		return g.expr(e.X)
-	case *TypeTest:
+	case *ir.TypeTest:
 		return g.typeTest(e)
-	case *JSArg:
+	case *ir.JSArg:
 		x := g.expr(e.X)
 		if !g.cfg.Development {
 			return x
@@ -181,16 +182,16 @@ func (g *gen) exprFrom(e Expr) js.Expr {
 			x = js.Array{List: js.Args(js.Spread{X: x})}
 		}
 		return js.Call{Fun: g.polyfill("noMaps"), Args: js.Args(x)}
-	case *TypeAssert:
+	case *ir.TypeAssert:
 		if g.cfg.Development {
 			return js.Call{Fun: g.polyfill("assertType"), Args: js.Args(g.expr(e.X), g.expr(e.Test), js.Str{Value: e.Name})}
 		}
 		return g.expr(e.X)
-	case *FromJSON:
-		return g.ident(e.Type.fromJSON.Sym)
-	case *Func:
+	case *ir.FromJSON:
+		return g.ident(e.Type.FromJSON.Sym)
+	case *ir.Func:
 		a := js.Arrow{Params: g.params(e), Async: e.Async, OneLine: e.OneLine}
-		if ret, ok := single(e.Body).(*Return); ok && e.OneLine && ret.X != nil {
+		if ret, ok := single(e.Body).(*ir.Return); ok && e.OneLine && ret.X != nil {
 			a.Expr = g.expr(ret.X)
 			return a
 		}
@@ -200,34 +201,34 @@ func (g *gen) exprFrom(e Expr) js.Expr {
 	panic("esgo: cannot generate this expression")
 }
 
-func single(body []Stmt) Stmt {
+func single(body []ir.Stmt) ir.Stmt {
 	if len(body) == 1 {
 		return body[0]
 	}
 	return nil
 }
 
-func (g *gen) divisor(y Expr) js.Expr {
+func (g *gen) divisor(y ir.Expr) js.Expr {
 	x := g.expr(y)
-	if _, isLit := y.(*Lit); g.cfg.Development && !isLit {
+	if _, isLit := y.(*ir.Lit); g.cfg.Development && !isLit {
 		return js.Call{Fun: g.polyfill("divisor"), Args: js.Args(x)}
 	}
 	return x
 }
 
 // repeats reports whether an expression can be generated twice.
-func repeats(e Expr) bool {
+func repeats(e ir.Expr) bool {
 	switch e := e.(type) {
-	case *LocalRef, *SymRef, *Global:
+	case *ir.LocalRef, *ir.SymRef, *ir.Global:
 		return true
-	case *Member:
+	case *ir.Member:
 		return !e.Optional && repeats(e.X)
 	}
 	return false
 }
 
 // ifBoxed chooses a form for a pointer to a type parameter.
-func (g *gen) ifBoxed(boxed, yes, no Expr) js.Expr {
+func (g *gen) ifBoxed(boxed, yes, no ir.Expr) js.Expr {
 	if b, ok := isBool(boxed); ok && b {
 		return g.expr(yes)
 	} else if ok {
@@ -237,8 +238,8 @@ func (g *gen) ifBoxed(boxed, yes, no Expr) js.Expr {
 }
 
 // isBool returns the value of x if it is true or false.
-func isBool(x Expr) (value, ok bool) {
-	lit, _ := x.(*Lit)
+func isBool(x ir.Expr) (value, ok bool) {
+	lit, _ := x.(*ir.Lit)
 	if lit == nil || lit.Text != "true" && lit.Text != "false" {
 		return false, false
 	}
@@ -248,14 +249,14 @@ func isBool(x Expr) (value, ok bool) {
 // ptrPolyfill returns the polyfill that n needs, if any. Expressions that can be
 // evaluated twice do not need one.
 func ptrPolyfill(n any) string {
-	var x, boxed Expr
+	var x, boxed ir.Expr
 	name := ""
 	switch n := n.(type) {
-	case *ToPtr:
+	case *ir.ToPtr:
 		x, boxed, name = n.X, n.Boxed, "toPtr"
-	case *Deref:
+	case *ir.Deref:
 		x, boxed, name = n.X, n.Boxed, "getPtr"
-	case *SetPtr:
+	case *ir.SetPtr:
 		boxed, name = n.Boxed, "setPtr"
 	}
 	if _, known := isBool(boxed); known || x != nil && (repeats(x) || isConstant(x)) {
@@ -264,7 +265,7 @@ func ptrPolyfill(n any) string {
 	return name
 }
 
-func (g *gen) params(f *Func) []js.Param {
+func (g *gen) params(f *ir.Func) []js.Param {
 	out := make([]js.Param, len(f.Params))
 	for i, p := range f.Params {
 		id := g.localIdent(p)
@@ -273,8 +274,8 @@ func (g *gen) params(f *Func) []js.Param {
 	return out
 }
 
-func (g *gen) construct(ti *TypeInfo, fields []js.Expr, layout Layout) js.Expr {
-	if ti.emit {
+func (g *gen) construct(ti *ir.TypeInfo, fields []js.Expr, layout ir.Layout) js.Expr {
+	if ti.Emit {
 		var args []js.Expr
 		for i, f := range fields {
 			if ti.Struct.Field(i).Name() != "_" {
@@ -293,7 +294,7 @@ func (g *gen) construct(ti *TypeInfo, fields []js.Expr, layout Layout) js.Expr {
 }
 
 // hasCopiedFields reports whether copying a struct must also copy its fields.
-func (p *Program) hasCopiedFields(s *types.Struct) bool {
+func (p *program) hasCopiedFields(s *types.Struct) bool {
 	for f := range s.Fields() {
 		if p.copied(f.Type()) {
 			return true
@@ -303,28 +304,28 @@ func (p *Program) hasCopiedFields(s *types.Struct) bool {
 }
 
 // usesCopyFunc reports whether to copy with a generated function.
-func (p *Program) usesCopyFunc(ti *TypeInfo, x Expr) bool {
+func (p *program) usesCopyFunc(ti *ir.TypeInfo, x ir.Expr) bool {
 	if ti.Sym == nil || ti.External {
 		return false
 	}
-	return ti.emit || x != nil && !repeats(x) && p.hasCopiedFields(ti.Struct)
+	return ti.Emit || x != nil && !repeats(x) && p.hasCopiedFields(ti.Struct)
 }
 
 // markCopy records the copy functions that copying a value needs.
-func (pr *pruner) markCopy(x Expr, t types.Type) {
+func (pr *pruner) markCopy(x ir.Expr, t types.Type) {
 	if a, ok := t.Underlying().(*types.Array); ok {
 		if pr.copied(a.Elem()) {
-			pr.markCopy(&LocalRef{}, a.Elem())
+			pr.markCopy(&ir.LocalRef{}, a.Elem())
 		}
 		return
 	}
 	ti := pr.typeInfo(t)
 	if pr.usesCopyFunc(ti, x) {
-		if ti.needCopy {
+		if ti.NeedCopy {
 			return
 		}
-		ti.needCopy = true
-		x = &LocalRef{}
+		ti.NeedCopy = true
+		x = &ir.LocalRef{}
 	}
 	for f := range ti.Struct.Fields() {
 		if pr.copied(f.Type()) {
@@ -333,14 +334,14 @@ func (pr *pruner) markCopy(x Expr, t types.Type) {
 	}
 }
 
-func (g *gen) copy(x Expr, t types.Type) js.Expr {
+func (g *gen) copy(x ir.Expr, t types.Type) js.Expr {
 	if a, ok := t.Underlying().(*types.Array); ok {
 		if !g.copied(a.Elem()) {
 			return js.Array{List: js.Args(js.Spread{X: g.expr(x)})}
 		}
-		item := &Local{Name: "x"}
+		item := &ir.Local{Name: "x"}
 		return js.Call{Fun: js.Member{X: g.expr(x), Name: "map"}, Args: js.Args(js.Arrow{
-			Params: []js.Param{{Name: "x"}}, Expr: g.copy(&LocalRef{item}, a.Elem()),
+			Params: []js.Param{{Name: "x"}}, Expr: g.copy(&ir.LocalRef{Local: item}, a.Elem()),
 		})}
 	}
 	ti := g.typeInfo(t)
@@ -348,18 +349,18 @@ func (g *gen) copy(x Expr, t types.Type) js.Expr {
 		return js.Call{Fun: g.helper(ti, "copy"), Args: js.Args(g.expr(x))}
 	}
 	if !repeats(x) && g.hasCopiedFields(ti.Struct) {
-		return js.Call{Fun: js.Arrow{Params: []js.Param{{Name: "x"}}, Expr: g.copyFields(ti, &LocalRef{&Local{Name: "x"}})}, Args: js.Args(g.expr(x))}
+		return js.Call{Fun: js.Arrow{Params: []js.Param{{Name: "x"}}, Expr: g.copyFields(ti, &ir.LocalRef{Local: &ir.Local{Name: "x"}})}, Args: js.Args(g.expr(x))}
 	}
 	return g.copyFields(ti, x)
 }
 
-func (g *gen) copyFields(ti *TypeInfo, x Expr) js.Expr {
-	if ti.emit {
+func (g *gen) copyFields(ti *ir.TypeInfo, x ir.Expr) js.Expr {
+	if ti.Emit {
 		var fields []js.Expr
 		for f := range ti.Struct.Fields() {
 			fields = append(fields, g.copyField(f, x))
 		}
-		return g.construct(ti, fields, Layout{})
+		return g.construct(ti, fields, ir.Layout{})
 	}
 	o := js.Object{Props: []js.Prop{{Value: js.Spread{X: g.expr(x)}}}}
 	for f := range ti.Struct.Fields() {
@@ -370,8 +371,8 @@ func (g *gen) copyFields(ti *TypeInfo, x Expr) js.Expr {
 	return o
 }
 
-func (g *gen) copyField(f *types.Var, x Expr) js.Expr {
-	m := &Member{X: x, Name: f.Name()}
+func (g *gen) copyField(f *types.Var, x ir.Expr) js.Expr {
+	m := &ir.Member{X: x, Name: f.Name()}
 	if g.copied(f.Type()) {
 		return g.copy(m, f.Type())
 	}
@@ -379,7 +380,7 @@ func (g *gen) copyField(f *types.Var, x Expr) js.Expr {
 }
 
 // helper refers to a function generated for a type: Name_copy or Name_equal.
-func (g *gen) helper(ti *TypeInfo, kind string) js.Expr {
+func (g *gen) helper(ti *ir.TypeInfo, kind string) js.Expr {
 	name := ti.Sym.Name + "_" + kind
 	if ti.Sym.Pkg == g.pkg.path {
 		return js.Ident{Name: name}
@@ -387,7 +388,7 @@ func (g *gen) helper(ti *TypeInfo, kind string) js.Expr {
 	return js.Member{X: js.Ident{Name: g.imports[ti.Sym.Pkg]}, Name: name}
 }
 
-func (g *gen) equalFields(ti *TypeInfo) js.Expr {
+func (g *gen) equalFields(ti *ir.TypeInfo) js.Expr {
 	var out js.Expr
 	for f := range ti.Struct.Fields() {
 		if f.Name() == "_" {
@@ -415,7 +416,7 @@ func (g *gen) equalFields(ti *TypeInfo) js.Expr {
 	return out
 }
 
-func (g *gen) typeTest(e *TypeTest) js.Expr {
+func (g *gen) typeTest(e *ir.TypeTest) js.Expr {
 	x := g.expr(e.X)
 	switch {
 	case e.Typeof != "":
@@ -437,7 +438,7 @@ func (g *gen) typeTest(e *TypeTest) js.Expr {
 	return out
 }
 
-func (g *gen) stmts(list []Stmt) []js.Stmt {
+func (g *gen) stmts(list []ir.Stmt) []js.Stmt {
 	var out []js.Stmt
 	for _, s := range list {
 		out = append(out, g.stmt(s)...)
@@ -452,7 +453,7 @@ func one(s []js.Stmt) js.Stmt {
 	return s[0]
 }
 
-func (g *gen) stmt(s Stmt) []js.Stmt {
+func (g *gen) stmt(s ir.Stmt) []js.Stmt {
 	out := g.stmtFrom(s)
 	if o, ok := g.origin(s); ok {
 		for i := range out {
@@ -462,11 +463,11 @@ func (g *gen) stmt(s Stmt) []js.Stmt {
 	return out
 }
 
-func (g *gen) stmtFrom(s Stmt) []js.Stmt {
+func (g *gen) stmtFrom(s ir.Stmt) []js.Stmt {
 	switch s := s.(type) {
-	case *Blank:
+	case *ir.Blank:
 		return []js.Stmt{js.Blank{}}
-	case *Declare:
+	case *ir.Declare:
 		var out []js.Stmt
 		for i, l := range s.Locals {
 			kind := "const"
@@ -487,7 +488,7 @@ func (g *gen) stmtFrom(s Stmt) []js.Stmt {
 			out = append(out, js.VarDecl{Kind: kind, Decls: []js.Declarator{d}})
 		}
 		return out
-	case *Destructure:
+	case *ir.Destructure:
 		kind := "const"
 		for _, l := range s.Locals {
 			if l != nil && l.Reassigned {
@@ -495,38 +496,38 @@ func (g *gen) stmtFrom(s Stmt) []js.Stmt {
 			}
 		}
 		return []js.Stmt{js.VarDecl{Kind: kind, Decls: []js.Declarator{{Target: g.pattern(s.Locals), Init: g.expr(s.X)}}}}
-	case *Assign:
+	case *ir.Assign:
 		return []js.Stmt{js.Assign{Op: s.Op, X: g.expr(s.Target), Y: g.expr(s.X)}}
-	case *AssignTuple:
+	case *ir.AssignTuple:
 		var items []js.Expr
 		for _, t := range s.Targets {
 			items = append(items, g.expr(t))
 		}
 		return []js.Stmt{js.Assign{Op: "=", X: js.Array{List: js.Args(items...)}, Y: g.expr(s.X)}}
-	case *SetPtr:
+	case *ir.SetPtr:
 		if boxed, ok := isBool(s.Boxed); ok && boxed {
-			return g.stmtFrom(&Assign{Op: "=", Target: &Member{X: s.Ptr, Name: "v"}, X: s.X})
+			return g.stmtFrom(&ir.Assign{Op: "=", Target: &ir.Member{X: s.Ptr, Name: "v"}, X: s.X})
 		} else if ok {
-			return g.stmtFrom(&Replace{s.Ptr, s.X})
+			return g.stmtFrom(&ir.Replace{Target: s.Ptr, X: s.X})
 		}
 		return []js.Stmt{js.ExprStmt{X: js.Call{Fun: g.polyfill(ptrPolyfill(s)), Args: js.Args(g.expr(s.Ptr), g.expr(s.X), g.expr(s.Boxed))}}}
-	case *Replace:
+	case *ir.Replace:
 		return []js.Stmt{js.ExprStmt{X: js.Call{
 			Fun: js.Member{X: js.Ident{Name: "Object"}, Name: "assign"}, Args: js.Args(g.expr(s.Target), g.expr(s.X)),
 		}}}
-	case *IncDec:
+	case *ir.IncDec:
 		return []js.Stmt{js.Update{Op: s.Op, X: g.expr(s.X)}}
-	case *ExprStmt:
+	case *ir.ExprStmt:
 		return []js.Stmt{js.ExprStmt{X: g.expr(s.X)}}
-	case *Append:
+	case *ir.Append:
 		elems := g.exprs(s.Elems)
 		if s.Push {
 			return []js.Stmt{js.ExprStmt{X: js.Call{Fun: js.Member{X: g.expr(s.Slice), Name: "push"}, Args: js.Args(elems...)}}}
 		}
 		return []js.Stmt{js.Assign{Op: "=", X: g.expr(s.Target), Y: js.Array{List: js.Args(append([]js.Expr{js.Spread{X: g.expr(s.Slice)}}, elems...)...)}}}
-	case *If:
+	case *ir.If:
 		return []js.Stmt{js.If{Cond: g.expr(s.Cond), Then: g.stmts(s.Then), Else: g.stmts(s.Else)}}
-	case *For:
+	case *ir.For:
 		if s.Init == nil && s.Post == nil && s.Cond != nil {
 			return []js.Stmt{js.While{Cond: g.expr(s.Cond), Body: g.stmts(s.Body)}}
 		}
@@ -551,7 +552,7 @@ func (g *gen) stmtFrom(s Stmt) []js.Stmt {
 			out.Post = one(g.stmt(s.Post))
 		}
 		return []js.Stmt{out}
-	case *ForOf:
+	case *ir.ForOf:
 		out := js.ForOf{Kind: "const", X: g.expr(s.X), Await: s.Await, Body: g.stmts(s.Body)}
 		for _, l := range s.Locals {
 			if l.Reassigned {
@@ -564,7 +565,7 @@ func (g *gen) stmtFrom(s Stmt) []js.Stmt {
 			out.Target = g.localIdent(s.Locals[0])
 		}
 		return []js.Stmt{out}
-	case *Switch:
+	case *ir.Switch:
 		out := js.Switch{Tag: g.expr(s.Tag)}
 		for i, c := range s.Cases {
 			jc := js.Case{Values: g.exprs(c.Values), Body: g.stmts(c.Body)}
@@ -575,26 +576,26 @@ func (g *gen) stmtFrom(s Stmt) []js.Stmt {
 			out.Cases = append(out.Cases, jc)
 		}
 		return []js.Stmt{out}
-	case *Return:
+	case *ir.Return:
 		if s.X == nil {
 			return []js.Stmt{js.Return{}}
 		}
 		return []js.Stmt{js.Return{X: g.expr(s.X)}}
-	case *Branch:
+	case *ir.Branch:
 		return []js.Stmt{js.Branch{Kind: s.Kind, Label: s.Label}}
-	case *Labeled:
+	case *ir.Labeled:
 		body := g.stmt(s.Body)
 		if len(body) != 1 {
 			return append([]js.Stmt{}, body...)
 		}
 		return []js.Stmt{js.Labeled{Label: s.Label, Body: body[0]}}
-	case *Block:
+	case *ir.Block:
 		return []js.Stmt{js.Block{Body: g.stmts(s.Body)}}
-	case *Panic:
+	case *ir.Panic:
 		return []js.Stmt{js.Throw{X: js.Call{Fun: g.polyfill("GoPanic"), Args: js.Args(g.expr(s.X)), New: true}}}
-	case *TryFinally:
+	case *ir.TryFinally:
 		return []js.Stmt{js.Try{Body: g.stmts(s.Body), Finally: append([]js.Stmt{}, g.stmts(s.Finally)...)}}
-	case *DeferScope:
+	case *ir.DeferScope:
 		list, state := js.Ident{Name: g.local(s.Defers)}, js.Ident{Name: g.local(s.State)}
 		return []js.Stmt{
 			js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: list, Init: js.Array{}}}},
@@ -617,7 +618,7 @@ func leaves(body []js.Stmt) bool {
 	return false
 }
 
-func (g *gen) pattern(locals []*Local) js.Expr {
+func (g *gen) pattern(locals []*ir.Local) js.Expr {
 	items := make([]js.Expr, len(locals))
 	for i, l := range locals {
 		if l != nil {
@@ -630,36 +631,36 @@ func (g *gen) pattern(locals []*Local) js.Expr {
 	return js.Array{List: js.Args(items...)}
 }
 
-func (g *gen) function(name string, f *Func, export bool) js.Func {
+func (g *gen) function(name string, f *ir.Func, export bool) js.Func {
 	return js.Func{Name: name, Params: g.params(f), Body: g.stmts(f.Body), Async: f.Async, OneLine: f.OneLine, Export: export}
 }
 
 // tidy applies simplifications that need the whole function, after inlining.
-func tidy(f *Func) *Func {
-	return rewrite(f, func(x Expr) Expr {
-		if f, ok := x.(*Func); ok {
+func tidy(f *ir.Func) *ir.Func {
+	return rewrite(f, func(x ir.Expr) ir.Expr {
+		if f, ok := x.(*ir.Func); ok {
 			f.Body = spliceLast(f)
 		}
 		return x
-	}).(*Func)
+	}).(*ir.Func)
 }
 
 // spliceLast replaces a call to a function literal at the end of a function with
 // the literal's body.
-func spliceLast(f *Func) []Stmt {
+func spliceLast(f *ir.Func) []ir.Stmt {
 	n := len(f.Body)
 	if n == 0 {
 		return f.Body
 	}
-	s, ok := f.Body[n-1].(*ExprStmt)
+	s, ok := f.Body[n-1].(*ir.ExprStmt)
 	if !ok {
 		return f.Body
 	}
-	call, ok := s.X.(*Call)
+	call, ok := s.X.(*ir.Call)
 	if !ok {
 		return f.Body
 	}
-	inner, ok := call.Fun.(*Func)
+	inner, ok := call.Fun.(*ir.Func)
 	if !ok {
 		return f.Body
 	}

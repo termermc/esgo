@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"pkg.termer.net/esgo/compiler/internal/ir"
 	"pkg.termer.net/esgo/compiler/internal/js"
 )
 
@@ -17,7 +18,7 @@ type origin struct {
 	fun token.Pos // for calls, the name of the function
 }
 
-func (p *Program) newOrigins() map[any]origin {
+func (p *program) newOrigins() map[any]origin {
 	if !p.cfg.SourceMaps {
 		return nil
 	}
@@ -35,9 +36,9 @@ func (l *lower) from(x any, n ast.Node) {
 		return
 	}
 	switch y := x.(type) {
-	case *Null, *Undefined, *Blank:
+	case *ir.Null, *ir.Undefined, *ir.Blank:
 		return // these have no address of their own
-	case *Await:
+	case *ir.Await:
 		l.from(y.X, n)
 	}
 	if _, ok := origins[x]; ok {

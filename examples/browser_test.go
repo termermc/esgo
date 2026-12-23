@@ -22,17 +22,7 @@ import (
 // TestBrowser compiles the browser command, and runs it in Chrome on a page that
 // native Go rendered.
 func TestBrowser(t *testing.T) {
-	chrome := ""
-	for _, name := range []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"} {
-		if path, err := exec.LookPath(name); err == nil {
-			chrome = path
-			break
-		}
-	}
-	if chrome == "" {
-		t.Skip("Chrome is not installed")
-	}
-
+	chrome := findChrome(t)
 	kind := cart.Item{ID: 2, Title: "Kind", Cents: 905, Quantity: 1}
 	cartProps := cart.Props{Items: []cart.Item{{ID: 1, Title: "Blue", Cents: 1250, Quantity: 2}, kind}}
 	counterProps := counter.Props{InitialCount: 5, Label: "<Likes> & \"more\""}
@@ -109,30 +99,52 @@ setTimeout = (f, ms) => wait(f, ms / 20)
 				text, _ := io.ReadAll(r.Body)
 				reports <- string(text)
 			})
-			server := httptest.NewServer(mux)
-			defer server.CloseClientConnections()
-
-			cmd := exec.Command(chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+t.TempDir(), server.URL)
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				cmd.Process.Kill()
-				cmd.Wait()
-				time.Sleep(200 * time.Millisecond) // its other processes still write to the directory
-			}()
-			select {
-			case text := <-reports:
-				for line := range strings.Lines(text) {
-					if !strings.HasPrefix(line, "ok ") {
-						t.Errorf("%s", text)
-						return
-					}
-				}
-				t.Logf("%s", text)
-			case <-time.After(30 * time.Second):
-				t.Fatal("the page did not report its results")
-			}
+			runChrome(t, chrome, mux, reports)
 		})
+	}
+}
+
+// findChrome returns the path of Chrome, or skips the test.
+func findChrome(t *testing.T) string {
+	t.Helper()
+	chrome := ""
+	for _, name := range []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"} {
+		if path, err := exec.LookPath(name); err == nil {
+			chrome = path
+			break
+		}
+	}
+	if chrome == "" {
+		t.Skip("Chrome is not installed")
+	}
+	return chrome
+}
+
+// runChrome opens a page and waits for its report. Every line must start with ok.
+func runChrome(t *testing.T, chrome string, h http.Handler, reports chan string) {
+	t.Helper()
+	server := httptest.NewServer(h)
+	defer server.CloseClientConnections()
+
+	cmd := exec.Command(chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+t.TempDir(), server.URL)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+		time.Sleep(200 * time.Millisecond) // its other processes still write to the directory
+	}()
+	select {
+	case text := <-reports:
+		for line := range strings.Lines(text) {
+			if !strings.HasPrefix(line, "ok ") {
+				t.Errorf("%s", text)
+				return
+			}
+		}
+		t.Logf("%s", text)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the page did not report its results")
 	}
 }

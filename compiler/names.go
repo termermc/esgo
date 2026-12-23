@@ -3,6 +3,7 @@ package compiler
 import (
 	"strconv"
 
+	"pkg.termer.net/esgo/compiler/internal/ir"
 	"pkg.termer.net/esgo/compiler/internal/js"
 )
 
@@ -16,23 +17,23 @@ type namer struct {
 
 // scope names the variables declared by params and by the statements of a block.
 // inside holds expressions that are also evaluated in the scope.
-func (nm *namer) scope(locals []*Local, body []Stmt, inside ...any) {
-	locals = append(append([]*Local{}, locals...), declared(body)...)
+func (nm *namer) scope(locals []*ir.Local, body []ir.Stmt, inside ...any) {
+	locals = append(append([]*ir.Local{}, locals...), declared(body)...)
 	all := append([]any{body}, inside...)
 
-	own := map[*Local]bool{}
+	own := map[*ir.Local]bool{}
 	for _, l := range locals {
 		own[l] = true
 	}
-	nested := map[*Local]bool{}
+	nested := map[*ir.Local]bool{}
 	taken := map[string]bool{}
-	var refs []*Local
+	var refs []*ir.Local
 	for _, n := range all {
-		walk(n, func(n any) bool {
+		ir.Walk(n, func(n any) bool {
 			for _, l := range declaredBy(n) {
 				nested[l] = true
 			}
-			if ref, ok := n.(*LocalRef); ok {
+			if ref, ok := n.(*ir.LocalRef); ok {
 				refs = append(refs, ref.Local)
 			} else {
 				for _, name := range nm.outer(n) {
@@ -64,22 +65,22 @@ func (nm *namer) scope(locals []*Local, body []Stmt, inside ...any) {
 }
 
 // declared returns the variables that belong to a block itself.
-func declared(body []Stmt) []*Local {
-	var out []*Local
+func declared(body []ir.Stmt) []*ir.Local {
+	var out []*ir.Local
 	for _, s := range body {
-		if lab, ok := s.(*Labeled); ok {
+		if lab, ok := s.(*ir.Labeled); ok {
 			s = lab.Body
 		}
 		switch s := s.(type) {
-		case *Declare:
+		case *ir.Declare:
 			out = append(out, s.Locals...)
-		case *Destructure:
+		case *ir.Destructure:
 			for _, l := range s.Locals {
 				if l != nil {
 					out = append(out, l)
 				}
 			}
-		case *DeferScope:
+		case *ir.DeferScope:
 			out = append(out, s.Defers, s.State)
 		}
 	}
@@ -87,45 +88,45 @@ func declared(body []Stmt) []*Local {
 }
 
 // declaredBy returns the variables that a node declares, in any scope.
-func declaredBy(n any) []*Local {
+func declaredBy(n any) []*ir.Local {
 	switch n := n.(type) {
-	case *Declare:
+	case *ir.Declare:
 		return n.Locals
-	case *Destructure:
+	case *ir.Destructure:
 		return n.Locals
-	case *ForOf:
+	case *ir.ForOf:
 		return n.Locals
-	case *Func:
+	case *ir.Func:
 		return n.Params
-	case *DeferScope:
-		return []*Local{n.Defers, n.State}
+	case *ir.DeferScope:
+		return []*ir.Local{n.Defers, n.State}
 	}
 	return nil
 }
 
 // nested names the variables in the scopes directly inside n.
 func (nm *namer) nested(n any) {
-	walk(n, func(n any) bool {
+	ir.Walk(n, func(n any) bool {
 		switch n := n.(type) {
-		case *Func:
+		case *ir.Func:
 			nm.scope(n.Params, n.Body)
 			return false
-		case *If:
+		case *ir.If:
 			nm.nested(n.Cond)
 			nm.scope(nil, n.Then)
 			nm.scope(nil, n.Else)
 			return false
-		case *For:
-			var init []Stmt
+		case *ir.For:
+			var init []ir.Stmt
 			if n.Init != nil {
-				init = []Stmt{n.Init}
+				init = []ir.Stmt{n.Init}
 			}
 			nm.scopeLoop(declared(init), n.Body, n.Init, n.Cond, n.Post)
 			return false
-		case *ForOf:
+		case *ir.ForOf:
 			nm.scopeLoop(n.Locals, n.Body, n.X)
 			return false
-		case *Switch:
+		case *ir.Switch:
 			nm.nested(n.Tag)
 			for _, c := range n.Cases {
 				for _, v := range c.Values {
@@ -134,14 +135,14 @@ func (nm *namer) nested(n any) {
 				nm.scope(nil, c.Body)
 			}
 			return false
-		case *Block:
+		case *ir.Block:
 			nm.scope(nil, n.Body)
 			return false
-		case *TryFinally:
+		case *ir.TryFinally:
 			nm.scope(nil, n.Body)
 			nm.scope(nil, n.Finally)
 			return false
-		case *DeferScope:
+		case *ir.DeferScope:
 			nm.scope(nil, n.Body)
 			return false
 		}
@@ -150,6 +151,6 @@ func (nm *namer) nested(n any) {
 }
 
 // scopeLoop names loop variables, then the loop's body, which is its own scope.
-func (nm *namer) scopeLoop(locals []*Local, body []Stmt, head ...any) {
-	nm.scope(locals, []Stmt{&Block{body}}, head...)
+func (nm *namer) scopeLoop(locals []*ir.Local, body []ir.Stmt, head ...any) {
+	nm.scope(locals, []ir.Stmt{&ir.Block{Body: body}}, head...)
 }

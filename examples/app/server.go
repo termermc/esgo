@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +19,7 @@ import (
 	"pkg.termer.net/esgo/examples/components/messages"
 	"pkg.termer.net/esgo/examples/components/search"
 	"pkg.termer.net/esgo/examples/ui"
+	"pkg.termer.net/esgo/hot"
 )
 
 const style = `body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }
@@ -80,40 +79,13 @@ func (s *store) page(w http.ResponseWriter, r *http.Request) {
 <div id="root">%s</div>
 <script type="application/json" id="props">%s</script>
 <script type="module" src="/js/main.js"></script>
+<script type="module">
+	import { connect, load } from "/js/@hot/client.js"
+	const ui = "pkg.termer.net/esgo/examples/ui.js"
+	connect({ async updated({ latest }) { (await load(ui)).Refresh(latest) } })
+</script>
 </html>
 `, style, ui.RenderToString(Page, props), data)
-}
-
-// client serves the program as JavaScript. Compiling again takes only a few
-// milliseconds, so that changes to the source code only need a reload.
-type client struct {
-	compiler *compiler.Compiler
-}
-
-func (c *client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	res, err := c.compiler.Compile("./app")
-	if err != nil {
-		log.Print(err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	name := path.Clean(r.PathValue("path"))
-	source, isMap := strings.CutSuffix(name, ".map")
-	for _, f := range res.Files {
-		if f.Path != source {
-			continue
-		}
-		if isMap {
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, f.SourceMap)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript")
-		w.Header().Set("Cache-Control", "no-cache")
-		fmt.Fprint(w, f.Code)
-		return
-	}
-	http.NotFound(w, r)
 }
 
 func sendMessages(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +112,7 @@ func main() {
 	http.HandleFunc("DELETE /cart/{id}", s.change)
 	http.HandleFunc("PUT /cart/{id}", s.change)
 	http.HandleFunc("GET /messages", sendMessages)
-	http.Handle("GET /js/{path...}", &client{compiler.New(compiler.Config{Development: true, SourceMaps: true})})
+	http.Handle("GET /js/", http.StripPrefix("/js", hot.NewServer(compiler.Config{SourceMaps: true}, "./app")))
 	log.Printf("http://%s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, nil))
 }

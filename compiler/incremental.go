@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"pkg.termer.net/esgo/compiler/internal/ir"
 )
 
 // Compiler compiles packages repeatedly. It keeps what it learned about each
@@ -44,7 +46,7 @@ type Compiler struct {
 	exports   map[string]string // standard library packages to files
 	units     map[string]*unit
 	results   map[string]*lastResult
-	program   *Program
+	program   *program
 	std       types.ImporterFrom
 	stdMu     sync.Mutex
 	stats     stats
@@ -87,7 +89,7 @@ type unit struct {
 	lowered  *loweredPkg
 	diags    []Diagnostic
 	facts    string   // a hash of what importers use to lower their calls
-	keys     []string // of FuncFacts that belong to this package
+	keys     []string // of funcFacts that belong to this package
 	dirs     []string // keys of directives
 	methods  []*types.Func
 
@@ -118,8 +120,8 @@ func (c *Compiler) reset() {
 	c.units = map[string]*unit{}
 	c.results = map[string]*lastResult{}
 	l := &loader{cfg: &c.cfg, fset: token.NewFileSet(), sources: map[string]*source{}}
-	c.program = &Program{
-		loader: l, syms: map[string]*Sym{}, types: map[string]*TypeInfo{}, facts: map[string]*FuncFacts{},
+	c.program = &program{
+		loader: l, syms: map[string]*ir.Sym{}, types: map[string]*ir.TypeInfo{}, facts: map[string]*funcFacts{},
 		directives: map[string]map[string]bool{}, methods: map[*types.Func]map[string]bool{},
 		addrTypes: map[string]map[string]bool{}, polyfillFiles: map[string]File{},
 	}
@@ -505,14 +507,14 @@ func (c *Compiler) lower(u *unit) error {
 	for _, fn := range u.methods {
 		delete(p.methods, fn)
 	}
-	var decoders []*TypeInfo
-	old := map[string]*TypeInfo{}
+	var decoders []*ir.TypeInfo
+	old := map[string]*ir.TypeInfo{}
 	if u.lowered != nil {
 		for k, ti := range p.types {
 			if ti.Sym != nil && ti.Sym.Pkg == u.path {
 				old[k] = ti
-				ti.stale = true
-				if ti.fromJSON != nil {
+				ti.Stale = true
+				if ti.FromJSON != nil {
 					decoders = append(decoders, ti)
 				}
 			}
@@ -536,7 +538,7 @@ func (c *Compiler) lower(u *unit) error {
 		return err
 	}
 	for k, ti := range old {
-		if ti.stale {
+		if ti.Stale {
 			delete(p.types, k)
 		}
 	}

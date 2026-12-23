@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"pkg.termer.net/esgo/compiler/internal/ir"
 )
 
 // output is a generated module, and what was needed to generate it.
@@ -57,7 +59,7 @@ func (g *gen) output(paths map[string]string, crossRefs map[string]map[string]bo
 }
 
 // finish lets Config.Output change a module.
-func (p *Program) finish(f *File) error {
+func (p *program) finish(f *File) error {
 	if p.cfg.Output != nil {
 		if err := p.cfg.Output(f); err != nil {
 			return fmt.Errorf("esgo: output of %s: %w", f.Path, err)
@@ -70,7 +72,7 @@ func (p *Program) finish(f *File) error {
 }
 
 // polyfillModule returns the polyfill file, which is kept like other modules.
-func (p *Program) polyfillModule(used map[string]bool) (File, error) {
+func (p *program) polyfillModule(used map[string]bool) (File, error) {
 	key := strings.Join(slices.Sorted(maps.Keys(used)), " ")
 	if f, ok := p.polyfillFiles[key]; ok {
 		return f, nil
@@ -112,7 +114,7 @@ func (g *gen) outputKey() string {
 	}
 	for _, ti := range g.pkg.types {
 		if g.pruner.live[ti] {
-			for _, t := range g.typesIn(ti.fromJSON.findRefs()) {
+			for _, t := range g.typesIn(ti.FromJSON.FindRefs()) {
 				b.WriteString(g.typeState(t))
 			}
 		}
@@ -131,23 +133,23 @@ func bit(b bool) byte {
 }
 
 // findTypes returns the types that a package's code refers to.
-func (g *gen) findTypes() []*TypeInfo {
+func (g *gen) findTypes() []*ir.TypeInfo {
 	refs := slices.Clone(g.pkg.initRefs)
 	for _, d := range g.pkg.decls {
-		refs = append(refs, d.findRefs()...)
+		refs = append(refs, d.FindRefs()...)
 	}
 	for _, ti := range g.pkg.types {
 		for _, f := range ti.Forwarders {
-			refs = append(refs, f.findRefs()...)
+			refs = append(refs, f.FindRefs()...)
 		}
 	}
 	return g.typesIn(refs)
 }
 
-func (g *gen) typesIn(refs []any) []*TypeInfo {
-	out := []*TypeInfo{}
-	seen := map[*TypeInfo]bool{}
-	add := func(ti *TypeInfo) {
+func (g *gen) typesIn(refs []any) []*ir.TypeInfo {
+	out := []*ir.TypeInfo{}
+	seen := map[*ir.TypeInfo]bool{}
+	add := func(ti *ir.TypeInfo) {
 		if ti != nil && !seen[ti] {
 			seen[ti] = true
 			out = append(out, ti)
@@ -155,17 +157,17 @@ func (g *gen) typesIn(refs []any) []*TypeInfo {
 	}
 	for _, n := range refs {
 		switch n := n.(type) {
-		case *Construct:
+		case *ir.Construct:
 			add(n.Type)
-		case *ToIface:
+		case *ir.ToIface:
 			add(n.Type)
-		case *TypeTest:
+		case *ir.TypeTest:
 			add(n.Type)
-		case *FromJSON:
+		case *ir.FromJSON:
 			add(n.Type)
-		case *Equal:
+		case *ir.Equal:
 			add(n.Type)
-		case *Copy:
+		case *ir.Copy:
 			add(g.structIn(n.Type))
 		}
 	}
@@ -174,7 +176,7 @@ func (g *gen) typesIn(refs []any) []*TypeInfo {
 
 // structIn describes the struct that a value of type t is, or that an array of
 // type t holds.
-func (p *Program) structIn(t types.Type) *TypeInfo {
+func (p *program) structIn(t types.Type) *ir.TypeInfo {
 	for typeParam(t) == nil {
 		a, ok := t.Underlying().(*types.Array)
 		if !ok {
@@ -190,17 +192,17 @@ func (p *Program) structIn(t types.Type) *TypeInfo {
 
 // typeState describes what generated code can depend on about a type, including
 // the structs inside it.
-func (g *gen) typeState(ti *TypeInfo) string {
+func (g *gen) typeState(ti *ir.TypeInfo) string {
 	if s, ok := g.states[ti]; ok {
 		return s
 	}
 	var b strings.Builder
-	b.WriteString(ti.shape)
-	for _, flag := range []bool{ti.emit, ti.needCopy, ti.needEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[ti]} {
+	b.WriteString(ti.Shape)
+	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[ti]} {
 		b.WriteByte(bit(flag))
 	}
 	for _, f := range ti.Forwarders {
-		b.WriteByte(bit(f.keep))
+		b.WriteByte(bit(f.Keep))
 	}
 	if ti.Struct != nil {
 		for f := range ti.Struct.Fields() {
