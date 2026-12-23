@@ -1,0 +1,411 @@
+# esgo design
+
+This is a living document. The [README](README.md) covers goals and non-goals; this file covers how esgo works and why.
+
+Each section is marked with a status:
+
+- **Decided**: settled unless we find a problem with it.
+- **Proposed**: suggested, not yet agreed.
+- **Open**: needs a decision.
+
+## Context
+
+**Decided.** The end goal is a fullstack Go framework in the style of Remix v3. Components are closures: a setup function runs once and returns a render function, state lives in ordinary variables, and updates are requested explicitly.
+
+The server runs shared code as native Go, and the browser runs it as esgo output. Any difference between Go and esgo semantics can therefore also become a difference between server and client.
+
+## Semantics
+
+### Divergence from Go
+
+**Proposed.** Where esgo differs from Go, the difference is either a compile error or documented here. It is never a silent surprise.
+
+### Strings
+
+**Decided.** Strings are native JavaScript strings. `len(s)`, `s[i]`, and `range` indices use UTF-16 code units, not bytes.
+
+**Proposed.** `[]byte(s)` and `string(bytes)` still convert using UTF-8.
+
+### Slices
+
+**Decided.** Slices are JavaScript arrays by default.
+
+**Decided.** Subslices share memory in Go, but JavaScript's `.slice()` copies, so writing through a subslice (`b := a[1:3]; b[0] = 9`) would not reach `a`. Such writes are a compile error. Reading from subslices is fine.
+
+**Proposed.**
+
+- The way out is `slices.Clone(a[1:3])`, which is a separate copy in both Go and JavaScript, so it needs no esgo annotation. It compiles to a single `a.slice(1, 3)`.
+- The compiler infers which functions write to a slice parameter, as it does for async. Passing a subslice to one is an error. Where it cannot tell, such as calls through interfaces, it is also an error.
+
+**Open.**
+
+- Writing to `a` after taking a subslice is visible through the subslice in Go, but not in JavaScript.
+- The README says slices are arrays "by default", which implies an opt-out that is not yet defined.
+
+**Decided.** `append` cannot always become `.push()`. After `t := s; s = append(s, 1)`, Go leaves `len(t)` unchanged, but pushing onto a shared array changes `t` too. The same happens to slice fields of copied structs. esgo therefore uses `.push()` when the slice is provably unshared, and `[...s, 1]` otherwise. An annotation forces `.push()`.
+
+**Decided.** The annotation is a typed call, `meta.Push(&s, item)`, which becomes `s.push(item)` without boxing `s`. Native Go still follows normal `append` behavior, so shared code must not depend on other references seeing the change.
+
+### Integers
+
+**Decided.** Integers are JavaScript numbers, and the resulting differences in overflow and in precision above 2^53 are accepted.
+
+**Decided.** Integer division truncates as in Go, using `Math.trunc(a / b)`.
+
+**Open.** How to opt in to `BigInt`.
+
+### Structs
+
+**Decided.** Structs are JavaScript objects. Pointers to structs are plain references to those objects.
+
+**Decided.** Structs are copied by default, as in Go. This keeps shared code consistent between the server and the browser.
+
+```go
+b := a
+b.Name = "x" // a is unchanged
+```
+
+```js
+const b = {...a}
+b.Name = "x"
+```
+
+- Copies include nested struct values. Pointer fields are still shared.
+- This applies wherever Go copies a value: assignment, arguments, value receivers, returns, `range` variables, and storing into slices, maps, or other structs.
+- The compiler skips the copy when it is provably unnecessary, such as for a new struct literal or a value that is never modified while shared.
+- `//js:ref` opts out of copying. Native Go ignores it and still copies, so shared code must not depend on either behavior.
+
+**Open.**
+
+- Whether `//js:ref` goes on the type declaration or on individual uses. A type annotation makes the type behave the same everywhere; annotating uses gives finer control and is visible where it matters. Deferred until there is example code to compare.
+- Struct equality and struct map keys, since JavaScript compares objects by identity.
+- Fixed-size arrays (`[3]int`), which Go also copies.
+
+### Methods
+
+**Decided.** Struct methods are emitted as freestanding functions, so unused ones can be tree-shaken.
+
+### Interfaces
+
+**Decided.** Struct types with methods are emitted as classes. The class methods are thin forwarders to the freestanding functions, and direct calls skip them:
+
+```js
+function User_String(u) { return u.Name }
+
+class User {
+  constructor(Name) { this.Name = Name }
+  String() { return User_String(this) }
+}
+
+User_String(user) // direct call
+stringer.String() // call through an interface
+```
+
+- `==` on pointers and type checks work without extra handling, unlike with wrapper objects.
+- JavaScript bundlers cannot remove unused class methods, but esgo can, because it sees the whole program. Production builds remove a forwarder when no interface used by the program has a matching method. The freestanding function is then removed too, unless something calls it directly.
+- Commonly used interface methods such as `String` and `Error` may be kept for types that never need them.
+- Copies must preserve the class, so these types are copied with a generated function instead of `{...a}`.
+
+**Decided.** Production builds do not emit a class at all if none of its methods remain. Its values become plain objects: `new User("Ann")` becomes `{Name: "Ann"}`, and copies become `{...a}`.
+
+Structs without methods are plain objects in every build. The exception to both rules is types that have opted into type checks, which always keep their class.
+
+**Proposed.** Named non-struct types such as `type ID int` are wrapped when converted to an interface, but only if they have methods or have opted into type checks. Type assertions unwrap them. Comparing two interface values that may hold wrappers uses a helper, since Go compares them by value.
+
+### Pointers
+
+**Decided.** Pointers to primitives are boxed. Closures capture variables natively, so only variables whose address is taken need a box.
+
+### Runtime type information
+
+**Decided.** Type switches and type assertions on a concrete type (`x.(User)`) are a compile error unless that type has opted in where it is declared. Most types then need no runtime type information, and whether a type can be checked never depends on how other packages use it. For structs, checks compile to `instanceof`.
+
+**Decided.**
+
+- Types that implement `error` are opted in automatically. They almost always end up as classes anyway, because they are used through the `error` interface. `errors.As` and type checks on errors therefore work without annotations.
+- Checks for `string` and `bool` are allowed and use `typeof`. Checks for numeric types are a compile error, because `int` and `float64` are both JavaScript numbers.
+- Checks for interface types, such as `x.(fmt.Stringer)`, are allowed. They test whether the methods exist by name, but not their signatures.
+- `User` and `*User` are the same JavaScript object, so each type can be checked in only one of those forms. Using the other is a compile error.
+
+**Proposed.** The opt-in is a `//js:typed` comment on the type. Unknown `//js:` comments are a compile error, so a misspelling cannot be silently ignored.
+
+**Open.** How a type's checkable form is chosen, and what happens when the other form is stored in an interface. A check for `User` would also match a stored `*User`, which Go would not.
+
+### `nil` and zero values
+
+**Decided.** `nil` is `null`, not `undefined`. It survives JSON, so plain data from the server needs no conversion, and an unexpected `undefined` points to a bug or a value from outside Go. The cost is slightly larger output, such as `m.get(k) ?? null` when reading a pointer from a map.
+
+**Decided.** Nil checks are emitted as `x == null`, which also matches `undefined`. This makes browser APIs easier to work with, since they return either. Other comparisons use `===`.
+
+`js.Value` is separate: it can hold either value, and `js.Null()` and `js.Undefined()` stay distinct.
+
+**Decided.** The compiler always knows the static type of a `nil`, so its output depends on that type.
+
+| Type | Zero value |
+| --- | --- |
+| Numbers, strings, booleans | `0`, `""`, `false` |
+| Pointers, functions, interfaces, channels | `null` |
+| Maps | `null` |
+| Slices | a new `[]` |
+| Structs, fixed-size arrays | a new value with each field or element set to its zero value |
+
+- Slices: `len`, `range`, and `append` work without null checks. Comparing a slice to `nil` is a compile error that suggests `len(s) == 0`, since nil and empty slices are indistinguishable.
+- Maps: reads become `m?.get(k) ?? 0`, which already needs the `??` for missing keys. Writing to a nil map throws, as in Go, and `m == nil` works.
+- JSON: native Go encodes a nil slice as `null`, so decoding `null` into a slice must produce `[]`.
+
+**Decided: generics.** Type parameters are erased, so `var zero T` has no type to consult. Functions that need a zero value receive a hidden argument that creates it, and functions that do not are unaffected. The compiler infers which need it, as it does for async.
+
+```go
+func First[T any](s []T) T {
+	if len(s) == 0 {
+		var zero T
+		return zero
+	}
+	return s[0]
+}
+
+First(names)
+```
+
+```js
+function First(s, zero) {
+  if (s.length === 0) {
+    return zero()
+  }
+  return s[0]
+}
+
+First(names, () => "")
+```
+
+The same mechanism is used for methods called on a type parameter. The caller passes the freestanding function:
+
+```go
+func SayName[T Namable](n T) {
+	println("I am " + n.Name())
+}
+
+SayName(user)
+```
+
+```js
+function SayName(n, T_Name) {
+  console.log("I am " + T_Name(n))
+}
+
+SayName(user, User_Name)
+```
+
+- This needs no class or wrapper, including for types like `type ID int`. Using an interface only as a constraint does not keep class methods in production builds.
+- If the type argument is itself an interface, the caller passes `(n) => n.Name()`.
+- Generic functions that call each other forward their hidden arguments.
+- With `//js:inline`, the call becomes a direct `User_Name(user)`.
+- esgo does not emit a copy of the function per type. That would duplicate code, and make a package's output depend on its importers.
+
+**Open.** How methods of generic types get their hidden arguments when called through an interface, since the caller does not know the type.
+
+### Runtime checks
+
+**Decided.** Development builds check for out-of-bounds indexing. Production builds omit the check, so there `s[10]` can give `undefined` instead of panicking.
+
+**Proposed.** Integer division by zero is handled the same way. Programs must not rely on recovering from either panic.
+
+### `panic`, `defer`, and `recover`
+
+**Decided.** `panic` throws a JavaScript exception, and `recover` is built on `catch`.
+
+**Proposed.**
+
+- A function that uses `defer` keeps an array of deferred calls, since `defer` can run conditionally or in a loop. They run in reverse order when the function exits, even if one of them panics. Arguments are evaluated at the `defer` statement. Other functions pay nothing.
+- A single unconditional `defer` in a function that never recovers can become a plain `try`/`finally`.
+- `panic(v)` throws an `Error` that wraps `v`, to keep the stack trace. `recover` unwraps it, and presents other JavaScript exceptions as a Go `error`.
+- Panic state is passed to the deferred function as a hidden argument. A global would be wrong when async functions interleave.
+- After recovering, a function returns its named results, including changes made by deferred functions, or zero values if they are unnamed.
+
+## Async
+
+**Decided.** JavaScript needs colored functions, so esgo tracks which functions are async.
+
+- `//js:async` marks a function as async.
+- A function that calls an async function implicitly becomes async.
+- `//js:sync` makes it a compile error for a function to call an async function.
+- Channels are supported through a polyfill.
+
+**Proposed.**
+
+- `meta.Await` and blocking channel operations also make a function async, so few functions need `//js:async`.
+- Inference cannot see through interface methods and function values. These are sync unless their type is annotated, and using an async function where a sync one is expected is a compile error.
+
+**Open.** How to annotate function types and interface methods.
+
+## The `meta` package
+
+**Decided.** esgo provides a typed `meta` package for operations with no direct Go equivalent, such as `meta.Await(value)`.
+
+- In esgo output, calls become the matching JavaScript syntax, such as `await`.
+- It compiles without the `js` build tag, using polyfills written in Go, so shared code can import it.
+- Typed calls are preferred over comment annotations where practical.
+
+**Open: the type `Await` accepts.** `js.Value` comes from `syscall/js`, which is unavailable in native server builds, so it cannot appear in the portable API. One option is a generic `meta.Promise[T]`, backed by a goroutine natively and by a promise in JavaScript, with a `js`-only function to convert from `js.Value`.
+
+## JavaScript interop
+
+**Decided.**
+
+- `syscall/js` is the interface to JavaScript.
+- `//js:inline` inlines simple functions to remove wrapper overhead. Ideally, most wrapped JavaScript calls become the bare call in the output.
+- Integration with the npm ecosystem is not planned.
+- Generic ES module imports may be supported, preferably through a typed `meta` call.
+
+**Open: the form of ES module imports.** Candidates are a top-level variable, a call inside `init`, or a comment annotation. A top-level variable is recommended because it maps directly to a static import:
+
+```go
+var confetti = meta.Import("/vendor/confetti.js")
+```
+
+```js
+import * as confetti from "/vendor/confetti.js"
+```
+
+Static imports require the path to be a constant string. The native behavior of `meta.Import` is also undecided.
+
+## Standard library
+
+**Decided.** Only the parts implemented by esgo are available. They may be implemented directly in JavaScript, so common operations add little or nothing to the bundle:
+
+```go
+strings.Split("a/b/c", "/")
+```
+
+```js
+"a/b/c".split("/")
+```
+
+**Proposed.**
+
+- Using an unsupported part is a compile error, and known differences from Go are documented.
+- esgo's implementations are written in Go using `//js:inline`, `syscall/js`, and `meta`, instead of being special cases in the compiler. Library authors can use the same tools.
+
+```go
+//js:inline
+func Split(s, sep string) []string {
+	return meta.As[[]string](js.ValueOf(s).Call("split", sep))
+}
+```
+
+`meta.As` is an unchecked conversion from a JavaScript value to a Go type.
+
+## Packages and build tags
+
+**Decided.**
+
+- Each Go package becomes one JavaScript module, containing all of its files. This keeps the compiler simple and removes some of the need for a bundler.
+- Go package imports become ES module imports.
+- Normal Go build constraints select files. Files without constraints are included, so packages can be shared between server and browser.
+- esgo sets the `js` tag, which allows use of `syscall/js`. This requires `GOOS=js GOARCH=wasm` when loading packages.
+- esgo also sets an `esgo` tag, to distinguish it from Go's Wasm target.
+
+**Proposed.** Imports are scoped to a file in Go but to a module in JavaScript, so esgo renames imports that conflict when it merges files.
+
+### Writing to another package's variables
+
+**Decided.** Directly modifying another package's variables is a compile error. ES module imports are read-only, and well-designed packages rarely need this. It covers assignment (`pkg.Count = 5`, `pkg.Count++`) and writes to fields or elements (`pkg.Config.Name = "x"`, `pkg.Types["a"] = b`).
+
+A package can still change its own variables, so functions and methods that do so work normally (`pkg.SetCount(5)`).
+
+**Proposed.** Explicitly taking the address of another package's variable (`&pkg.Count`) is also an error, since it allows the same writes indirectly. Writes through other aliases, such as a map first stored in a local variable, are not detected.
+
+## Output
+
+**Decided.** Polyfills go in one generated file, imported by the files that need it. It contains only the polyfills the program uses.
+
+**Proposed.** When readable output and small output conflict, prefer readable and leave minification to other tools.
+
+## Compiler
+
+**Proposed.**
+
+- Load and type-check code with `go/packages` and `go/types`.
+- Take whole packages as input instead of a source string.
+- Work as an embeddable Go library that returns files in memory. A dev server can then compile on demand, and production builds can embed the output.
+- Use golden tests that pair Go input with the exact expected JavaScript.
+
+### Intermediate representation
+
+**Decided.** JavaScript is generated from an IR that combines Go's type information with facts found by esgo, such as which functions are async.
+
+**Proposed.** The stages are:
+
+1. Parse and type-check Go packages.
+2. Analyze them to find facts: async functions, writes to slice parameters, hidden generic arguments, and shared slices.
+3. Build the IR.
+4. Generate a JavaScript syntax tree from the IR.
+5. Print the JavaScript and source map.
+
+Analysis that affects output, such as choosing push or copy for `append` and skipping struct copies, looks only within one function and follows simple, documented rules. Otherwise, a small edit could unexpectedly change the performance of distant code.
+
+The IR:
+
+- Is a tree that keeps the structure of the source, so that the output resembles it. An SSA form would lose that structure, though analysis can still use one internally.
+- Makes implicit behavior explicit, with operations such as `Copy`, `Await`, `IntDiv`, `Index`, `ZeroValue`, and `Append` (marked as push or copy). Generating JavaScript then needs no further analysis.
+- Links each node to its Go type and source position.
+
+Facts about exported functions and types form the package summary used for incremental compilation. IR trees are never needed by importers, except for inlined functions.
+
+### Incremental compilation
+
+**Decided.** Compilation is incremental, because fast reloads depend on it.
+
+**Proposed.**
+
+- The package is the unit of caching. Each compiled package has a summary of what its importers depend on: exported types, which functions are async or need hidden generic arguments, inlined function bodies, and annotations.
+- When a package changes, its importers are recompiled only if its summary changed.
+- Whole-program analysis may only remove code, such as unused functions. It never changes how the remaining code is generated, so a package's output does not depend on its importers, and production does not behave differently from development. There are two deliberate exceptions: runtime checks, and structs becoming plain objects when none of their methods remain. The program cannot observe the second.
+
+### Environments and plugins
+
+**Decided.** Compilation is customizable through hooks, with Vite's plugins and Environment API as inspiration. Hooks can change the generated JavaScript.
+
+**Proposed.**
+
+- An *environment* is a named configuration, such as `development` or `production`, with its own build tags, runtime checks, plugins, and cache.
+- A plugin is a Go value passed to the compiler, and can implement any of these hooks:
+  - *Analyze*: inspect typed code, report errors, and add facts, such as that a function is async.
+  - *Emit*: replace the JavaScript for an IR operation, such as `Index`, `IntDiv`, or a call to a specific function.
+  - *Output*: transform a finished JavaScript module, for example to minify it.
+- *Output* is public first. *Analyze* and *Emit* expose the IR, so they stay internal until it is stable and there is a real need for them. `//js:inline` functions cover many of the same uses.
+- Emit hooks return JavaScript syntax tree nodes instead of strings, so that operator precedence, renaming, and source maps keep working.
+- Emit hooks cannot change facts. For example, one can only return `await` if the call was already marked async during analysis, because callers depend on it.
+- Hooks must be deterministic. A plugin's identity, options, and any extra files it reads are part of the cache key.
+
+**Decided.** Plugins and hooks never read or write Go source text. Code generators write ordinary Go files before esgo runs, for example with `go generate`, so that editors and native Go builds see the same code.
+
+## Framework requirements
+
+**Decided.** The framework is a separate project, and its server design is out of scope here, including how it reloads server code. esgo only needs to work nicely with it, including supporting hot module replacement in the browser.
+
+**Proposed.** The framework needs these from esgo:
+
+- A manifest that identifies client entries by package path and function name.
+- Compile errors for client entry props that cannot be serialized.
+- Reconstruction of class-backed structs from serialized props.
+
+For hot module replacement, it also needs:
+
+- Fast repeated compiles in a long-lived process, with errors returned as structured data so a dev server can display them.
+- A list of the modules whose output changed, and what kind of change each one had.
+- Development modules that can be updated in place. Exports are emitted as `export let`, so the original module can reassign them to a new version's functions and importers see the change without being reloaded.
+- A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`: reload the module and its importers, or the whole page.
+- Component identities that stay stable across compiles, using the same package path and function name as client entries.
+- Later, a development-only output form that lets a component keep its state when only its render function changed. Setup variables are otherwise locked inside the old closure. Until then, changed components are remounted.
+
+## Todo
+
+Write example Go files paired with the JavaScript we want from each. They should help settle the open questions above, and can later become golden tests.
+
+- [ ] `counter`: a component with closures, events, and `strconv`.
+- [ ] `todos`: a list of structs that is edited, filtered, and rendered. Compare `//js:ref` on the type and on individual uses. Also covers `range` copies, subslices, and struct equality.
+- [ ] `fetch`: load data with `meta.Await`. Covers async inference and async event handlers.
+- [ ] `dom`: a small `syscall/js` wrapper using `//js:inline`, to see how close the output gets to bare JavaScript calls.
+
+`counter` and `todos` need a minimal stub `ui` package, since the framework does not exist yet.
