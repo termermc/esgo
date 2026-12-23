@@ -180,7 +180,7 @@ function assertType(value, ok, type) {
 }
 
 // polyfillFile returns the polyfill module with the named definitions.
-func polyfillFile(used map[string]bool) string {
+func polyfillFile(used map[string]bool) (string, []Decl) {
 	needed := map[string]bool{}
 	var add func(name string)
 	add = func(name string) {
@@ -200,11 +200,24 @@ func polyfillFile(used map[string]bool) string {
 		add(name)
 	}
 	var parts []string
+	var decls []Decl
 	for _, p := range polyfills {
 		if !needed[p.name] {
 			continue
 		}
 		src := p.src
+		code := src
+		for strings.HasPrefix(code, "//") {
+			_, code, _ = strings.Cut(code, "\n")
+		}
+		kind := FuncDecl
+		switch word, _, _ := strings.Cut(code, " "); word {
+		case "class":
+			kind = TypeDecl
+		case "const":
+			kind = ConstDecl
+		}
+		decls = append(decls, Decl{Kind: kind, JS: p.name, Exported: used[p.name], Code: code})
 		if used[p.name] {
 			comment := ""
 			for strings.HasPrefix(src, "//") {
@@ -216,5 +229,5 @@ func polyfillFile(used map[string]bool) string {
 		}
 		parts = append(parts, src)
 	}
-	return strings.Join(parts, "\n\n") + "\n"
+	return strings.Join(parts, "\n\n") + "\n", decls
 }

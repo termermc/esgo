@@ -114,6 +114,7 @@ func (p *Program) generate(roots []*source) (*Result, int, error) {
 	}
 	out := &Result{}
 	generated := 0
+	add := func(f File) { out.Files = append(out.Files, f) }
 	used := map[string]bool{}
 	// Generate importers first, so that each package knows which unexported
 	// names other modules use.
@@ -121,7 +122,10 @@ func (p *Program) generate(roots []*source) (*Result, int, error) {
 	states := map[*TypeInfo]string{}
 	for _, pkg := range slices.Backward(pkgs) {
 		g := &gen{Program: p, pkg: pkg, path: paths[pkg.path], names: map[*Sym]string{}, imports: map[string]string{}, polyfills: map[string]bool{}, states: states}
-		o := g.output(paths, crossRefs)
+		o, err := g.output(paths, crossRefs)
+		if err != nil {
+			return nil, 0, err
+		}
 		if g.uses != nil {
 			generated++
 		}
@@ -131,14 +135,24 @@ func (p *Program) generate(roots []*source) (*Result, int, error) {
 			}
 			maps.Copy(crossRefs[pkg], names)
 		}
-		if o.code == "" && !slices.Contains(roots, pkg.source) {
+		if o.file.Code == "" && !slices.Contains(roots, pkg.source) {
 			continue
 		}
 		maps.Copy(used, o.polyfills)
-		out.Files = append(out.Files, File{Path: g.path, Package: pkg.path, Code: o.code, SourceMap: o.sourceMap})
+		add(o.file)
+	}
+	if p.cfg.Development {
+		// Like other unused code, this lets a module change without changing others.
+		for _, p := range polyfills {
+			used[p.name] = true
+		}
 	}
 	if len(used) > 0 {
-		out.Files = append(out.Files, File{Path: polyfillPath, Code: polyfillFile(used)})
+		f, err := p.polyfillModule(used)
+		if err != nil {
+			return nil, 0, err
+		}
+		add(f)
 	}
 	slices.SortFunc(out.Files, func(a, b File) int { return cmp.Compare(a.Path, b.Path) })
 	for _, r := range roots {
@@ -151,12 +165,13 @@ func (p *Program) generate(roots []*source) (*Result, int, error) {
 type item struct {
 	stmt  js.Stmt
 	blank bool // put an empty line before it
+	decl  Decl // without its code
 }
 
-// module returns the text of the module, and its source map.
-func (g *gen) module(paths map[string]string) (code, sourceMap string) {
+// module generates the module.
+func (g *gen) module(paths map[string]string) File {
 	pr := g.pruner
-	var funcs, consts, vars []*Decl
+	var funcs, consts, vars []*irDecl
 	for _, d := range g.pkg.decls {
 		if !pr.live[d] {
 			continue
@@ -173,7 +188,7 @@ func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 		}
 	}
 	// Go zeroes every variable before running any initializer.
-	slices.SortStableFunc(vars, func(a, b *Decl) int {
+	slices.SortStableFunc(vars, func(a, b *irDecl) int {
 		switch {
 		case a.Zero == b.Zero:
 			return 0
@@ -307,37 +322,40 @@ func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 	}
 
 	var body []item
-	add := func(s js.Stmt, blank bool) { body = append(body, item{s, blank}) }
+	add := func(s js.Stmt, blank bool, d Decl) { body = append(body, item{s, blank, d}) }
+	addType := func(ti *TypeInfo) {
+		for _, s := range g.typeDecls(ti, exportName) {
+			add(s, true, g.describeType(ti, s))
+		}
+	}
 	for i, d := range consts {
 		s := js.Stmt(js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: js.Ident{Name: g.names[d.Sym]}, Init: g.expr(d.Init)}}})
 		s = js.StmtWithLoc(s, int(d.NamePos))
 		if exportName(d.Sym) {
 			s = js.ExportDecl{Decl: s}
 		}
-		add(s, i == 0 || d.BlankBefore)
+		add(s, i == 0 || d.BlankBefore, g.describe(ConstDecl, d))
 	}
 
 	// Classes are not hoisted, so those that variables need go first.
 	early := g.classesFor(vars)
 	for _, ti := range liveTypes {
 		if early[ti] {
-			for _, s := range g.typeDecls(ti, exportName) {
-				add(s, true)
-			}
+			addType(ti)
 		}
 	}
 	for i, d := range vars {
-		add(js.StmtWithLoc(g.variable(d, exportName), int(d.NamePos)), i == 0)
+		add(js.StmtWithLoc(g.variable(d, exportName), int(d.NamePos)), i == 0, g.describe(VarDecl, d))
 	}
 
 	// Each class goes after its type's last method.
-	after := map[*Decl][]*TypeInfo{}
+	after := map[*irDecl][]*TypeInfo{}
 	var loose []*TypeInfo
 	for _, ti := range liveTypes {
 		if early[ti] {
 			continue
 		}
-		var last *Decl
+		var last *irDecl
 		if ti.Sym != nil {
 			for _, d := range funcs {
 				if strings.HasPrefix(d.Sym.Name, ti.Sym.Name+"_") {
@@ -353,14 +371,12 @@ func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 	}
 	emitLoose := func(before int) {
 		for len(loose) > 0 && (before < 0 || int(loose[0].Pos) < before) {
-			for _, s := range g.typeDecls(loose[0], exportName) {
-				add(s, true)
-			}
+			addType(loose[0])
 			loose = loose[1:]
 		}
 	}
 	blank := true
-	liveFuncs := map[*Decl]bool{}
+	liveFuncs := map[*irDecl]bool{}
 	for _, d := range funcs {
 		liveFuncs[d] = true
 	}
@@ -376,12 +392,10 @@ func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 		if d.Name != f.Name {
 			f.Orig = d.Name
 		}
-		add(f, blank || len(body) > at)
+		add(f, blank || len(body) > at, g.describe(FuncDecl, d))
 		blank = false
 		for _, ti := range after[d] {
-			for _, s := range g.typeDecls(ti, exportName) {
-				add(s, true)
-			}
+			addType(ti)
 			blank = true
 		}
 	}
@@ -409,7 +423,7 @@ func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 			stmts = []js.Stmt{js.Block{Body: stmts}}
 		}
 		for i, s := range stmts {
-			add(s, i == 0)
+			add(s, i == 0, Decl{Kind: InitDecl})
 		}
 	}
 	if g.pkg.name == "main" {
@@ -419,33 +433,39 @@ func (g *gen) module(paths map[string]string) (code, sourceMap string) {
 				if d.Func.Async {
 					call = js.Unary{Op: "await", X: call}
 				}
-				add(js.ExprStmt{X: call}, true)
+				add(js.ExprStmt{X: call}, true, Decl{Kind: InitDecl, Name: "main"})
 			}
 		}
 	}
 	if len(g.exports) > 0 {
-		add(js.ExportDecl{Names: g.exports}, true)
+		add(js.ExportDecl{Names: g.exports}, true, Decl{Kind: ExportList})
 	}
 
 	var out []js.Stmt
+	var decls []Decl
+	printed := func(s js.Stmt, d Decl) {
+		out, decls = append(out, s), append(decls, d)
+	}
 	for _, imp := range imports {
-		out = append(out, js.Import{Namespace: g.imports[imp], From: g.importFrom(imp, paths)})
+		printed(js.Import{Namespace: g.imports[imp], From: g.importFrom(imp, paths)}, Decl{Kind: ImportDecl, Name: imp, JS: g.imports[imp]})
 	}
 	if len(g.polyfills) > 0 {
 		names := slices.Sorted(maps.Keys(g.polyfills))
-		out = append(out, js.Import{Names: names, From: relative(g.path, polyfillPath)})
+		printed(js.Import{Names: names, From: relative(g.path, polyfillPath)}, Decl{Kind: ImportDecl, JS: strings.Join(names, ",")})
 	}
 	for _, it := range body {
 		if it.blank && len(out) > 0 {
-			out = append(out, js.Blank{})
+			printed(js.Blank{}, Decl{})
 		}
-		out = append(out, it.stmt)
+		printed(it.stmt, it.decl)
 	}
-	code, marks := js.Print(out)
-	if !g.cfg.SourceMaps || code == "" {
-		return code, ""
+	code, marks, spans := js.Print(out)
+	f := File{Path: g.path, Package: g.pkg.path, Code: code}
+	if g.cfg.SourceMaps && code != "" {
+		f.SourceMap = g.sourceMap(marks)
 	}
-	return code + "//# sourceMappingURL=" + path.Base(g.path) + ".map\n", g.sourceMap(marks)
+	f.Decls = g.finishDecls(decls, code, f.SourceMap, spans)
+	return f
 }
 
 // implied returns the globals and polyfills that generating a node adds.
@@ -536,7 +556,7 @@ func (g *gen) outerName(s *Sym) string {
 }
 
 // bodies returns every piece of IR that goes in the module.
-func (g *gen) bodies(funcs, consts, vars []*Decl, liveTypes []*TypeInfo) []any {
+func (g *gen) bodies(funcs, consts, vars []*irDecl, liveTypes []*TypeInfo) []any {
 	var out []any
 	for _, d := range funcs {
 		out = append(out, d.Func)
@@ -632,7 +652,7 @@ func (g *gen) findImports(everything []any) []string {
 }
 
 // classesFor returns the classes that initializing variables could need.
-func (g *gen) classesFor(vars []*Decl) map[*TypeInfo]bool {
+func (g *gen) classesFor(vars []*irDecl) map[*TypeInfo]bool {
 	out := map[*TypeInfo]bool{}
 	seen := map[any]bool{}
 	var visit func(n any)
@@ -676,7 +696,7 @@ func (g *gen) classesFor(vars []*Decl) map[*TypeInfo]bool {
 	return out
 }
 
-func (g *gen) variable(d *Decl, exportName func(*Sym) bool) js.Stmt {
+func (g *gen) variable(d *irDecl, exportName func(*Sym) bool) js.Stmt {
 	kind := "const"
 	if d.Reassigned {
 		kind = "let"

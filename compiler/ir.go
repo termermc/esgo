@@ -298,10 +298,11 @@ type (
 	Blank struct{}
 )
 
-// Decl is a package-level declaration in the IR.
-type Decl struct {
+// irDecl is a package-level declaration in the IR.
+type irDecl struct {
 	Sym     *Sym
-	Name    string // of functions, as in Go: Type.Method
+	Name    string     // of functions, as in Go: Type.Method
+	Type    types.Type // of functions
 	NamePos token.Pos
 	Pos     token.Pos
 	Line    int

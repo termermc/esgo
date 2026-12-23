@@ -26,6 +26,10 @@ type Config struct {
 	// External maps package paths to module URLs. These packages are imported
 	// from there instead of being compiled.
 	External map[string]string
+	// Output, if set, can change the Code and SourceMap of each module before
+	// Compile returns it. It is only called for modules that are new or changed,
+	// so its result must only depend on the File. It must not change Decls.
+	Output func(*File) error
 }
 
 // Result is the output of a compilation.
@@ -47,6 +51,9 @@ type File struct {
 	// SourceMap is a source map in JSON, or empty. The code refers to it by the
 	// module's file name with .map added.
 	SourceMap string
+	// Decls lists the parts of the module in order, followed by types that have no
+	// code. It must not be changed.
+	Decls []Decl
 }
 
 // Diagnostic is a problem in the source code.

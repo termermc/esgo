@@ -88,6 +88,59 @@ func after(t *testing.T, text string, line, col int) string {
 	return string(utf16.Decode(units[col:]))
 }
 
+// inModule checks that a declaration's source map says the same as the part of the
+// module's map that it comes from.
+func inModule(t *testing.T, f File, d *Decl) {
+	t.Helper()
+	at := strings.Index(f.Code, d.Code)
+	if at < 0 || strings.Count(f.Code, d.Code) > 1 {
+		return // the same code twice
+	}
+	line := strings.Count(f.Code[:at], "\n")
+	col := at - 1 - strings.LastIndex(f.Code[:at], "\n")
+	_, all := parseMap(t, f.SourceMap)
+	_, got := parseMap(t, d.SourceMap())
+	var want []segment
+	for _, s := range all {
+		if s.line < line || s.line > line+strings.Count(d.Code, "\n") {
+			continue
+		}
+		if s.line -= line; s.line == 0 {
+			s.col = max(0, s.col-col)
+		}
+		if n := len(want); n > 0 && want[n-1].line == s.line && want[n-1].col == s.col {
+			want = want[:n-1]
+		}
+		want = append(want, s)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s %s: got mappings\n%+v\nwant\n%+v", f.Path, d.JS, got, want)
+	}
+}
+
+// checkMap checks that the positions in a source map exist and are in order, and
+// that each mapped name is at the position it comes from.
+func checkMap(t *testing.T, name, code, text string) {
+	t.Helper()
+	m, segs := parseMap(t, text)
+	for i, s := range segs {
+		if i > 0 && (s.line < segs[i-1].line || s.line == segs[i-1].line && s.col <= segs[i-1].col) {
+			t.Fatalf("%s: segments out of order: %+v, %+v", name, segs[i-1], s)
+		}
+		after(t, code, s.line, s.col)
+		if s.source < 0 {
+			continue
+		}
+		src := after(t, m.SourcesContent[s.source], s.srcLine, s.srcCol)
+		if s.name != "" {
+			_, last, _ := strings.Cut(s.name, ".")
+			if !strings.HasPrefix(src, s.name) && !strings.HasPrefix(src, last) {
+				t.Errorf("%s:%d:%d: name %s is mapped to %q", name, s.line+1, s.col+1, s.name, src)
+			}
+		}
+	}
+}
+
 // TestSourceMaps checks the mappings of all test programs: positions must exist
 // and be in order, and each mapped name must be at the position it comes from.
 func TestSourceMaps(t *testing.T) {
@@ -118,21 +171,11 @@ func TestSourceMaps(t *testing.T) {
 					if f.Package == "" {
 						continue
 					}
-					m, segs := parseMap(t, f.SourceMap)
-					for i, s := range segs {
-						if i > 0 && (s.line < segs[i-1].line || s.line == segs[i-1].line && s.col <= segs[i-1].col) {
-							t.Fatalf("%s: segments out of order: %+v, %+v", f.Path, segs[i-1], s)
-						}
-						after(t, f.Code, s.line, s.col)
-						if s.source < 0 {
-							continue
-						}
-						src := after(t, m.SourcesContent[s.source], s.srcLine, s.srcCol)
-						if s.name != "" {
-							_, last, _ := strings.Cut(s.name, ".")
-							if !strings.HasPrefix(src, s.name) && !strings.HasPrefix(src, last) {
-								t.Errorf("%s:%d:%d: name %s is mapped to %q", f.Path, s.line+1, s.col+1, s.name, src)
-							}
+					checkMap(t, f.Path, f.Code, f.SourceMap)
+					for _, d := range f.Decls {
+						if d.Code != "" {
+							checkMap(t, f.Path+" "+d.JS, d.Code, d.SourceMap())
+							inModule(t, f, &d)
 						}
 					}
 				}

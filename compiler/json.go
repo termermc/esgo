@@ -46,7 +46,7 @@ func (l *lower) decoder(ti *TypeInfo, t types.Type, n ast.Node) Expr {
 	m, v := &Local{Name: "m"}, &Local{Name: "v"}
 	f := &Func{Params: []*Local{m, v}}
 	ti.decodedIn = l.pkg
-	ti.fromJSON = &Decl{Sym: l.sym(ti.Sym.Pkg, ti.Sym.Name+"_fromJSON", SymFunc, false), Pos: ti.Pos, Func: f}
+	ti.fromJSON = &irDecl{Sym: l.sym(ti.Sym.Pkg, ti.Sym.Name+"_fromJSON", SymFunc, false), Pos: ti.Pos, Func: f}
 	for i := range ti.Struct.NumFields() {
 		field := ti.Struct.Field(i)
 		tag := reflect.StructTag(ti.Struct.Tag(i)).Get("json")

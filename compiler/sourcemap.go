@@ -84,14 +84,7 @@ func (g *gen) origin(x any) (origin, bool) {
 // packages, so that they do not depend on where anything is on this computer,
 // and the map contains their text.
 func (g *gen) sourceMap(marks []js.Mark) string {
-	out := struct {
-		Version  int      `json:"version"`
-		File     string   `json:"file"`
-		Sources  []string `json:"sources"`
-		Content  []string `json:"sourcesContent"`
-		Names    []string `json:"names"`
-		Mappings string   `json:"mappings"`
-	}{Version: 3, File: path.Base(g.path), Sources: []string{}, Content: []string{}, Names: []string{}}
+	out := sourceMapFile{Version: 3, File: path.Base(g.path), Sources: []string{}, Content: []string{}, Names: []string{}}
 
 	files := make([]*token.File, len(g.pkg.files))
 	for i, f := range g.pkg.files {
@@ -149,13 +142,108 @@ func (g *gen) sourceMap(marks []js.Mark) string {
 		}
 	}
 	out.Mappings = b.String()
+	return out.encode()
+}
+
+// sourceMapFile is a version 3 source map.
+type sourceMapFile struct {
+	Version  int      `json:"version"`
+	File     string   `json:"file"`
+	Sources  []string `json:"sources"`
+	Content  []string `json:"sourcesContent"`
+	Names    []string `json:"names"`
+	Mappings string   `json:"mappings"`
+}
+
+func (m *sourceMapFile) encode() string {
 	var text strings.Builder
 	enc := json.NewEncoder(&text)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(out); err != nil {
+	if err := enc.Encode(m); err != nil {
 		panic(err) // it only holds strings
 	}
 	return text.String()
+}
+
+// cutSourceMap returns a source map for some lines of a file, starting at col.
+func cutSourceMap(text string, line, col, lines int) string {
+	var m sourceMapFile
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		panic(err) // sourceMap created it
+	}
+	var b strings.Builder
+	// The fields of each segment, except for its column, are relative to the last
+	// segment, even if that is on another line or was cut.
+	var at, wrote [4]int
+	mappings := m.Mappings
+	for i := 0; i < line+lines && mappings != ""; i++ {
+		var segments string
+		segments, mappings, _ = strings.Cut(mappings, ";")
+		if i > line {
+			b.WriteByte(';')
+		}
+		from := 0
+		if i == line {
+			from = col
+		}
+		type segment struct {
+			col, fields int
+			at          [4]int
+		}
+		var list []segment
+		column := 0
+		for segments != "" {
+			var text string
+			text, segments, _ = strings.Cut(segments, ",")
+			fields := unVLQ(text)
+			column += fields[0]
+			for j, n := range fields[1:] {
+				at[j] += n
+			}
+			s := segment{max(0, column-from), len(fields) - 1, at}
+			if n := len(list); n > 0 && list[n-1].col == s.col {
+				list = list[:n-1] // it ends where the code starts
+			}
+			list = append(list, s)
+		}
+		if i < line {
+			continue
+		}
+		last := 0
+		for k, s := range list {
+			if k > 0 {
+				b.WriteByte(',')
+			}
+			vlq(&b, s.col-last)
+			last = s.col
+			for j := range s.fields {
+				vlq(&b, s.at[j]-wrote[j])
+				wrote[j] = s.at[j]
+			}
+		}
+	}
+	m.Mappings = b.String()
+	return m.encode()
+}
+
+func unVLQ(s string) []int {
+	var out []int
+	n, shift := 0, 0
+	for _, c := range []byte(s) {
+		digit := strings.IndexByte(base64, c)
+		n |= digit & 31 << shift
+		if shift += 5; digit&32 != 0 {
+			continue
+		}
+		if n&1 != 0 {
+			n = -(n >> 1)
+		} else {
+			n >>= 1
+		}
+		out = append(out, n)
+		n, shift = 0, 0
+	}
+	return out
 }
 
 func fileAt(files []*token.File, pos token.Pos) int {

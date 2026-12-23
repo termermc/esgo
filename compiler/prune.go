@@ -7,7 +7,7 @@ import "slices"
 // on the packages that import it.
 func (p *Program) prune(roots []*source) {
 	pr := &pruner{
-		Program: p, decls: map[*Sym]*Decl{}, classes: map[*Sym]*TypeInfo{}, live: map[any]bool{}, methods: map[string]bool{},
+		Program: p, decls: map[*Sym]*irDecl{}, classes: map[*Sym]*TypeInfo{}, live: map[any]bool{}, methods: map[string]bool{},
 		converted: map[*TypeInfo]bool{}, crossRef: map[*Sym]bool{}, polyfills: map[string]map[string]bool{},
 	}
 	p.pruner = pr
@@ -86,9 +86,9 @@ func (p *Program) prune(roots []*source) {
 
 type pruner struct {
 	*Program
-	decls     map[*Sym]*Decl
+	decls     map[*Sym]*irDecl
 	classes   map[*Sym]*TypeInfo
-	live      map[any]bool // *Decl, or *TypeInfo with a decoder
+	live      map[any]bool // *irDecl, or *TypeInfo with a decoder
 	methods   map[string]bool
 	converted map[*TypeInfo]bool
 	crossRef  map[*Sym]bool
@@ -97,7 +97,7 @@ type pruner struct {
 	polyfills map[string]map[string]bool
 }
 
-func (pr *pruner) decl(d *Decl) {
+func (pr *pruner) decl(d *irDecl) {
 	if d == nil || pr.live[d] {
 		return
 	}
@@ -131,7 +131,7 @@ func findRefs(n any) []any {
 	return out
 }
 
-func (d *Decl) findRefs() []any {
+func (d *irDecl) findRefs() []any {
 	if d.refs == nil {
 		d.refs = []any{}
 		if d.Func != nil {

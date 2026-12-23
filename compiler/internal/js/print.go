@@ -22,16 +22,26 @@ type Mark struct {
 	Name      string // the source's name for what is here, if it is different
 }
 
-// Print returns the source text of a module, and where it comes from.
-func Print(stmts []Stmt) (string, []Mark) {
+// Span is where a statement is in the output.
+type Span struct {
+	Start, End int // offsets in bytes
+	Line       int // from 0
+}
+
+// Print returns the source text of a module, where it comes from, and where each
+// statement is.
+func Print(stmts []Stmt) (string, []Mark, []Span) {
 	var p printer
-	for _, s := range stmts {
+	spans := make([]Span, len(stmts))
+	for i, s := range stmts {
 		if len(p.marks) > 0 {
 			p.mark(NoSource, "") // unless the statement has a position
 		}
+		start, line := p.Len(), p.line
 		p.stmt(s)
+		spans[i] = Span{start, max(start, p.Len()-1), line}
 	}
-	return p.String(), p.marks
+	return p.String(), p.marks, spans
 }
 
 // mark records where what is printed next comes from.

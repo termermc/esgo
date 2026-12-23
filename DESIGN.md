@@ -507,13 +507,36 @@ Facts about exported functions and types form the package summary used for incre
 - A plugin is a Go value passed to the compiler, and can implement any of these hooks:
   - *Analyze*: inspect typed code, report errors, and add facts, such as that a function is async.
   - *Emit*: replace the JavaScript for an IR operation, such as `Index`, `IntDiv`, or a call to a specific function.
-  - *Output*: transform a finished JavaScript module, for example to minify it.
+  - *Output*: transform a finished JavaScript module, for example to minify it. This is `Config.Output`, which is called once for each new version of a module.
 - *Output* is public first. *Analyze* and *Emit* expose the IR, so they stay internal until it is stable and there is a real need for them. `//js:inline` functions cover many of the same uses.
 - Emit hooks return JavaScript syntax tree nodes instead of strings, so that operator precedence, renaming, and source maps keep working.
 - Emit hooks cannot change facts. For example, one can only return `await` if the call was already marked async during analysis, because callers depend on it.
 - Hooks must be deterministic. A plugin's identity, options, and any extra files it reads are part of the cache key.
 
 **Decided.** Plugins and hooks never read or write Go source text. Code generators write ordinary Go files before esgo runs, for example with `go generate`, so that editors and native Go builds see the same code.
+
+### Tools for building on the compiler
+
+**Decided.** The compiler has no features for hot reloading or for any other specific tool. It exposes generic parts to build them from. Hot reloading is a separate package, `hot`, which only uses esgo's public API, so that it can move to its own module and anyone could write a different one. `eval` is acceptable in development.
+
+**Proposed.** The parts are:
+
+- `File.Decls` lists the declarations of a module, with their code, Go name, and Go type. Types that have no JavaScript code are listed too, since adding a field to one still affects existing objects.
+- `Diff` compares two results and says which declarations were added, removed, or changed. It does not judge whether a change can be applied to a running program. It keeps no state, so a server can handle pages that have different versions.
+- `Decl.SourceMap` creates a source map for one declaration when it is called. Storing them all took 141 MB for a program with 2.2 MB of code.
+- `Config.Output` can add code to modules. The source map comment is added after it.
+- Development builds include every polyfill, like other unused code, so that a function can start using one without the page needing a new polyfill file.
+
+A prototype of hot reloading that only uses these worked in a browser. Each module gets a function that calls `eval` inside it, so that new functions see the module's existing variables:
+
+```js
+export const $hot = (code, $v) => eval(code)
+```
+
+What `hot` has to solve itself:
+
+- Changed functions must be compared to the last applied version, or components restart without having changed.
+- Functions added after the page loaded are not in the module's scope, and importers do not see new exports.
 
 ## Framework requirements
 
@@ -528,8 +551,8 @@ Facts about exported functions and types form the package summary used for incre
 For hot module replacement, it also needs:
 
 - Fast repeated compiles in a long-lived process, with errors returned as structured data so a dev server can display them.
-- A list of the modules whose output changed, and what kind of change each one had.
-- Development modules that can be updated in place. Exports are emitted as `export let`, so the original module can reassign them to a new version's functions and importers see the change without being reloaded.
+- A list of the modules whose output changed, and what kind of change each one had. `Diff` provides this.
+- Development modules that can be updated in place. `Config.Output` can add this. Functions and classes can be reassigned from inside the module, and importers see the change without being reloaded.
 - A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`: reload the module and its importers, or the whole page.
 - Component identities that stay stable across compiles, using the same package path and function name as client entries.
 - Later, a development-only output form that lets a component keep its state when only its render function changed. Setup variables are otherwise locked inside the old closure. Until then, changed components are remounted.

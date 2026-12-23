@@ -121,7 +121,7 @@ func (c *Compiler) reset() {
 	c.program = &Program{
 		loader: l, syms: map[string]*Sym{}, types: map[string]*TypeInfo{}, facts: map[string]*FuncFacts{},
 		directives: map[string]map[string]bool{}, methods: map[*types.Func]map[string]bool{},
-		addrTypes: map[string]map[string]bool{},
+		addrTypes: map[string]map[string]bool{}, polyfillFiles: map[string]File{},
 	}
 	c.std = importer.ForCompiler(l.fset, "gc", func(path string) (io.ReadCloser, error) {
 		if c.exports[path] == "" {

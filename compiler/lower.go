@@ -207,7 +207,7 @@ func (l *lower) blankBetween(a, b token.Pos) bool {
 }
 
 func (l *lower) lowerVarInit(init *types.Initializer) {
-	d := &Decl{Pos: init.Rhs.Pos(), NamePos: init.Lhs[0].Pos(), Line: l.line(init.Rhs.Pos())}
+	d := &irDecl{Pos: init.Rhs.Pos(), NamePos: init.Lhs[0].Pos(), Line: l.line(init.Rhs.Pos())}
 	l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
 	l.out = nil
 	if len(init.Lhs) == 1 {
@@ -267,14 +267,14 @@ func (l *lower) lowerGenDecl(d *ast.GenDecl, blank bool, seen map[*types.Var]boo
 					if b, ok := obj.Type().Underlying().(*types.Basic); name.Name == "_" || ok && b.Info()&types.IsComplex != 0 {
 						continue
 					}
-					l.pkg.decls = append(l.pkg.decls, &Decl{
+					l.pkg.decls = append(l.pkg.decls, &irDecl{
 						Sym: l.sym(l.src.path, obj.Name(), SymConst, obj.Exported()), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
 						Init: l.constant(obj.Val(), obj.Type()), Pure: true, BlankBefore: blank,
 					})
 				case *types.Var:
 					if !seen[obj] && name.Name != "_" {
 						l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
-						l.pkg.decls = append(l.pkg.decls, &Decl{
+						l.pkg.decls = append(l.pkg.decls, &irDecl{
 							Sym: l.varSym(obj), Pos: name.Pos(), NamePos: name.Pos(), Line: l.line(name.Pos()),
 							Init: l.zero(obj.Type(), name), Pure: true, BlankBefore: blank,
 							Reassigned: l.reassigned(obj), Zero: true,
@@ -354,7 +354,7 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 	if d.Name.Name == "_" {
 		return
 	}
-	l.pkg.decls = append(l.pkg.decls, &Decl{Sym: l.funcSym(fn), Name: ctx.name, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: blank})
+	l.pkg.decls = append(l.pkg.decls, &irDecl{Sym: l.funcSym(fn), Name: ctx.name, Type: sig, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: blank})
 }
 
 func displayName(s *source, fn *types.Func) string {

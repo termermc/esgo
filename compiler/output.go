@@ -1,8 +1,10 @@
 package compiler
 
 import (
+	"fmt"
 	"go/types"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,8 +14,7 @@ import (
 type output struct {
 	key       string
 	imports   map[string]string // package path to where it is imported from
-	code      string
-	sourceMap string
+	file      File
 	polyfills map[string]bool
 	uses      map[string]map[string]bool // names it uses from other packages
 }
@@ -24,7 +25,7 @@ const maxOutputs = 4
 
 // output returns the package's module, generating it if anything that affects it
 // changed.
-func (g *gen) output(paths map[string]string, crossRefs map[string]map[string]bool) *output {
+func (g *gen) output(paths map[string]string, crossRefs map[string]map[string]bool) (*output, error) {
 	if !g.cfg.Development {
 		g.crossRefs = crossRefs[g.pkg.path]
 	}
@@ -38,18 +39,52 @@ func (g *gen) output(paths map[string]string, crossRefs map[string]map[string]bo
 			same = same && g.importFrom(imp, paths) == from
 		}
 		if same {
-			return o
+			return o, nil
 		}
 	}
 	g.uses = map[string]map[string]bool{}
 	o := &output{key: key, imports: map[string]string{}}
-	o.code, o.sourceMap = g.module(paths)
+	o.file = g.module(paths)
 	o.polyfills, o.uses = g.polyfills, g.uses
 	for imp := range g.imports {
 		o.imports[imp] = g.importFrom(imp, paths)
 	}
+	if err := g.finish(&o.file); err != nil {
+		return nil, err
+	}
 	g.pkg.outputs = append([]*output{o}, g.pkg.outputs[:min(len(g.pkg.outputs), maxOutputs-1)]...)
-	return o
+	return o, nil
+}
+
+// finish lets Config.Output change a module.
+func (p *Program) finish(f *File) error {
+	if p.cfg.Output != nil {
+		if err := p.cfg.Output(f); err != nil {
+			return fmt.Errorf("esgo: output of %s: %w", f.Path, err)
+		}
+	}
+	if f.SourceMap != "" {
+		f.Code += "//# sourceMappingURL=" + path.Base(f.Path) + ".map\n"
+	}
+	return nil
+}
+
+// polyfillModule returns the polyfill file, which is kept like other modules.
+func (p *Program) polyfillModule(used map[string]bool) (File, error) {
+	key := strings.Join(slices.Sorted(maps.Keys(used)), " ")
+	if f, ok := p.polyfillFiles[key]; ok {
+		return f, nil
+	}
+	f := File{Path: polyfillPath}
+	f.Code, f.Decls = polyfillFile(used)
+	if err := p.finish(&f); err != nil {
+		return File{}, err
+	}
+	if len(p.polyfillFiles) >= maxOutputs {
+		p.polyfillFiles = map[string]File{}
+	}
+	p.polyfillFiles[key] = f
+	return f, nil
 }
 
 // importFrom returns the import specifier for another package's module.

@@ -114,7 +114,7 @@ func (p *project) same(c *Compiler, dev bool, pattern string) (*Result, error) {
 	}
 	if !reflect.DeepEqual(want, got) {
 		for i, f := range want.Files {
-			if i >= len(got.Files) || got.Files[i] != f {
+			if i >= len(got.Files) || !reflect.DeepEqual(got.Files[i], f) {
 				var other File
 				if i < len(got.Files) {
 					other = got.Files[i]

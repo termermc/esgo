@@ -24,12 +24,14 @@ type Program struct {
 	lowered    []*loweredPkg                   // of this build, dependencies first
 	diags      []Diagnostic
 	pruner     *pruner
+	// polyfillFiles holds generated polyfill files by which ones they export.
+	polyfillFiles map[string]File
 }
 
 // loweredPkg is a package after lowering.
 type loweredPkg struct {
 	*source
-	decls []*Decl
+	decls []*irDecl
 	inits [][]Stmt
 	types []*TypeInfo // in source order
 	// origins says where IR nodes come from, by their address. It is nil if there
@@ -119,7 +121,7 @@ type TypeInfo struct {
 	Pos      token.Pos
 	// Forwarders are the class methods that interfaces can call.
 	Forwarders []*Forwarder
-	fromJSON   *Decl
+	fromJSON   *irDecl
 	decodedIn  *loweredPkg // the package being lowered when fromJSON was created
 	// jsonProblems says why the type cannot be decoded, and jsonDeps holds types
 	// that decoding it also decodes.
