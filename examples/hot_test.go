@@ -22,16 +22,28 @@ const Mark = "!"
 
 func Shout(s string) string { return s + Mark }
 `,
+	"lazy/lazy.go": `package lazy
+
+func Text() string {
+	text := "lazy one"
+	return text
+}
+`,
 	"main.go": `package main
 
 import (
 	"strconv"
 	"syscall/js"
 
+	//js:dynamic
+	"example.com/hot/lazy"
 	"example.com/hot/text"
 	"pkg.termer.net/esgo/examples/dom"
 	"pkg.termer.net/esgo/examples/ui"
+	"pkg.termer.net/esgo/meta"
 )
+
+func open() { meta.MustDyn(func() { js.Global().Set("lazyText", lazy.Text()) }) }
 
 type Props struct{ Label string }
 
@@ -75,6 +87,7 @@ func Page(h *ui.Handle[Props]) ui.Render {
 
 func main() {
 	js.Global().Set("runs", js.Global().Get("runs").Int()+1)
+	js.Global().Set("openLazy", js.FuncOf(func(js.Value, []js.Value) any { go open(); return nil }))
 	ui.Mount(dom.ByID("root"), Page, Props{})
 	<-make(chan int)
 }
@@ -128,6 +141,17 @@ await step("a mistake", "errors: 1", "total N5 [3], Square4?! 25", [M, "return n
 await step("the mistake is fixed", "updated", "total N5 [9], Square4?! 25", [M, "return n / m", "return n"])
 await click(0); await click(1)
 report(text() === "total N7 [11], Square4?! 30" ? "ok still works" : "FAIL still works: " + text())
+const lazy = async (name, want) => {
+  openLazy()
+  for (let i = 0; i < 100 && globalThis.lazyText !== want; i++) await new Promise((r) => setTimeout(r, 10))
+  report((globalThis.lazyText === want ? "ok " : "FAIL ") + name + ": " + globalThis.lazyText)
+}
+const L = "lazy/lazy.go", now = "total N7 [11], Square4?! 30"
+await step("a package that is not loaded yet changes", "updated", now, [L, "lazy one", "lazy two"])
+await step("it changes again", "updated", now, [L, "return text", "return more(text)"], [L, "func Text", 'func more(s string) string { for range 2 { s += "." }; return s }\n\nfunc Text'])
+await lazy("it catches up when it is loaded", "lazy two..")
+await step("it changes after it was loaded", "updated", now, [L, "lazy two", "lazy three"])
+await lazy("it is up to date", "lazy three..")
 await step("setup changes, so it starts again", "updated", "total N100 [104], Square4?! 30", [M, "n := 0", "n := 100"])
 await click(0)
 await step("the new version keeps its state too", "updated", "total=N102 [106], Square4?! 30", [M, 'Label+" "', 'Label+"="'])

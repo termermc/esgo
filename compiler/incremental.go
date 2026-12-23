@@ -190,7 +190,7 @@ func (c *Compiler) Compile(patterns ...string) (res *Result, err error) {
 }
 
 func (r *Result) clone() *Result {
-	return &Result{Files: slices.Clone(r.Files), Entries: slices.Clone(r.Entries)}
+	return &Result{Files: slices.Clone(r.Files), Entries: slices.Clone(r.Entries), Warnings: slices.Clone(r.Warnings)}
 }
 
 // order returns the packages with dependencies first.

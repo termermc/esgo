@@ -841,7 +841,7 @@ func (l *lower) stdEffects(fn *types.Func) (harmless, known bool) {
 		// AfterFunc calls its argument later, not during the call.
 		return fn.Name() != "Sleep", true
 	case metaPath:
-		return fn.Name() != "Await" && fn.Name() != "TryAwait" && fn.Name() != "Async", true
+		return fn.Name() != "Await" && fn.Name() != "MustAwait" && fn.Name() != "Async" && !isDyn(fn), true
 	}
 	return false, false
 }

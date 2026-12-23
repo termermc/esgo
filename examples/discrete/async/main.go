@@ -17,11 +17,11 @@ func double(n int) meta.Promise[int] {
 	})
 }
 
-// Calls Await, so it is async.
+// Calls MustAwait, so it is async.
 func total(ns []int) int {
 	sum := 0
 	for _, n := range ns {
-		sum += meta.Await(double(n))
+		sum += meta.MustAwait(double(n))
 	}
 	return sum
 }
@@ -42,6 +42,6 @@ func label(s string) string {
 func main() {
 	println(label(report()))
 
-	_, err := meta.TryAwait(double(11))
+	_, err := meta.Await(double(11))
 	println(err.Error())
 }

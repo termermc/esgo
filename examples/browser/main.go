@@ -182,15 +182,15 @@ func testKeys() {
 	a := find(el, "button", 0)
 	order = []string{"c", "d", "a"}
 	note = "!"
-	meta.Await(update())
+	meta.MustAwait(update())
 	equal("state follows keys", text(), "c2!d0!a1!end")
 	check("elements follow keys", find(el, "button", 2).Equal(a), "")
 	equal("only changed rows start or stop", takeLog(), "cleanup:b setup:d mounted:d:true")
 	order = nil
-	meta.Await(update())
+	meta.MustAwait(update())
 	equal("all rows can go", html(el), "<div>end</div>")
 	order = []string{"x"}
-	meta.Await(update())
+	meta.MustAwait(update())
 	equal("rows come back in place", text(), "x0!end")
 	takeLog()
 	root.Remove()
@@ -217,14 +217,14 @@ func testUpdates() {
 	equal("nothing takes no space", html(el), `<div class="a" title="t">&lt;&gt;</div>`)
 	first.Update()
 	first.Update()
-	meta.Await(first.Update())
+	meta.MustAwait(first.Update())
 	equal("updates are batched", strconv.Itoa(renders), "2")
 	visible = true
-	meta.Await(second.Update())
+	meta.MustAwait(second.Update())
 	equal("a component appears in its place", html(el), `<div class="a" title="t">&lt;<span>inner</span>&gt;</div>`)
 	equal("only that component renders", strconv.Itoa(renders), "2")
 	attrs = []ui.Item{ui.Attr("class", "b"), ui.Attr("id", "i")}
-	meta.Await(first.Update())
+	meta.MustAwait(first.Update())
 	equal("attributes change", html(el), `<div class="b" id="i">&lt;<span>inner</span><p></p>&gt;</div>`)
 }
 
@@ -320,7 +320,7 @@ func testRandom() {
 	size := 0
 	for i := range 500 {
 		content = r.nodes(3)
-		meta.Await(update())
+		meta.MustAwait(update())
 		root := ui.Mount(dom.Element(fresh), page, nil)
 		if html(el) != html(fresh) {
 			check("random change "+strconv.Itoa(i), false, "got "+html(el)+", want "+html(fresh))

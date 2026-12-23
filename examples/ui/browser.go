@@ -402,14 +402,14 @@ func (m *mounted) listen(events []event) {
 // Submit sends a mutation to the server, and updates Props with the response. It
 // does not render again.
 func (h *Handle[P]) Submit(method, url string) error {
-	res, err := meta.TryAwait(meta.As[meta.Promise[js.Value]](js.Global().Call("fetch", url, meta.Object(map[string]string{"method": method}))))
+	res, err := meta.Await(meta.As[meta.Promise[js.Value]](js.Global().Call("fetch", url, meta.Object(map[string]string{"method": method}))))
 	if err != nil {
 		return err
 	}
 	if !res.Get("ok").Bool() {
 		return errors.New("the server responded with " + res.Get("status").Call("toString").String())
 	}
-	text, err := meta.TryAwait(meta.As[meta.Promise[string]](res.Call("text")))
+	text, err := meta.Await(meta.As[meta.Promise[string]](res.Call("text")))
 	if err != nil {
 		return err
 	}

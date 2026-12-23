@@ -99,7 +99,7 @@ func (l *lower) constRef(e ast.Expr) ir.Expr {
 	if !ok || c.Pkg() == nil || c.Parent() != c.Pkg().Scope() {
 		return nil
 	}
-	if s := l.sources[c.Pkg().Path()]; s == nil || s.std {
+	if s := l.sources[c.Pkg().Path()]; s == nil || s.std || l.src.dynamic[s.path] {
 		return nil
 	}
 	if n := namedType(c.Type()); n != nil && n.Obj().Pkg() != nil {

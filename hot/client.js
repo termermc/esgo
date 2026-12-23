@@ -57,12 +57,32 @@ const extend = (evaluate, bindings, values) =>
 const namespace = (url, original) =>
   new Proxy({}, { get: (_, name) => (name in original ? original[name] : known.get(url + "#" + String(name))?.value) })
 
+/** Changes to modules that are not on the page yet, by URL. */
+const missed = new Map()
+
+/** What to do if a module cannot catch up with the changes that it missed. */
+let outdated = (url) => {
+  throw new Error("cannot update " + url)
+}
+
+// Each module calls this when it was loaded, and waits for it.
+globalThis.$hotLoaded = async (url) => {
+  const list = missed.get(url) ?? []
+  missed.delete(url)
+  for (const m of list) {
+    if (!(await apply({ modules: [m] }, parse(url)[1]))) return outdated(url)
+  }
+}
+
 /**
  * Changes the modules of a program, which are all at URLs that start with base.
- * It returns false, without changing anything, if a module is not on the page.
+ * Modules that are not on the page change once they are loaded. It returns false,
+ * without changing anything, if a module needs another that is not on the page.
  */
 export const apply = async (update, base) => {
-  const list = (update.modules ?? []).filter((m) => modules().has(base + m.path))
+  const list = []
+  const later = []
+  for (const m of update.modules ?? []) (modules().has(base + m.path) ? list : later).push(m)
   const spaces = new Map()
   for (const path of new Set(list.flatMap((m) => m.imports ?? []))) {
     const url = base + path
@@ -102,6 +122,11 @@ export const apply = async (update, base) => {
       }
       changes.push({ url, part: p, evaluate, create, value: inside(p.code + "\n;" + p.name + end(p.name)) })
     }
+  }
+  for (const m of later) {
+    const url = base + m.path
+    if (!missed.has(url)) missed.set(url, [])
+    missed.get(url).push(m)
   }
   for (const { url, part, evaluate, create, value } of changes) {
     const d = declaration(url, part.name)
@@ -159,6 +184,10 @@ export const connect = ({
   const prefix = new URL("..", import.meta.url).href
   const find = () => [...modules().keys()].map(parse).find((m) => m?.[1].startsWith(prefix))
   let source
+  outdated = (url) => {
+    source?.close()
+    reload(["a module cannot be updated: " + url])
+  }
   const start = () => {
     const found = find()
     if (!found) return setTimeout(start, 100) // the page is still loading

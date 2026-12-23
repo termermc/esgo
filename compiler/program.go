@@ -171,7 +171,7 @@ func methodKey(fn *types.Func) string { return fn.Name() }
 
 func (p *program) hasDirective(key, name string) bool { return p.directives[key][name] }
 
-var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true}
+var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true, "dynamic": true}
 
 // methodDirective reports whether an interface method has a directive.
 func (p *program) methodDirective(fn *types.Func, name string) bool {
@@ -185,6 +185,8 @@ func (l *loader) collectDirectives(s *source) {
 		s.diags = append(s.diags, Diagnostic{Pos: l.fset.Position(pos), Message: fmt.Sprintf(format, args...)})
 	}
 	used := map[*ast.Comment]bool{}
+	dynamic := map[*ast.Comment]bool{}
+	s.findImports(func(c *ast.Comment) { dynamic[c] = true }, errorf)
 	add := func(set map[string]bool, groups ...*ast.CommentGroup) map[string]bool {
 		for _, g := range groups {
 			if g == nil {
@@ -259,7 +261,7 @@ func (l *loader) collectDirectives(s *source) {
 				name, _, _ := strings.Cut(text, " ")
 				if !knownDirectives[name] {
 					errorf(c.Pos(), "unknown directive //js:%s", name)
-				} else if !used[c] {
+				} else if name == "dynamic" && !dynamic[c] || name != "dynamic" && !used[c] {
 					errorf(c.Pos(), "//js:%s has no effect here", name)
 				}
 			}

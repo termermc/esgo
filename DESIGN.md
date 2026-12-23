@@ -294,7 +294,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 
 **Proposed.**
 
-- `meta.Await` and blocking channel operations also make a function async, so few functions need `//js:async`.
+- `meta.Await`, `meta.MustAwait`, and blocking channel operations also make a function async, so few functions need `//js:async`.
 - Inference cannot see through interface methods and function values. These are sync unless their type is annotated, and using an async function where a sync one is expected is a compile error.
 
 **Proposed.** `//js:async` also goes on interface methods. Annotating unnamed function types is not possible.
@@ -303,7 +303,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 
 ## The `meta` package
 
-**Decided.** esgo provides a typed `meta` package for operations with no direct Go equivalent, such as `meta.Await(value)`.
+**Decided.** esgo provides a typed `meta` package for operations with no direct Go equivalent, such as `meta.MustAwait(value)`.
 
 - In esgo output, calls become the matching JavaScript syntax, such as `await`.
 - It compiles without the `js` build tag, using polyfills written in Go, so shared code can import it.
@@ -406,6 +406,48 @@ Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `err
 - A `main` package becomes `main.js`, and others are named after their directory. Packages inside the entry package's directory are placed relative to it. All others go in a directory named after their import path.
 - Names that conflict with JavaScript reserved words or globals end in `$`, as in `Map$`. Local names that conflict with each other end in `$1`, `$2`, and so on.
 - Variables without an initializer are declared first, because Go zeroes every variable before running any initializer.
+
+### Dynamic imports
+
+**Decided.** Packages can be loaded when they are needed, to split code between pages. The import is marked `//js:dynamic`, and the package's code can only be used in a function passed to `meta.Dyn` or `meta.MustDyn`:
+
+```go
+import (
+	//js:dynamic
+	"example.com/app/settings"
+)
+
+func open() {
+	meta.MustDyn(func() {
+		settings.Show()
+	})
+}
+```
+
+```js
+async function open() {
+  {
+    const settings = await import("./settings.js")
+    settings.Show()
+  }
+}
+```
+
+- `Dyn` returns an error if loading fails, and `MustDyn` panics, like `Await` and `MustAwait`. In native Go, they only call the function.
+- A package can have `//js:dynamic` above its `package` clause, in any of its files. It is a guardrail: every import of the package must then be marked too. It does not replace the comment on the import.
+- Outside of `Dyn`, constants and types that need no code from the package are allowed, such as `settings.Props{ID: 1}`. Types that need code are an error that says why.
+- `init` functions and variables of a dynamic package run when it is loaded, not when the program starts as in Go.
+
+**Proposed.**
+
+- The function must be a literal. Its body becomes a block, or stays a function if it returns early or if `Dyn` is used. All packages whose code it needs are loaded at the same time.
+- Mentioning a function is enough to load its package, so `_ = settings.Show` preloads it.
+- These cannot be used outside of `Dyn`: functions, methods, and variables; creating types with methods or `//js:typed`; type checks; JSON decoding; comparing structs; and copying structs that contain others. The rules do not depend on the rest of the program or the kind of build, so some code is rejected that would have worked.
+- Functions are not inlined if that would move uses of a dynamic package into another one.
+- All imports of a package from the same importing package must be marked, or none.
+- `File.Imports` lists static and dynamic imports, so that a server can preload them.
+- If a package is always loaded already because of other imports, `Result.Warnings` says so, and shows the imports that cause it. This is not an error, since the program still works.
+- The standard library cannot be imported dynamically.
 
 ### Writing to another package's variables
 
@@ -548,7 +590,8 @@ What can be updated:
 | New constants, types, and uses of packages that are already loaded | Added |
 | Existing constants, types, and variables, or new variables | Reload |
 | `main`, `init`, and other code that runs at the start | Reload |
-| Packages that are not loaded yet | Reload |
+| Packages that are not part of the program yet | Reload |
+| New functions of a dynamic package, when code outside of it starts using them | Reload |
 
 `Server.NeedsReload` can make this stricter. Updates are compared to the last version that the page applied, so that a component does not restart again when something else changes. Names that the page did not have when it loaded are passed into the scope of later updates.
 
@@ -561,6 +604,8 @@ return $keep("Counter", 0, "3k9x…", () => { … }, ($code, $v) => eval($code))
 The wrapper always calls the newest version, which `eval` creates among the variables of the old one. The third argument is a hash of the code around the literals. If that changed, the old variables may not fit anymore, so the result is stale and the component starts again. The hash is of the JavaScript, so comments and formatting do not matter, but a variable that now needs to be boxed does. The wrapper takes about 0.2 µs to create and 10 ns per call.
 
 [Remix](https://github.com/remix-run/remix/tree/main/packages/component-hmr) splits components in the same way. It runs the whole module again, so it has to rewrite how new render functions refer to old variables. We do not, because of `eval`, and variables of the package keep their values too. The cost is that a page's content security policy must allow `eval` in development.
+
+A dynamic package that is loaded after an update catches up before it is used. For this, `Output` adds a line to the end of each module, which waits for the changes that it missed.
 
 Known limits:
 
@@ -602,7 +647,7 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - **Assigning through a pointer:** `*p = v` becomes `Object.assign(p, v)`, so that other references see the change. See `structs`.
 - **Pointers to fields:** `&c.N` becomes an object with a getter and setter, since there is no box to share. See `pointers`.
 - **Browser types:** wrappers are defined as `type Event js.Value`, not as a struct containing one. They are then the bare JavaScript object with no special handling. See `dom`.
-- **Await:** `meta.Await` panics if the promise fails, and `meta.TryAwait` returns an error. See `async`.
+- **Await:** `meta.Await` returns an error if the promise fails, and `meta.MustAwait` panics. See `async`.
 - **Async function types:** `//js:async` goes on a named function type, as in `ui.Handler`.
 - **Async local functions:** inference follows a local function variable that is assigned only once. Otherwise, `remove` and `undo` in `cart` would need annotations.
 - **Hidden arguments:** besides zero values and methods, generic functions can need a class to check against (`errors.AsType`), a JSON decoder (`json.Unmarshal`), or whether pointers are boxes (`*T`).
@@ -638,4 +683,7 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - [ ] Give the middle of inlined functions their own source position, instead of the call's.
 - [x] Write the browser side of `ui` in Go, and test it in a browser.
 - [x] Support `*T` between generic and other code when `T` is a struct.
+- [ ] `hot`: a setting to send events from another port, so that they do not use up the connections that browsers allow per host. Not urgent.
+- [x] Dynamic imports, for splitting code between pages.
+- [ ] `hot`: show the compiler's warnings.
 - [ ] `select`, `iter` functions, array comparison and slicing, and more of the standard library.

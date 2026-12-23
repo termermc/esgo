@@ -18,8 +18,8 @@ type origin struct {
 	fun token.Pos // for calls, the name of the function
 }
 
-func (p *program) newOrigins() map[any]origin {
-	if !p.cfg.SourceMaps {
+func (p *program) newOrigins(s *source) map[any]origin {
+	if !p.cfg.SourceMaps && len(s.dynamic) == 0 { // checkDynamic needs them too
 		return nil
 	}
 	return map[any]origin{}

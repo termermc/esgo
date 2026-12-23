@@ -30,7 +30,7 @@ func main() {
 
 	s.wait = meta.Async(func() int { return 3 })
 	again := s.wait
-	println(meta.Await(again), meta.Await(s.wait))
+	println(meta.MustAwait(again), meta.MustAwait(s.wait))
 
 	v := pair{point{1}, point{2}}
 	q := &v.a

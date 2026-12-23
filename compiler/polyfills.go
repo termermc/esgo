@@ -59,6 +59,16 @@ function runDefers(defers, error) {
     return [T_zero(), toError(e)]
   }
 }`},
+	{"dyn", []string{"toError"}, `async function dyn(load, f) {
+  let modules
+  try {
+    modules = await load
+  } catch (e) {
+    return toError(e)
+  }
+  await f(modules)
+  return null
+}`},
 	{"Chan", nil, `class Chan {
   #buffer = []
   #senders = []

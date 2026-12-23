@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,10 @@ func Output(f *compiler.File) error {
 		rest = after
 	}
 	f.Code = b.String() + rest
+	if !slices.ContainsFunc(f.Decls, func(d compiler.Decl) bool { return d.Kind == compiler.InitDecl && d.Name == "main" }) {
+		// If this is loaded after an update, it must catch up before it is used.
+		f.Code += "await globalThis.$hotLoaded?.(import.meta.url)\n"
+	}
 	return nil
 }
 
@@ -266,6 +271,20 @@ func Plan(loaded, applied, next *compiler.Result, needsReload func(compiler.Chan
 		if before[c.Path] == nil {
 			continue // nothing that is loaded uses it, or there is a new import
 		}
+		for _, i := range after[c.Path].Imports {
+			if !i.Dynamic || after[i.Path] == nil {
+				continue
+			}
+			if before[i.Path] == nil {
+				u.Reload = append(u.Reload, "package "+i.Package+" is new")
+			}
+			for name := range added[i.Path] {
+				// import() returns what the module exported at first.
+				if regexp.MustCompile(`\.` + regexp.QuoteMeta(name) + `\b`).MatchString(d.Code) {
+					u.Reload = append(u.Reload, name+" is new in package "+i.Package+", which is loaded dynamically")
+				}
+			}
+		}
 		if m == nil || m.Path != c.Path {
 			u.Modules = append(u.Modules, Module{Path: c.Path})
 			m = &u.Modules[len(u.Modules)-1]
@@ -282,6 +301,8 @@ func Plan(loaded, applied, next *compiler.Result, needsReload func(compiler.Chan
 	}
 	if len(u.Reload) > 0 {
 		u.Modules = nil
+		slices.Sort(u.Reload)
+		u.Reload = slices.Compact(u.Reload)
 	}
 	return u
 }

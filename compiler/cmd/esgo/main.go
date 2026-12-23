@@ -71,10 +71,19 @@ func run(cfg compiler.Config, out string, watch bool) error {
 		}
 		return nil
 	}
+	warned := ""
 	build := func() error {
 		res, err := c.Compile(flag.Args()...)
 		if err != nil {
 			return err
+		}
+		text := ""
+		for _, w := range res.Warnings {
+			text += "warning: " + w.String() + "\n"
+		}
+		if text != warned {
+			fmt.Fprint(os.Stderr, text)
+			warned = text
 		}
 		for _, f := range res.Files {
 			if f.SourceMap != "" {

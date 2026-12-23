@@ -121,6 +121,7 @@ func (p *program) generate(roots []*source) (*Result, int, error) {
 	// names other modules use.
 	crossRefs := map[string]map[string]bool{}
 	states := map[*ir.TypeInfo]string{}
+	loaded := map[string]bool{} // by import(), which must find a file
 	for _, pkg := range slices.Backward(pkgs) {
 		g := &gen{program: p, pkg: pkg, path: paths[pkg.path], names: map[*ir.Sym]string{}, imports: map[string]string{}, polyfills: map[string]bool{}, states: states}
 		o, err := g.output(paths, crossRefs)
@@ -136,7 +137,10 @@ func (p *program) generate(roots []*source) (*Result, int, error) {
 			}
 			maps.Copy(crossRefs[pkg], names)
 		}
-		if o.file.Code == "" && !slices.Contains(roots, pkg.source) {
+		for _, i := range o.file.Imports {
+			loaded[i.Package] = loaded[i.Package] || i.Dynamic
+		}
+		if o.file.Code == "" && !slices.Contains(roots, pkg.source) && !loaded[pkg.path] {
 			continue
 		}
 		maps.Copy(used, o.polyfills)
@@ -159,6 +163,7 @@ func (p *program) generate(roots []*source) (*Result, int, error) {
 	for _, r := range roots {
 		out.Entries = append(out.Entries, paths[r.path])
 	}
+	p.warnStatic(out)
 	return out, generated, nil
 }
 
@@ -256,12 +261,14 @@ func (g *gen) module(paths map[string]string) File {
 			assign(ti.FromJSON.Sym)
 		}
 	}
-	imports := g.findImports(everything)
+	g.paths = paths
+	static, dynamic := g.findImports(everything), dynamicPackages(everything)
+	static = slices.DeleteFunc(static, func(imp string) bool { return slices.Contains(dynamic, imp) })
 	pkgNames := map[string]string{}
 	for _, s := range g.sources {
 		pkgNames[s.path] = s.name
 	}
-	for _, imp := range imports {
+	for _, imp := range slices.Concat(static, dynamic) {
 		base := js.SafeName(pkgNames[imp])
 		name := base
 		for i := 1; taken[name]; i++ {
@@ -447,7 +454,7 @@ func (g *gen) module(paths map[string]string) File {
 	printed := func(s js.Stmt, d Decl) {
 		out, decls = append(out, s), append(decls, d)
 	}
-	for _, imp := range imports {
+	for _, imp := range static {
 		printed(js.Import{Namespace: g.imports[imp], From: g.importFrom(imp, paths)}, Decl{Kind: ImportDecl, Name: imp, JS: g.imports[imp]})
 	}
 	if len(g.polyfills) > 0 {
@@ -462,6 +469,24 @@ func (g *gen) module(paths map[string]string) File {
 	}
 	code, marks, spans := js.Print(out)
 	f := File{Path: g.path, Package: g.pkg.path, Code: code}
+	addImport := func(pkg string, dynamic bool) {
+		i := Import{Package: pkg, Path: paths[pkg], Dynamic: dynamic}
+		if s := g.sources[pkg]; s != nil && s.external != "" {
+			i.Path = s.external
+		} else if pkg == "" {
+			i.Path = polyfillPath
+		}
+		f.Imports = append(f.Imports, i)
+	}
+	for _, imp := range static {
+		addImport(imp, false)
+	}
+	if len(g.polyfills) > 0 {
+		addImport("", false)
+	}
+	for _, imp := range dynamic {
+		addImport(imp, true)
+	}
 	if g.cfg.SourceMaps && code != "" {
 		f.SourceMap = g.sourceMap(marks)
 	}
@@ -490,6 +515,8 @@ func (g *gen) implied(n any) []string {
 			return []string{name}
 		}
 		return []string{"Object"}
+	case *ir.Dyn:
+		return []string{"dyn", "Promise"}
 	case *ir.Panic:
 		return []string{"GoPanic"}
 	case *ir.DeferScope:

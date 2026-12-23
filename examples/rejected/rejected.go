@@ -6,7 +6,11 @@ import (
 	"slices"
 	"time"
 
+	//js:dynamic
+	"pkg.termer.net/esgo/examples/rejected/lazy"
+	"pkg.termer.net/esgo/examples/rejected/lazyonly" // want "package lazyonly must be imported with //js:dynamic"
 	"pkg.termer.net/esgo/examples/rejected/other"
+	"pkg.termer.net/esgo/meta"
 )
 
 type User struct{ Name string }
@@ -53,3 +57,21 @@ func syncOnly() {
 
 //js:snyc // want "unknown directive //js:snyc"
 func typo() {}
+
+var early = lazy.Count // want "lazy.Count can only be used in meta.Dyn or meta.MustDyn, because its package is imported dynamically"
+
+func dynamicUses() {
+	lazy.Small() // want "lazy.Small can only be used in meta.Dyn or meta.MustDyn, because its package is imported dynamically"
+	p := lazy.Plain{X: lazy.Limit}
+	p.Double() // want "lazy.Plain.Double can only be used in meta.Dyn or meta.MustDyn, because its package is imported dynamically"
+	f := func() {}
+	meta.MustDyn(f)       // want "meta.MustDyn needs a function literal, to know which packages to load"
+	meta.MustDyn(func() { // want "this does not use any code of a package that is imported with //js:dynamic"
+		println(lazy.Limit, p.X, lazyonly.X)
+	})
+}
+
+//js:sync
+func syncDyn() {
+	meta.MustDyn(func() { lazy.Small() }) // want "sync function syncDyn calls async function meta.MustDyn"
+}

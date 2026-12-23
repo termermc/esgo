@@ -20,6 +20,7 @@ type gen struct {
 	crossRefs map[string]bool            // names that other modules use
 	uses      map[string]map[string]bool // names of other modules that this one uses
 	states    map[*ir.TypeInfo]string
+	paths     map[string]string // package path to module
 }
 
 // name returns how this module refers to a package-level name.
@@ -189,6 +190,8 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 		return g.expr(e.X)
 	case *ir.FromJSON:
 		return g.ident(e.Type.FromJSON.Sym)
+	case *ir.Dyn:
+		return g.dyn(e)
 	case *ir.Func:
 		a := js.Arrow{Params: g.params(e), Async: e.Async, OneLine: e.OneLine}
 		if ret, ok := single(e.Body).(*ir.Return); ok && e.OneLine && ret.X != nil {
@@ -518,6 +521,11 @@ func (g *gen) stmtFrom(s ir.Stmt) []js.Stmt {
 	case *ir.IncDec:
 		return []js.Stmt{js.Update{Op: s.Op, X: g.expr(s.X)}}
 	case *ir.ExprStmt:
+		if d, ok := s.X.(*ir.Dyn); ok {
+			if block, ok := g.dynBlock(d); ok {
+				return []js.Stmt{block}
+			}
+		}
 		return []js.Stmt{js.ExprStmt{X: g.expr(s.X)}}
 	case *ir.Append:
 		elems := g.exprs(s.Elems)

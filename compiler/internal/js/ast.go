@@ -137,6 +137,8 @@ type Param struct {
 	Name string
 	Orig string // its name in the source, if that is different
 	Rest bool
+	// Pattern is what to destructure the argument into, instead of Name.
+	Pattern Expr
 }
 
 func (Ident) prec() int  { return precPrimary }

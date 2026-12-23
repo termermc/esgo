@@ -50,6 +50,17 @@ export async function tryAwait(promise, T_zero) {
   }
 }
 
+export async function dyn(load, f) {
+  let modules
+  try {
+    modules = await load
+  } catch (e) {
+    return toError(e)
+  }
+  await f(modules)
+  return null
+}
+
 export class Chan {
   #buffer = []
   #senders = []

@@ -199,6 +199,7 @@ func (p *program) factsSummary(s *source) string {
 	}
 	// Moving a function within its package does not matter.
 	slices.Sort(lines)
+	lines = append(lines, fmt.Sprint(s.dynamicOnly))
 	lines = append(lines, strings.Join(slices.Sorted(maps.Keys(p.addrTypes[s.path])), "\n"))
 	return hash(strings.Join(lines, "\n"))
 }

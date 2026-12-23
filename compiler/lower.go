@@ -76,6 +76,12 @@ func (l *lower) errorf(n ast.Node, format string, args ...any) {
 	}
 }
 
+func (l *lower) errorAt(pos token.Pos, format string, args ...any) {
+	if !l.quiet {
+		l.program.errorf(pos, format, args...)
+	}
+}
+
 func (l *lower) unsupported(n ast.Node, what string) ir.Expr {
 	l.errorf(n, "%s is not supported yet", what)
 	return &ir.Undefined{}
@@ -93,13 +99,14 @@ func (p *program) lowerPackage(s *source, decoders []*ir.TypeInfo) (*loweredPkg,
 		diags := len(p.diags)
 		l := &lower{
 			program: p, src: s, info: s.info, vars: vars, quiet: s.external != "",
-			pkg:    &loweredPkg{source: s, origins: p.newOrigins()},
+			pkg:    &loweredPkg{source: s, origins: p.newOrigins(s)},
 			locals: map[*types.Var]*ir.Local{}, varOf: map[*ir.Local]*types.Var{}, subst: map[types.Object]ir.Expr{},
 			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*funcFacts{},
 			notNull: map[*types.Var]bool{}, held: map[ast.Expr]ir.Expr{},
 			lines: map[*token.File]map[int]bool{}, methods: a.methods,
 		}
 		l.lowerFiles()
+		l.checkDynamic()
 		if !l.changed {
 			// Packages that are not lowered again still use these decoders.
 			l.quiet = true

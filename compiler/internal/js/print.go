@@ -428,7 +428,11 @@ func (p *printer) params(params []Param) {
 			p.ws("...")
 		}
 		p.mark(param.At, param.Orig)
-		p.ws(param.Name)
+		if param.Pattern != nil {
+			p.expr(param.Pattern, precAssign)
+		} else {
+			p.ws(param.Name)
+		}
 	}
 	p.ws(")")
 }

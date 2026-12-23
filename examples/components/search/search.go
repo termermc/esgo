@@ -35,7 +35,7 @@ func Search(h *ui.Handle[Props]) ui.Render {
 				ui.On("submit", func(ctx context.Context, e dom.Event) {
 					e.PreventDefault()
 					query = strings.TrimSpace(input.Value())
-					meta.Await(h.Update())
+					meta.MustAwait(h.Update())
 					input.Select()
 				}),
 				ui.Input(

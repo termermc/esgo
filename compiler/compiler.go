@@ -38,6 +38,8 @@ type Result struct {
 	Files []File
 	// Entries holds the path of each requested package's module.
 	Entries []string
+	// Warnings holds problems that do not stop the program from working.
+	Warnings []Diagnostic
 }
 
 // File is a generated JavaScript module.
@@ -51,9 +53,22 @@ type File struct {
 	// SourceMap is a source map in JSON, or empty. The code refers to it by the
 	// module's file name with .map added.
 	SourceMap string
+	// Imports lists the modules that this one imports. Loading it also loads those
+	// that are not dynamic.
+	Imports []Import
 	// Decls lists the parts of the module in order, followed by types that have no
 	// code. It must not be changed.
 	Decls []Decl
+}
+
+// Import is an import of another module.
+type Import struct {
+	// Path is the Path of a File, or a URL from Config.External.
+	Path string
+	// Package is the Go package's import path. It is empty for the polyfill file.
+	Package string
+	// Dynamic is set if the module is only loaded when meta.Dyn needs it.
+	Dynamic bool
 }
 
 // Diagnostic is a problem in the source code.

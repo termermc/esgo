@@ -31,22 +31,34 @@ func Async[T any](f func() T) Promise[T] {
 	return p
 }
 
-// Await waits for p and panics if it failed. In JavaScript: await p.
-func Await[T any](p Promise[T]) T {
-	v, err := TryAwait(p)
+// Await waits for p and returns its failure as an error.
+func Await[T any](p Promise[T]) (T, error) {
+	<-p.done
+	return *p.value, *p.err
+}
+
+// MustAwait is like Await, but panics if p failed. In JavaScript: await p.
+func MustAwait[T any](p Promise[T]) T {
+	v, err := Await(p)
 	if err != nil {
 		panic(err)
 	}
 	return v
 }
 
-// TryAwait waits for p and returns its failure as an error.
-func TryAwait[T any](p Promise[T]) (T, error) {
-	<-p.done
-	return *p.value, *p.err
-}
-
 // Push appends to s in place. In JavaScript: s.push(items).
 func Push[T any](s *[]T, items ...T) {
 	*s = append(*s, items...)
 }
+
+// Dyn loads the packages that f uses from imports marked //js:dynamic, and then
+// calls f. It returns an error if they could not be loaded, and then f was not
+// called. f must be a function literal. In JavaScript, packages are loaded with
+// import(). In native Go they are part of the program, so this only calls f.
+func Dyn(f func()) error {
+	f()
+	return nil
+}
+
+// MustDyn is like Dyn, but panics if the packages could not be loaded.
+func MustDyn(f func()) { f() }

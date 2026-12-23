@@ -222,7 +222,7 @@ func (l *lower) staticCall(n ast.Node, fn *types.Func, args []ir.Expr, targs *ty
 		}
 	}
 	l.calleeAsync = facts.Async
-	if facts.Inline != nil && !(l.noAwait && facts.Async) {
+	if facts.Inline != nil && !(l.noAwait && facts.Async) && l.canInline(fn, facts.Inline) {
 		if x, ok := l.inlineCall(facts.Inline, args); ok {
 			if facts.Async && n != nil {
 				l.markAsync(n, displayName(l.src, fn))
@@ -590,7 +590,7 @@ func isPure(x ir.Expr) bool {
 	pure := true
 	ir.Walk(x, func(n any) bool {
 		switch n := n.(type) {
-		case *ir.Call, *ir.IfaceCall, *ir.Await:
+		case *ir.Call, *ir.IfaceCall, *ir.Await, *ir.Dyn:
 			pure = false
 		case *ir.NewExpr:
 			if g, ok := n.Fun.(*ir.Global); !ok || g.Name != "Map" && g.Name != "Array" {
@@ -964,12 +964,15 @@ func (l *lower) metaCall(call *ast.CallExpr, fn *types.Func) ir.Expr {
 	case *ast.Ident:
 		targs = l.info.Instances[f].TypeArgs
 	}
+	if isDyn(fn) {
+		return l.dyn(call, fn)
+	}
 	switch fn.Name() {
+	case "MustAwait":
+		l.markAsync(call, "meta.MustAwait")
+		return &ir.Await{X: l.expr(call.Args[0])}
 	case "Await":
 		l.markAsync(call, "meta.Await")
-		return &ir.Await{X: l.expr(call.Args[0])}
-	case "TryAwait":
-		l.markAsync(call, "meta.TryAwait")
 		return &ir.Await{X: &ir.Call{Fun: &ir.Polyfill{Name: "tryAwait"}, Args: []ir.Expr{l.expr(call.Args[0]), l.zeroFunc(targs.At(0), call)}}}
 	case "Async":
 		if lit, ok := ast.Unparen(call.Args[0]).(*ast.FuncLit); ok {

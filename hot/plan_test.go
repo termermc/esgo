@@ -122,7 +122,7 @@ func main() {
 			{{"main.go", "lib.Name()", "lib.Long()"}},
 			{{"lib/lib.go", "+ Suffix", "+ Suffix + Suffix"}, {"main.go", "v.Text()", "v.Text() + lib.Suffix"}},
 		}, "2 6 wrapped lib\n3 6 wrapped lib\n4 6 wrapped lib?\n5 6 wrapped? lib??\n"},
-		{"new import", [][]edit{{{"main.go", "\"syscall/js\"", "\"syscall/js\"\n\t\"example.com/x/more\""}, {"main.go", "p.x * limit", "more.More"}}}, "reload: var More changed, package example.com/x/more is new"},
+		{"new import", [][]edit{{{"main.go", "\"syscall/js\"", "\"syscall/js\"\n\t\"example.com/x/more\""}, {"main.go", "p.x * limit", "more.More"}}}, "reload: package example.com/x/more is new, var More changed"},
 		{"keep", [][]edit{
 			{{"main.go", "total++", "total += 10"}},
 			{{"main.go", "return 1", "return 2"}},
@@ -237,4 +237,70 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// TestPlanDynamic checks which edits around dynamic imports need a reload.
+func TestPlanDynamic(t *testing.T) {
+	meta, err := filepath.Abs("../meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const program = `package main
+
+import (
+	//js:dynamic
+	"x/a"
+	"pkg.termer.net/esgo/meta"
+)
+
+func open() { meta.MustDyn(func() { a.Show() }) }
+
+func main() { open() }
+`
+	files := map[string]string{
+		"go.mod":  "module x\n\ngo 1.27.4\n\nrequire pkg.termer.net/esgo/meta v0.0.0\n\nreplace pkg.termer.net/esgo/meta => " + meta + "\n",
+		"main.go": program,
+		"a/a.go":  "package a\n\nconst C = 1\n\nfunc Show() { println(1) }\n",
+		"b/b.go":  "package b\n\nconst C = 1\n\nfunc Show() { println(1) }\n",
+	}
+	dir := t.TempDir()
+	c := compiler.New(compiler.Config{Dir: dir, Env: []string{"GOWORK=off"}, Development: true, Output: Output})
+	compile := func(edits ...string) *compiler.Result {
+		t.Helper()
+		for name, text := range files {
+			for i := 0; i < len(edits); i += 3 {
+				if edits[i] == name {
+					text = strings.Replace(text, edits[i+1], edits[i+2], 1)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := c.Compile(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	loaded := compile()
+	for _, test := range []struct {
+		want  string
+		edits []string
+	}{
+		{"", []string{"a/a.go", "println(1)", "println(2)"}},
+		{"", []string{"main.go", "{ a.Show() }", "{ a.Show(); a.Show() }"}},
+		{"", []string{"a/a.go", "func Show", "func More() { println(3) }\n\nfunc Show"}},
+		{"More is new in package x/a, which is loaded dynamically", []string{"a/a.go", "func Show", "func More() { println(3) }\n\nfunc Show", "main.go", "a.Show()", "a.More()"}},
+		{"", []string{"a/a.go", "func Show", "func More() { println(3) }\n\nfunc Show", "main.go", "a.Show()", "a.Show(); a.Show()"}},
+		{"package x/b is new", []string{"main.go", "\"x/a\"", "\"x/a\"\n\t//js:dynamic\n\t\"x/b\"", "main.go", "a.Show()", "a.Show(); b.Show()"}},
+	} {
+		u := Plan(loaded, loaded, compile(test.edits...), NeedsReload)
+		if got := strings.Join(u.Reload, ", "); got != test.want && !(test.want != "" && strings.Contains(got, test.want)) {
+			t.Errorf("%q: got %q, want %q", test.edits, got, test.want)
+		}
+	}
 }

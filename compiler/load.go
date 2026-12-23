@@ -51,6 +51,10 @@ type source struct {
 	// texts holds the text of each file, in the order of files.
 	texts [][]byte
 	diags []Diagnostic // problems with directives
+
+	importSpecs []importSpec
+	dynamic     map[string]bool // packages imported with //js:dynamic
+	dynamicOnly bool            // others must import this one with //js:dynamic
 }
 
 // loader holds the packages that are being compiled.

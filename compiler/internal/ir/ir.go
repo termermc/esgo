@@ -181,6 +181,13 @@ type (
 	}
 	// FromJSON refers to the function that decodes JSON into a struct.
 	FromJSON struct{ Type *TypeInfo }
+	// Dyn loads packages, and then calls F, a *Func that uses them. It is an error,
+	// or throws if Must is set.
+	Dyn struct {
+		Pkgs []string
+		F    Expr
+		Must bool
+	}
 	// Func is a function literal.
 	Func struct {
 		Params  []*Local
