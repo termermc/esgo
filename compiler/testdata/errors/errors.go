@@ -154,6 +154,12 @@ func big() { // want "//js:inline functions must have one simple statement"
 //js:ref // want "//js:ref has no effect here"
 var misplaced int
 
+//js:doesntexist // want "unknown directive //js:doesntexist"
+func unknownDirective() {
+	//js:snyc // want "unknown directive //js:snyc"
+	println(1)
+}
+
 func printing() { fmt.Println("x") } // want "fmt.Println is not supported by esgo"
 
 func fillAll(s ...int) { s[0] = 1 }
