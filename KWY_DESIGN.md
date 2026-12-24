@@ -10,7 +10,9 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 
 - Only the parts of a page that need JavaScript load it.
 - One app can run on a server, as static files, entirely in the browser, or as a mix of these.
-- An app that runs in the browser needs no server in its output. The measure for this is rewriting FriendNet's web UI, which uses Solid, in only Go.
+- An app that runs in the browser needs no server in its output.
+- Sites take full advantage of progressive enhancement. Pages, links, and forms work without JavaScript, and get better with it.
+- It must be technically possible to write FriendNet's web UI, which uses Solid, in only Go. That app is not a reference for good design.
 - Kwy is a prototype in this repository, and moves to its own later. It only uses public APIs of esgo.
 
 ## Packages
@@ -30,6 +32,61 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 **Proposed.** These work as in Remix: a component is a function that runs once, keeps its state in variables, and returns a function that renders. `Handle.Update` renders again.
 
 On a server a component also runs once, so work for the browser goes in `Handle.Mounted`.
+
+## Shared state
+
+**Decided.** As in Remix, a component provides a value to the components inside it, and shared state is an ordinary Go value with methods. Whoever uses such a value watches it explicitly. There are no signals with hidden tracking.
+
+**Proposed**, and not built yet:
+
+```go
+type Cart struct {
+	Changes
+	items []Item
+}
+
+func (c *Cart) Add(item Item) {
+	c.items = append(c.items, item)
+	c.Changed() // everyone who watches the cart renders again
+}
+
+var CartProvider = NewProvider[*Cart]()
+
+func Shop(h *Handle[ShopProps]) Render {
+	CartProvider.Provide(h, &Cart{})
+	return func() Node { … }
+}
+
+func CartCount(h *Handle[CartCountProps]) Render {
+	cart := CartProvider.Get(h)
+	h.Watch(cart) // until this component is removed
+	return func() Node { return Span(Text(strconv.Itoa(len(cart.items)))) }
+}
+```
+
+- `Get` returns the value from the nearest component outside that provides one. It panics if there is none, and `Lookup` reports it instead.
+- The key is a variable with a type. In Remix it is the component that provides the value, which in Go would need a type assertion.
+- It is not called a context, because `kwy.Context` is a request and Go has `context.Context`.
+- `Handle.Context` returns a `context.Context` that is canceled when the component is removed. Loops, timers, and requests that belong to a component use it, so there are no special helpers for them.
+- State should have a narrow provider that owns it, and not be one object with everything in the app.
+- `Watch` does nothing on a server.
+- Islands on a page from a server start separately, so they cannot get a value from a component outside of their island.
+
+**Open.** Values that can be watched one by one, such as one field of a `Cart`. This is only worth adding if real code gets repetitive without it.
+
+## Errors
+
+**Decided.** An error stays where it happens, and is always reported. As in Remix, there is no component for error boundaries at first.
+
+**Proposed**, and not built yet:
+
+- If a component fails when it renders again, what it showed before stays. If it fails the first time, it shows nothing. The components around it are not affected.
+- Errors in the browser go to `reportError`, so they are in the console, and tools that listen for the window's `error` event get them. This includes panics in event handlers.
+- A component that keeps rendering again without a pause is stopped and reported.
+- If a frame that already has content fails to load again, the content stays. If it has none, it shows what `App.Failed` returns.
+- If a page fails to load from a link, the browser loads it fully, as it does now, so the user sees what is wrong. A form is never sent again automatically. See [below](#sending).
+
+**Open.** A component that shows something else if its content fails, if an app needs it.
 
 ## Islands
 
@@ -127,6 +184,254 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 - The handler rejects forms from other sites, using `http.CrossOriginProtection`.
 - A page that has a mistake or a failed frame cannot be exported.
 
+### Safe defaults
+
+**Decided.** The defaults for links and caching are safe.
+
+**Proposed**, and not built yet:
+
+- `javascript:` URLs are blocked in `href`, `src`, `action`, `formaction`, `xlink:href`, and the `data` of an `object`, on servers and in browsers. Browsers ignore spaces and control characters in some places of a URL, so the check does too. Today they are not blocked. Other schemes are allowed, since apps use `blob:`, `tel:`, and their own.
+- Pages and frames have `Cache-Control: private, no-cache` unless the action sets it, and errors and redirects have `no-store`. A shared cache must not keep one user's page for another.
+
+### Navigation
+
+**Proposed**, and not built yet:
+
+- A link loads its page early if it has `Prefetch`: once the pointer rests on it, or when it is pressed. This is not the default, because it runs actions for pages that may never be opened. The next navigation uses the page that was loaded, which Remix leaves to the browser's cache. A `POST` discards it, and so does a short time.
+- The title of a new page is announced to screen readers.
+- While something loads, `<html>` and the link or form have `data-pending`, and after a short time also `data-slow`, so CSS can show progress without an island.
+
+## Forms
+
+**Decided.** Typed forms are a focus of Kwy. They must be ergonomic, and work fully without JavaScript.
+
+**Proposed**, and not built yet. Everything in this section is a first design to discuss.
+
+### Definition
+
+A form is a struct with a field for each control. One definition is used to render, decode, and check it.
+
+```go
+import "pkg.termer.net/kwy/form"
+
+type Review struct {
+	*form.Form
+	Text   *form.Field[string]
+	Rating *form.Field[int]
+}
+
+func NewReview() *Review {
+	f := form.New()
+	return &Review{
+		Form:   f,
+		Text:   f.Text("text", form.Required, form.MaxLength(500)),
+		Rating: f.Int("rating", form.Required, form.Min(1), form.Max(5)),
+	}
+}
+```
+
+- The Go compiler finds misspelled fields and wrong types.
+- It needs no reflection, struct tags, or generated code. Esgo has no `reflect`, and the same definition must work in a browser. A prototype of this shape gave the same results in Go and in JavaScript from esgo.
+- `Check` adds a rule in Go, such as `f.Text("name").Check(func(s string) error { … })`. Rules for several fields belong in the action. So do rules that need a database, because an island that uses the form has the code of `Check` too.
+
+### Action
+
+`App.Form` adds a route for both `GET` and `POST`. The same action shows the form, handles it, and shows it again with its mistakes:
+
+```go
+app.Form("/albums/{id}/reviews", func(c *Context) (Node, error) {
+	f := NewReview()
+	if f.Submitted(c) { // it was sent, and is valid
+		if err := save(c.Param("id"), f.Text.Value(), f.Rating.Value()); err == ErrDuplicate {
+			f.Text.Fail("You already wrote this.")
+		} else if err != nil {
+			return Node{}, err
+		} else {
+			c.Redirect("/albums/" + c.Param("id") + "/reviews")
+			return Node{}, nil
+		}
+	}
+	return Group(reviews(c), reviewForm(f)), nil
+})
+```
+
+- If a form is shown after it was sent, the status is 422. The action does not set it.
+- A redirect after success is needed so that reloading the page does not send the form again. Reporting an error if an action does neither would find mistakes early.
+- `f.Fail` is for a problem that is not about one field.
+- `f.Text.Set` sets the value that is there at first, such as for editing.
+- Several forms in one action have names, as in `form.New("delete")`. A hidden control has the name, so `Submitted` is only true for the form that was sent.
+
+### Rendering
+
+Fields give attributes and text, and the app decides on the elements around them:
+
+```go
+func reviewForm(f *Review) Node {
+	return f.Form.Render(
+		f.Text.Label("Review"),
+		f.Text.Textarea(Class("wide")),
+		f.Text.Problem(),
+		f.Rating.Label("Rating"),
+		f.Rating.Input(),
+		f.Rating.Problem(),
+		f.Problem(),
+		Button(Text("Add")))
+}
+```
+
+- An input has its name, type, value, and rules, such as `required` and `maxlength`. The browser checks these before it sends the form, even without JavaScript.
+- Labels and problems are connected to their input, with `for`, `aria-invalid`, and `aria-describedby`. The first field with a problem gets the focus.
+- After a mistake, fields keep what was typed, even if it is not a valid value. Passwords and fields with `form.Secret` do not.
+- `form.Any` is an interface that all fields have, so an app can write one component for its label, input, and problem.
+
+### Size of rules
+
+**Decided.** Code for fields and rules that an island or app does not use must not be in its files.
+
+**Proposed.** [Valibot](https://valibot.dev/) was the model for this. It has small functions, and each rule has its own check and message, so the code that runs the rules does not mention any of them.
+
+- A rule is a value with an HTML attribute and a check: `Rule{attr, value, check}`. Rendering and checking only loop over a field's rules. A struct with a field for each possible rule would keep all of them.
+- The same is true for fields. What decodes a type is given to a general function by `f.Int`, and is not in a list of types.
+- Valibot avoids methods, because JavaScript bundlers cannot remove unused ones. Esgo can, since it emits them as functions, so `f.Text` and `form.Text` cost the same.
+- **Decided.** In a browser, rules that HTML has are only attributes. The browser checks them and shows its own messages, which are already translated. Their checks in Go are only for servers. Decoding and `Check` still run as Go. A form that is handled in the browser is checked with `checkValidity` first, since scripts can send one without that.
+- A form that is not in an island needs no code for its rules at all.
+- Text that a browser accepts must also be accepted by the server, so rules such as `form.Email` follow the definitions of HTML.
+
+Sizes of a prototype, compressed with gzip, with the whole program but without Kwy:
+
+| Form | One struct for all rules | Rules with their own check | Attributes only, in the browser |
+| --- | --- | --- | --- |
+| One required text | 1,281 | 554 | 497 |
+| Email and password | 1,315 | 868 | 549 |
+| All fields and rules | 1,680 | 1,520 | 1,143 |
+
+The last column does not have the code that would show the browser's messages. The same email and password check with Valibot is 1,557, without rendering.
+
+Esgo's bundler makes one file for each Go package that islands share, with everything that any of them uses. Fields and rules that need much code, such as dates with time zones, should therefore have their own package.
+
+**Open.** Browsers check `minlength` and `maxlength` only for text that the user changed.
+
+### Messages
+
+**Decided.** The browser's messages and its API for custom rules are used where they work. If a form was sent without JavaScript, the page still shows what is wrong.
+
+HTML has no way for a server to give a message to the browser's own validation. `setCustomValidity` needs JavaScript, and there is no attribute for it. The [feature request](https://github.com/whatwg/html/issues/10744) for messages in HTML is open, without a concrete design.
+
+**Proposed.**
+
+| | HTML's rules | `Check` | Found by the action |
+| --- | --- | --- | --- |
+| No JavaScript | The browser, before sending | The server | The server |
+| JavaScript, no island | The browser, before sending | The server, without loading a page | The server, without loading a page |
+| Island | The browser, also when leaving a field | Go, given to the browser with `setCustomValidity` | The server, without loading a page |
+
+- What the server finds is always text in the page, where `Problem` is. The response has the status 422, and the first wrong field has `autofocus`, `aria-invalid`, and `aria-describedby`. Screen readers therefore read the message with the field, also without JavaScript.
+- An island puts the browser's `validationMessage` in the same place, instead of the browser's popup. Other forms keep the popup, which needs no code.
+- What the server finds is not given to `setCustomValidity`. The browser would refuse to send the form until that field changes, but the reason may be gone, such as a name that is free again.
+- CSS has to style both `:user-invalid` and `[aria-invalid="true"]`. A field that is wrong according to the server does not match `:user-invalid` when the page loads.
+- The server's text for HTML's rules is only seen if a browser did not check them. Apps can replace the text of any rule. With JavaScript, that needs an island.
+
+A server can make the browser refuse a value by itself, with a `pattern` that excludes it and the reason as the `title`. In Chrome this blocks sending the same value again, without JavaScript. It is not used, because it has the same problem as above, only works for some inputs, and does not show anything until the form is sent again.
+
+### Frames without JavaScript
+
+A form is often in a frame, such as the reviews of an album. Without JavaScript the whole page has to be loaded, but the form's URL is only that of the frame. Today `shop` has to check `Context.Framed` to redirect to the right place, and after a mistake the user only sees the reviews without their album.
+
+`App.Form` and `App.Get` can say which page a frame is in:
+
+```go
+app.Form("/albums/{id}/reviews", s.reviews, Inside("/albums/{id}"))
+```
+
+If a browser loads that URL as a page, the app shows `/albums/{id}`, with this response in its frame. A redirect to the frame's URL works in both cases, and `shop` needs no special code.
+
+### Sending
+
+With JavaScript, the runtime does these things for each form, without an island:
+
+- It has `data-pending` while it is sent, and is not sent twice at once.
+- If there is no response, everything typed stays, and an element from `f.Unsent(…)` appears, such as a message to try again. Forms are not sent again automatically, since the server may have received them.
+- After a mistake, only what is different on the page changes, so focus and scroll positions stay.
+
+An island can listen for a form being sent, as in Remix. The event has what was sent, and tells when it is finished. This allows showing a result before the server confirms it.
+
+### In islands
+
+Rules of the browser are enough for many forms. For more, an island uses the same definition. `f.Watch(h)` then checks a field once the user leaves it. The browser checks the rules that HTML has, and rules from `Check` run as Go in the browser. The server checks everything again.
+
+What the server found must also get to the island. `f.State()` is for its props, and has the values and problems, without secrets.
+
+Input from before an island has started is not lost. Text that was typed is sent to its handlers as `input` and `change` events, and clicks on its buttons run once it is ready. Today such text stays, but the component does not know about it, and replaces it if it renders the input's value. Links and forms keep working as HTML until then.
+
+### Open questions
+
+- **Open.** Files, their limits, and where they are kept. `form.File` cannot be the same in a browser and on a server.
+- **Open.** Lists of fields, such as the rows of an invoice.
+- **Open.** Translating the messages of built-in rules.
+- **Open.** Whether text is trimmed, and how an optional number that is empty differs from 0.
+- **Open.** Rules that need a server while typing, such as whether a name is taken.
+- **Open.** Static pages. A file cannot handle a form, so exporting one that needs a server should be an error, unless its action is in the browser or on another server.
+
+## Typed server functions
+
+**Decided.** Calling a function on the server from Go in the browser is useful, but needs much more design. It is not built until then. Forms and frames cover the common cases, as in Remix, which does not have such functions. Other API clients must stay possible.
+
+**Open.** Questions for that design:
+
+- **Stability.** Pages stay open while the server is updated. What may change about a function without breaking them? Does an old page get an error, load again, or use an older version of the function? Is the address of a function part of an API that others can use, or private to one build?
+- **Wire format.** JSON, Protobuf, or something else. How are 64-bit integers, times, bytes, maps, and nil slices sent? What happens with fields that only one side knows?
+- **Errors.** Which ones reach the browser, how are they told apart there, and how is a failed connection different from a failed function?
+- **Declaration.** An interface, as in Gothic, or a function that is marked. The code of the function, and what it imports, must never be in a browser's files.
+- **Security.** Functions are public addresses, though they look like private calls. How are sign-in, permissions, limits, and requests from other sites handled, so that the safe way is the easy one?
+- **Streams and cancellation.** Whether a channel or iterator can be a result, and how cancellation reaches the server.
+- **Apps without a server** in their output, which may use a server elsewhere.
+
+## Testing
+
+**Proposed**, and not built yet:
+
+- A helper for apps renders a component in a real browser, and waits until it has updated after each interaction. Actions can already be tested with `App.Handler` and `httptest`.
+- Kwy tests itself with random links, forms, and history steps. After each one, the page must be the same as if it was loaded fully. A model of all navigation states, as in Remix, may follow.
+- Each form in the examples is tested with and without JavaScript.
+
+## Other frameworks
+
+Kwy is based on Remix v3. These two were compared in December 2026, together with Remix's current source:
+
+- [Gothic](https://github.com/metruzanca/gothic) has Go views and messages as in Bubble Tea, and compiles a small part of Go to JavaScript.
+- [Weftwood](https://github.com/weftwood/weftwood) has Go templates with islands and signals, whose code is TypeScript.
+
+| Borrowed | From |
+| --- | --- |
+| Shared state, containing errors, events for sending forms, blocking `javascript:` URLs, cancellation with a component | Remix |
+| Telling components about input from before they started | Remix, and Weftwood for clicks |
+| Links that load early | Remix for choosing them, Weftwood for using the result |
+| One definition for a form's fields, rules, and problems | Weftwood and Remix |
+| Rules with their own checks, so unused ones are not in the files | [Valibot](https://valibot.dev/) |
+| Private caching, announcing pages, attributes while loading, random tests | Weftwood |
+
+| Not used | Why |
+| --- | --- |
+| A template language | It needs its own parser, formatter, and editor support, and tools for esgo never deal with Go source text. |
+| TypeScript in components | Go on both sides is the point of Kwy. |
+| Bindings made by a compiler | Esgo would need to know about the framework, and views could only have forms that it recognizes. |
+| Messages for each change | Variables are much shorter for small islands. |
+| Routes from files | They need generated code, and `App` works in all modes. |
+| Sign-in, mail, and jobs | They can be separate packages. |
+
+Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar components.
+
+## Order of work
+
+**Decided**, apart from the place of typed forms, which is **Proposed**. They come right after what they depend on.
+
+1. Safe defaults, and input from before an island has started.
+2. Containing errors, and what forms show while they are sent or if that fails.
+3. Typed forms, with `Inside` for frames.
+4. Shared state, and `Handle.Context`.
+5. Links that load early, announcing pages, random tests, and the helper for testing components.
+6. Typed server functions, after their design.
+
 ## Size
 
 Compressed with gzip, in the examples:
@@ -142,16 +447,17 @@ Compressed with gzip, in the examples:
 
 - esgo's bundler splits code by Go package. Islands in one package share a file with all of the package's components, so a large island should have its own package.
 - Only tested in Chrome.
+- A form in a frame needs its own code to work without JavaScript. See [Forms](#frames-without-javascript).
+- After a new version is deployed, islands that were not loaded yet may be missing from pages that are still open, until those load again.
 - `Head` does not change during navigation, apart from the title.
 - A page that the browser renders replaces HTML from a file completely, including its layout. State in the layout is lost there.
 
 ## Todo
 
-- **Open.** Styles. FriendNet uses CSS modules.
-- **Open.** Shared state. `friends` has a hand-written `Watch`. FriendNet has about 90 signals, and passes state through contexts.
-- **Open.** A client for APIs. FriendNet uses Connect with Protobuf, including streams over a WebSocket.
-- **Open.** Containing errors while rendering to a part of a page, in the browser.
+Besides the [order of work](#order-of-work):
+
+- **Open.** Styles that only apply to one component.
+- **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
 - Hot reloading, using esgo's `hot`.
-- Prefetching links.
 - Setting query parameters without writing the whole URL.
 - A wider `dom` package.
