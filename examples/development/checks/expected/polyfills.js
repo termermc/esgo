@@ -224,10 +224,6 @@ export function clearSlice(s, zero) {
 }
 
 // Sets every struct in s to its zero value. Pointers to them see the change.
-export function clearStructs(s, zero) {
-  for (const x of s) Object.assign(x, zero())
-}
-
 export const encodeUTF8 = (s) => Array.from(new TextEncoder().encode(s))
 
 export function decodeUTF8(b) {

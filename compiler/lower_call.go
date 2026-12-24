@@ -886,14 +886,23 @@ func (l *lower) builtinStmt(call *ast.CallExpr, name string) ir.Expr {
 			case *ir.Lit, *ir.StrLit, *ir.Null:
 				return &ir.Call{Fun: &ir.Member{X: x, Name: "fill"}, Args: []ir.Expr{zero}}
 			}
-			name := "clearSlice"
 			if l.addressed(s.Elem()) {
-				if l.structType(s.Elem()) == nil {
+				c, ok := zero.(*ir.Construct)
+				if !ok {
 					return l.unsupported(call, "clearing a slice whose elements have pointers to them")
 				}
-				name = "clearStructs"
+				// Clear each struct in place, so that pointers to it see the change.
+				local := &ir.Local{Name: "x"}
+				loop := &ir.ForOf{Locals: []*ir.Local{local}, X: x}
+				for i, value := range c.Fields {
+					if name := c.Type.Struct.Field(i).Name(); name != "_" {
+						loop.Body = append(loop.Body, &ir.Assign{Op: "=", Target: &ir.Member{X: &ir.LocalRef{Local: local}, Name: name}, X: value})
+					}
+				}
+				l.emit(loop)
+				return nil
 			}
-			return &ir.Call{Fun: &ir.Polyfill{Name: name}, Args: []ir.Expr{x, l.zeroFunc(s.Elem(), call)}}
+			return &ir.Call{Fun: &ir.Polyfill{Name: "clearSlice"}, Args: []ir.Expr{x, l.zeroFunc(s.Elem(), call)}}
 		}
 		return &ir.Call{Fun: &ir.Member{X: l.expr(call.Args[0]), Name: "clear", Optional: !l.isNotNull(call.Args[0])}}
 	case "close":

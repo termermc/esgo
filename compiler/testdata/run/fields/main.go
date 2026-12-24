@@ -102,6 +102,7 @@ var leaked []int
 func leak() []int { return leaked }
 
 func main() {
+	clearInPlace()
 	p := &parser{}
 	p.add(1)
 	p.add(2)
@@ -195,4 +196,34 @@ func main() {
 	list := slices.Concat([]item{{1}}, p.items)
 	list[1].n = 100
 	println(len(list), p.items[0].n)
+}
+
+type cell struct {
+	n     int
+	name  string
+	parts []int
+	inner item
+	next  *cell
+	_     int
+}
+
+// clearInPlace clears structs that have pointers to them.
+func clearInPlace() {
+	cells := []cell{{n: 1, name: "a", parts: []int{1}, inner: item{2}}, {n: 3}}
+	p := &cells[0]
+	p.next = &cells[1]
+	clear(cells)
+	println(p.n, p.name == "", len(p.parts), p.inner.n, p.next == nil, len(cells))
+	p.n = 5
+	cells[1].n = 6
+	println(cells[0].n, cells[1].n)
+	deferClear(cells)
+	println(p.n, cells[1].n)
+	var none []cell
+	clear(none)
+}
+
+func deferClear(cells []cell) {
+	defer clear(cells)
+	println("before", cells[0].n)
 }

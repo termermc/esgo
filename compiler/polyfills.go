@@ -215,10 +215,6 @@ function pushAll(s, x) {
 function clearSlice(s, zero) {
   for (let i = 0; i < s.length; i++) s[i] = zero()
 }`},
-	{"clearStructs", nil, `// Sets every struct in s to its zero value. Pointers to them see the change.
-function clearStructs(s, zero) {
-  for (const x of s) Object.assign(x, zero())
-}`},
 	{"encodeUTF8", nil, `const encodeUTF8 = (s) => Array.from(new TextEncoder().encode(s))`},
 	{"decodeUTF8", nil, `// Converts UTF-8 bytes to a string. Short ASCII skips the slower TextDecoder.
 function decodeUTF8(b) {

@@ -6,6 +6,7 @@ import (
 )
 
 func main() {
+	constantChars()
 	s := "hello, world"
 	println(len(s), s[1], s[:5], s[7:], s[3:5])
 	println(strings.ToUpper(s), strings.Contains(s, "wor"), strings.Index(s, "o"), strings.LastIndex(s, "o"))
@@ -55,4 +56,12 @@ func main() {
 	c += 1
 	println(string(rune(c)), "quote\"d\n\ttab\\ \u2028 ${x}")
 	println(strconv.FormatBool(true))
+}
+
+// constantChars uses characters that are constants after inlining.
+func constantChars() {
+	s := "a\"b\\c\nd\x00e'f`g${h}"
+	println(strings.IndexByte(s, '"'), strings.IndexByte(s, '\\'), strings.IndexByte(s, '\n'), strings.IndexByte(s, 0))
+	println(strings.LastIndexByte(s, '\''), strings.IndexByte(s, '`'), strings.IndexByte(s, '$'), strings.IndexByte(s, 'z'))
+	println(strings.IndexRune("a\u2028", '\u2028'), strings.IndexRune("a\u00e9", '\u00e9'), strings.IndexRune("a\U0001f600", '\U0001f600'))
 }

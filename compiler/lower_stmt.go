@@ -1826,6 +1826,12 @@ func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.St
 		l.emit(d)
 		return
 	}
+	if get, ok := value.(*ir.Call); ok && oneLookup && !blank(0) && !blank(1) {
+		local := &ir.Local{Name: "$v"}
+		l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{get}})
+		has = &ir.Binary{Op: "!==", X: &ir.LocalRef{Local: local}, Y: &ir.Undefined{}}
+		full = &ir.Binary{Op: "??", X: &ir.LocalRef{Local: local}, Y: zero()}
+	}
 	l.assignValues(lhs, &ir.Array{Elems: []ir.Expr{full, has}}, tok)
 }
 

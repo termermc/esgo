@@ -5,6 +5,7 @@ type P struct{ N int }
 func get(m map[string]int, k string) int { return m[k] }
 
 func main() {
+	existingVars()
 	var m map[string]int
 	println(m["a"], len(m), m == nil)
 	if _, ok := m["x"]; !ok {
@@ -84,4 +85,51 @@ func main() {
 		n++
 	}
 	println(n)
+}
+
+type found struct {
+	n  int
+	ok bool
+}
+
+// existingVars looks up keys using variables that already exist.
+func existingVars() {
+	m := map[string]int{"zero": 0, "one": 1}
+	var none map[string]int
+	n, ok := 7, false
+	n, ok = m["zero"]
+	println(n, ok)
+	n, ok = m["missing"]
+	println(n, ok)
+	n, ok = none["one"]
+	println(n, ok)
+	var f found
+	f.n, f.ok = m["one"]
+	println(f.n, f.ok)
+	keys := []string{"missing", "one"}
+	for i := range keys {
+		if n, ok = m[keys[i]]; ok {
+			println(keys[i], n)
+		} else if n, ok = m["zero"]; ok {
+			println("zero", n)
+		}
+	}
+	structs := map[string]found{"a": {n: 4}}
+	f, ok = structs["a"]
+	f.n++
+	println(f.n, structs["a"].n, ok)
+	f, ok = structs["b"]
+	println(f.n, ok)
+	pointers := map[string]*found{"nil": nil}
+	var p *found
+	p, ok = pointers["nil"]
+	println(p == nil, ok)
+	p, ok = pointers["b"]
+	println(p == nil, ok)
+	println(result(m, "one"))
+}
+
+func result(m map[string]int, key string) (n int, ok bool) {
+	n, ok = m[key]
+	return n, ok
 }

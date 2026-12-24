@@ -3,6 +3,7 @@ package compiler
 import (
 	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
@@ -177,6 +178,9 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 		}
 		return i
 	case *ir.Call:
+		if s, ok := constantChar(e); ok {
+			return js.Str{Value: s}
+		}
 		return js.Call{Fun: g.expr(e.Fun), Args: g.list(e.Args, e.Layout)}
 	case *ir.NewExpr:
 		return js.Call{Fun: g.expr(e.Fun), Args: js.Args(g.exprs(e.Args)...), New: true}
@@ -322,6 +326,29 @@ func (g *gen) params(f *ir.Func) []js.Param {
 		out[i] = js.Param{Loc: id.Loc, Name: id.Name, Orig: id.Orig, Rest: f.Rest && i == len(f.Params)-1}
 	}
 	return out
+}
+
+// constantChar returns the string that String.fromCharCode or String.fromCodePoint
+// makes from a constant, which is often only known after inlining.
+func constantChar(call *ir.Call) (string, bool) {
+	m, ok := call.Fun.(*ir.Member)
+	if !ok || len(call.Args) != 1 || m.Name != "fromCharCode" && m.Name != "fromCodePoint" {
+		return "", false
+	}
+	str, ok := m.X.(*ir.Global)
+	if !ok || str.Name != "String" {
+		return "", false
+	}
+	lit, ok := call.Args[0].(*ir.Lit)
+	if !ok {
+		return "", false
+	}
+	// Larger ones could be surrogates, which a Go string cannot hold.
+	c, err := strconv.ParseUint(lit.Text, 10, 16)
+	if err != nil || c >= 0xd800 {
+		return "", false
+	}
+	return string(rune(c)), true
 }
 
 func (g *gen) construct(ti *ir.TypeInfo, fields []js.Expr, layout ir.Layout) js.Expr {
