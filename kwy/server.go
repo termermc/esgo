@@ -4,6 +4,7 @@ package kwy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -15,33 +16,32 @@ import (
 // Assets are the files that package build created for the browser.
 type Assets struct {
 	files   fs.FS
+	path    string // of their URLs, with a slash at both ends
 	runtime assetFile
 	islands map[string]assetFile
 }
 
 type assetFile struct {
 	File    string   `json:"file"`
+	ID      string   `json:"id,omitempty"`      // of an island, in HTML
 	Imports []string `json:"imports,omitempty"` // what else to preload
 }
 
-// ManifestName is the name of the file that lists the assets.
-const ManifestName = "kwy.json"
-
-// LoadAssets reads the assets in a directory, which is called _kwy in the output
-// of package build.
-func LoadAssets(files fs.FS) (*Assets, error) {
-	data, err := fs.ReadFile(files, ManifestName)
-	if err != nil {
-		return nil, fmt.Errorf("kwy: the assets are missing; build the app first: %w", err)
-	}
+// LoadAssets returns the assets of an earlier build. files has the files that the
+// browser needs, and manifest is the content of build.Config.Manifest.
+func LoadAssets(files fs.FS, manifest []byte) (*Assets, error) {
 	var m struct {
+		Path    string               `json:"path"`
 		Runtime assetFile            `json:"runtime"`
 		Islands map[string]assetFile `json:"islands"`
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("kwy: %s: %w", ManifestName, err)
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return nil, fmt.Errorf("kwy: invalid manifest: %w", err)
 	}
-	return &Assets{files: files, runtime: m.Runtime, islands: m.Islands}, nil
+	if len(m.Path) < 3 || m.Path[0] != '/' || m.Path[len(m.Path)-1] != '/' || m.Runtime.File == "" {
+		return nil, errors.New("kwy: the manifest is not from this version of Kwy")
+	}
+	return &Assets{files: files, path: m.Path, runtime: m.Runtime, islands: m.Islands}, nil
 }
 
 // Options configures Handler.
@@ -54,18 +54,22 @@ type Options struct {
 
 // headers of requests from the browser part of Kwy, and of responses to them.
 const (
-	requestHeader = "X-Kwy-Request" // page or frame
-	runtimeHeader = "X-Kwy-Runtime"
+	requestHeader = "X-Partial" // page or frame
+	runtimeHeader = "X-App-Version"
 )
 
 // Handler returns an HTTP handler for the app and its assets. It rejects forms from
 // other sites.
 func (a *App) Handler(o Options) http.Handler {
-	files := http.StripPrefix(AssetsPath, http.FileServerFS(o.Assets.files))
+	files := http.StripPrefix(o.Assets.path, http.FileServerFS(o.Assets.files))
 	pages := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { a.serve(w, req, o) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !strings.HasPrefix(req.URL.Path, AssetsPath) {
+		if !strings.HasPrefix(req.URL.Path, o.Assets.path) {
 			pages.ServeHTTP(w, req)
+			return
+		}
+		if strings.HasSuffix(req.URL.Path, "/") {
+			http.NotFound(w, req) // instead of a list of the files
 			return
 		}
 		if o.Development {
@@ -106,7 +110,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		return
 	}
 	header.Set("Content-Type", "text/html; charset=utf-8")
-	header.Set(runtimeHeader, AssetsPath+o.Assets.runtime.File)
+	header.Set(runtimeHeader, o.Assets.path+o.Assets.runtime.File)
 	r := &renderer{app: a, assets: o.Assets, development: o.Development, c: c, ids: new(int)}
 	if req.Header.Get(requestHeader) != "" {
 		r.mode = partial
@@ -139,7 +143,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 				sub.b.WriteString("<p>Mistake: " + html.EscapeString(sub.err.Error()) + "</p>")
 			}
 			// The empty comment tells that the template is complete.
-			io.WriteString(w, `<template data-kwy-frame="`+p.id+`">`+sub.b.String()+"</template><!---->")
+			io.WriteString(w, `<template data-frame="`+p.id+`">`+sub.b.String()+"</template><!---->")
 			r.pending = append(r.pending, sub.pending...)
 		case <-req.Context().Done():
 			return

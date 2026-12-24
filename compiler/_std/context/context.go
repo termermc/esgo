@@ -85,7 +85,7 @@ func newCanceler(parent Context) *canceler {
 		p.kids[c] = true
 		c.parent = p
 	} else if _, ok := parent.(*background); !ok {
-		panic("context: esgo does not support contexts with a parent of a custom type")
+		panic("context: a parent of a custom type is not supported")
 	}
 	return c
 }

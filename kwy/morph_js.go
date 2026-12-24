@@ -3,7 +3,6 @@
 package kwy
 
 import (
-	"strings"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
@@ -26,14 +25,14 @@ func unitsOf(n, end js.Value) []*unit {
 		case isElement(n):
 			key := n.Get("id").String()
 			if key == "" {
-				if k := n.Call("getAttribute", "data-kwy-key"); !k.IsNull() {
+				if k := n.Call("getAttribute", "data-key"); !k.IsNull() {
 					key = k.String()
 				}
 			}
 			u.kind = "<" + n.Get("localName").String() + " " + key
 		case !isComment(n):
 			u.kind = "text"
-		case strings.HasPrefix(n.Get("data").String(), "kwy:"):
+		case isMark(n.Get("data").String()):
 			u.last = endOf(n)
 			switch {
 			case marked(n, "i"):
@@ -105,10 +104,10 @@ func canChange(old, u *unit) bool {
 		}
 	case marked(u.first, "i"):
 		// Before its code has loaded, an island is only HTML.
-		is := old.first.Get("kwy")
+		is := old.first.Get("$part")
 		return !is.IsUndefined() && asIsland(is).root != nil
 	case marked(u.first, "f"):
-		return !old.first.Get("kwy").IsUndefined()
+		return !old.first.Get("$part").IsUndefined()
 	}
 	return true
 }
@@ -127,9 +126,9 @@ func change(old, u *unit) {
 		from := &IslandRoot{}
 		from.start, from.end = b, u.last
 		from.read()
-		asIsland(a.Get("kwy")).receive(from)
+		asIsland(a.Get("$part")).receive(from)
 	case marked(a, "f"):
-		asPointer[FrameHandle](a.Get("kwy")).receive(b, u.last)
+		asPointer[FrameHandle](a.Get("$part")).receive(b, u.last)
 	case marked(a, "c"), marked(a, "s"):
 		morph(a.Get("parentNode"), a.Get("nextSibling"), old.last, b.Get("nextSibling"), u.last)
 	default:

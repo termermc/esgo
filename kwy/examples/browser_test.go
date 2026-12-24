@@ -136,6 +136,67 @@ func TestMixed(t *testing.T) {
 	})
 }
 
+// TestNoReferences checks that production builds do not mention Kwy or the Go
+// packages of the app.
+func TestNoReferences(t *testing.T) {
+	t.Parallel()
+	manifest := filepath.Join(t.TempDir(), "manifest.json")
+	out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Path: "/static/js", Manifest: manifest})
+	a, shop := app.New()
+	shop.Delay = func() {}
+	if err := build.Pages(out, a, assets, "/", "/albums/blue"); err != nil {
+		t.Fatal(err)
+	}
+	if err := build.Shell(filepath.Join(out, "shell.html"), a, assets, kwy.Node{}); err != nil {
+		t.Fatal(err)
+	}
+	texts := map[string]string{}
+	err := filepath.WalkDir(out, func(name string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			data, err := os.ReadFile(name)
+			texts[strings.TrimPrefix(name, out)] = name[len(out):] + string(data)
+			return err
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A server that only has the output of the build.
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err = kwy.LoadAssets(os.DirFS(filepath.Join(out, "static/js")), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.Handler(kwy.Options{Assets: assets})
+	for _, kind := range []string{"", "page", "frame"} {
+		for _, path := range []string{"/albums/blue", "/missing", "/static/js/", "/static/js/missing.js"} {
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set("X-Partial", kind)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			texts[kind+" "+path] = fmt.Sprint(w.Header()) + w.Body.String()
+		}
+	}
+	scripts := 0
+	for name, text := range texts {
+		if strings.HasPrefix(name, "/static/js/") {
+			scripts++
+		}
+		for _, word := range []string{"kwy", "esgo", "termer", "examples/shop"} {
+			if i := strings.Index(strings.ToLower(text), word); i >= 0 {
+				t.Errorf("%s mentions %s: …%s…", name, word, text[max(0, i-60):min(len(text), i+60)])
+			}
+		}
+	}
+	if scripts < 4 {
+		t.Errorf("only %d scripts were checked", scripts)
+	}
+}
+
 // runChrome runs a scenario of tests_test.js on a site, with the Navigation API and
 // without it.
 func runChrome(t *testing.T, scenario string, site func(t *testing.T) http.Handler) {

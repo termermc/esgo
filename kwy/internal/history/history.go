@@ -118,12 +118,12 @@ func Handle(o *Options) {
 	})
 	listen(js.Global(), "popstate", func(js.Value) {
 		state := entries().Get("state")
-		if !exists(state) || !exists(state.Get("kwy")) {
+		if !exists(state) || !exists(state.Get("entry")) {
 			nameEntry() // a link to an element on the same page
 			return
 		}
 		savePosition()
-		entry = state.Get("kwy").Int()
+		entry = state.Get("entry").Int()
 		url := currentURL()
 		if pathOf(url) == address {
 			restorePosition(url)
@@ -166,7 +166,7 @@ func nameEntry() {
 }
 
 func setEntry(method, url string) {
-	entries().Call(method, meta.Object(map[string]int{"kwy": entry}), "", url)
+	entries().Call(method, meta.Object(map[string]int{"entry": entry}), "", url)
 }
 
 func savePosition() {

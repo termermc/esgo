@@ -10,9 +10,11 @@ import (
 	"go/token"
 	"go/types"
 	"hash/fnv"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +40,13 @@ type Config struct {
 	// Browser is a main package for the browser, which must call kwy.Run or
 	// kwy.Start. By default, one that calls kwy.Start is generated.
 	Browser string
+	// Path is the URL path of the files for the browser, which are in the directory
+	// with the same name in Out. The default is /_app/. Nothing else can be there.
+	Path string
+	// Manifest is an optional file, relative to Dir, for kwy.LoadAssets. It lets a
+	// server run without building the app first. It names the app's Go packages, so
+	// it should not be served.
+	Manifest string
 	// Development keeps files separate and readable, and adds runtime checks.
 	Development bool
 }
@@ -49,7 +58,7 @@ type island struct {
 
 func (i island) name() string { return i.pkg + "." + i.fn }
 
-// Assets compiles the code for the browser to the directory _kwy in cfg.Out,
+// Assets compiles the code for the browser to the directory cfg.Path in cfg.Out,
 // which it replaces.
 func Assets(cfg Config) (*kwy.Assets, error) {
 	if cfg.Out == "" {
@@ -62,6 +71,18 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 	out := cfg.Out
 	if !filepath.IsAbs(out) {
 		out = filepath.Join(dir, out)
+	}
+	urlPath := cfg.Path
+	if urlPath == "" {
+		urlPath = "/_app/"
+	}
+	urlPath = path.Clean("/"+urlPath) + "/"
+	if urlPath == "//" || !validPath.MatchString(urlPath) {
+		return nil, fmt.Errorf("kwy: Config.Path cannot be %q", cfg.Path)
+	}
+	assets := filepath.Join(out, filepath.FromSlash(urlPath))
+	if err := checkOwned(assets); err != nil {
+		return nil, err
 	}
 	islands, err := findIslands(dir, cfg.Packages)
 	if err != nil {
@@ -91,17 +112,19 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 		}
 	}
 	patterns := []string{runtime}
+	var ids []string
 	for _, is := range islands {
 		name := strings.ToLower(is.fn) + "_" + shortHash(is.pkg)
 		if slices.Contains(patterns, "./"+gen+"/"+name) {
 			name += "_" + is.fn // the names only differ by case
 		}
 		pattern, err := write(name, fmt.Sprintf("package %s\n\nimport (\n\t%q\n\tisland %q\n)\n\nfunc init() {\n\tkwy.Register(%q, func(root *kwy.IslandRoot) { kwy.StartIsland(root, island.%s) })\n}\n",
-			name, kwyPath, is.pkg, is.name(), is.fn))
+			name, kwyPath, is.pkg, name, is.fn))
 		if err != nil {
 			return nil, err
 		}
 		patterns = append(patterns, pattern)
+		ids = append(ids, name)
 	}
 
 	paths, err := importPaths(dir, patterns)
@@ -120,6 +143,7 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 
 	type asset struct {
 		File    string   `json:"file"`
+		ID      string   `json:"id,omitempty"`
 		Imports []string `json:"imports,omitempty"`
 	}
 	files := map[string]*compiler.File{}
@@ -150,24 +174,28 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 		return a, nil
 	}
 	var manifest struct {
+		Path    string           `json:"path"`
 		Runtime asset            `json:"runtime"`
 		Islands map[string]asset `json:"islands"`
 	}
 	if manifest.Runtime, err = find(paths[0]); err != nil {
 		return nil, err
 	}
+	manifest.Path = urlPath
 	manifest.Islands = map[string]asset{}
 	for i, is := range islands {
-		if manifest.Islands[is.name()], err = find(paths[i+1]); err != nil {
+		a, err := find(paths[i+1])
+		if err != nil {
 			return nil, err
 		}
+		a.ID = ids[i]
+		manifest.Islands[is.name()] = a
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 
-	assets := filepath.Join(out, "_kwy")
 	if err := os.RemoveAll(assets); err != nil {
 		return nil, err
 	}
@@ -181,10 +209,33 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 			}
 		}
 	}
-	if err := writeFile(filepath.Join(assets, kwy.ManifestName), string(data)); err != nil {
-		return nil, err
+	if cfg.Manifest != "" {
+		name := cfg.Manifest
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(dir, name)
+		}
+		if err := writeFile(name, string(data)); err != nil {
+			return nil, err
+		}
 	}
-	return kwy.LoadAssets(os.DirFS(assets))
+	return kwy.LoadAssets(os.DirFS(assets), data)
+}
+
+var validPath = regexp.MustCompile(`^[A-Za-z0-9/._~-]+$`)
+
+// checkOwned returns an error if a directory has files that are not from a build,
+// because a new build removes it.
+func checkOwned(dir string) error {
+	err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".js.map") {
+			return err
+		}
+		return fmt.Errorf("kwy: %s is not from a build; use another Config.Path, or remove it", name)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func shortHash(s string) string {

@@ -22,7 +22,7 @@ type slot struct {
 // hold takes the slot off the page. Islands in it keep running.
 func (s *slot) hold() {
 	fragment := newFragment()
-	fragment.Set("kwy", js.ValueOf(s.owner))
+	fragment.Set("$part", js.ValueOf(s.owner))
 	moveRange(s.start, s.end, fragment, js.Null())
 	s.held = true
 }
@@ -40,7 +40,7 @@ func (p *place) putSlot(m *mounted) {
 // IslandRoot is an island on a page. Only generated code uses it.
 type IslandRoot struct {
 	region
-	when, url, name, key, props string
+	when, url, name, key, props string // the name is an ID
 
 	root    *mounted // nil until its code has loaded
 	slot    *slot
@@ -62,7 +62,7 @@ func newIslandRoot(mark js.Value) *IslandRoot {
 	is.start = mark
 	is.end = endOf(mark)
 	is.read()
-	mark.Set("kwy", js.ValueOf(is))
+	mark.Set("$part", js.ValueOf(is))
 	return is
 }
 
@@ -82,7 +82,7 @@ func attached(n js.Value) bool {
 	if root.Get("nodeType").Int() != 11 { // a mark that was removed is its own root
 		return false
 	}
-	owner := root.Get("kwy") // see slot.hold
+	owner := root.Get("$part") // see slot.hold
 	return !owner.IsUndefined() && asIsland(owner).alive()
 }
 
@@ -137,7 +137,7 @@ func (is *IslandRoot) load() {
 	name := is.name
 	listen(script, "error", func(js.Value) {
 		delete(requested, name) // the next island tries again
-		js.Global().Get("console").Call("error", "kwy: the code of island "+name+" did not load")
+		js.Global().Get("console").Call("error", "the code of island "+name+" did not load")
 	})
 	document().Get("head").Call("append", script)
 }
@@ -149,7 +149,7 @@ func (is *IslandRoot) changed() bool {
 	return url != "" && url != is.url
 }
 
-// Register tells how to start an island. Only generated code calls it.
+// Register tells how to start an island, given its ID. Only generated code calls it.
 func Register(name string, setup func(*IslandRoot)) {
 	setups[name] = setup
 	for _, is := range islands {
@@ -194,7 +194,7 @@ func (is *IslandRoot) show(n Node) {
 // show it, it is in a template at the end.
 func (is *IslandRoot) takeSlot() *slot {
 	last := is.end.Get("previousSibling")
-	if isElement(last) && last.Call("matches", "template[data-kwy-slot]").Bool() {
+	if isElement(last) && last.Call("matches", "template[data-children]").Bool() {
 		last.Call("remove")
 		start := last.Get("content").Get("firstChild")
 		s := &slot{start: start, end: endOf(start), owner: is}
@@ -240,7 +240,7 @@ func (is *IslandRoot) receive(from *IslandRoot) {
 		if !next.held {
 			next.hold()
 		}
-		next.start.Get("parentNode").Set("kwy", js.ValueOf(is))
+		next.start.Get("parentNode").Set("$part", js.ValueOf(is))
 		is.slot = next
 	default:
 		s := is.slot

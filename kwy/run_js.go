@@ -7,7 +7,7 @@ import (
 	"syscall/js"
 )
 
-const requestHeader = "X-Kwy-Request"
+const requestHeader = "X-Partial"
 
 var (
 	receiving = true // the HTML of the page is not complete
@@ -22,7 +22,7 @@ func Start() {
 	check := func() {
 		receiving = document().Get("readyState").String() == "loading"
 		if !started {
-			if receiving && document().Call("querySelector", "template[data-kwy-end]").IsNull() {
+			if receiving && document().Call("querySelector", "template[data-end]").IsNull() {
 				return
 			}
 			started = true
@@ -51,7 +51,7 @@ func receiveFrames() {
 			if f.state != "wait" || f.stopped {
 				continue
 			}
-			template := document().Call("querySelector", `template[data-kwy-frame="`+f.id+`"]`)
+			template := document().Call("querySelector", `template[data-frame="`+f.id+`"]`)
 			if !template.IsNull() && (!receiving || !template.Get("nextSibling").IsNull()) {
 				f.state = "ok"
 				template.Call("remove")

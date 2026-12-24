@@ -50,3 +50,23 @@ func TestMistakes(t *testing.T) {
 		})
 	}
 }
+
+// TestPath checks that a build never removes files that are not its own.
+func TestPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "logo.png"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"/": "cannot be", "/..": "cannot be", "/a b": "cannot be",
+		"/" + filepath.Base(dir): "logo.png is not from a build",
+	} {
+		_, err := Assets(Config{Dir: "..", Out: filepath.Dir(dir), Path: path})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "logo.png")); err != nil {
+		t.Error(err)
+	}
+}

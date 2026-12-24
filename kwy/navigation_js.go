@@ -13,7 +13,7 @@ import (
 
 var handling bool // package history has loaded and started
 
-var errRedirects = errors.New("kwy: too many redirects")
+var errRedirects = errors.New("too many redirects")
 
 // hasNavigation reports whether the browser has the Navigation API. The first
 // versions of it could not tell which link or form a navigation came from, so they
@@ -75,15 +75,15 @@ func newVisit(url, source, data js.Value) *visit {
 		if exists(v.form) {
 			el = v.form
 		}
-		if el.Call("hasAttribute", "data-kwy-document").Bool() {
+		if el.Call("hasAttribute", "data-full-load").Bool() {
 			return nil
 		}
-		if name := el.Call("getAttribute", "data-kwy-target"); !name.IsNull() {
+		if name := el.Call("getAttribute", "data-frame-target"); !name.IsNull() {
 			v.f = FrameNamed(name.String())
 			if v.f == nil {
 				return nil
 			}
-			if src := el.Call("getAttribute", "data-kwy-src"); !src.IsNull() {
+			if src := el.Call("getAttribute", "data-frame-src"); !src.IsNull() {
 				v.l.src = src.String()
 			}
 		}
@@ -170,7 +170,7 @@ func (v *visit) follow() (ok bool) {
 		if p := recover(); p != nil {
 			err, isError := p.(error)
 			if !isError {
-				err = errors.New("kwy: panic during navigation")
+				err = errors.New("panic during navigation")
 			}
 			logError(err)
 		}

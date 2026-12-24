@@ -86,11 +86,22 @@ If the new HTML is from a version of the app with another runtime or island code
 **Proposed.** Comments mark the parts of a page. Everything about an island is in its comment, so any piece of HTML is complete by itself, whether it is a page, a frame, or a file.
 
 ```html
-<!--kwy:f STATE ID NAME SRC-->…<!--/kwy-->       frame
-<!--kwy:i WHEN URL NAME KEY PROPS-->…<!--/kwy--> island
-<!--kwy:s-->…<!--/kwy-->                         children of an island
-<!--kwy:c-->…<!--/kwy-->                         content of a page, inside the layout
+<!--[f STATE ID NAME SRC-->…<!--]-->     frame
+<!--[i WHEN URL ID KEY PROPS-->…<!--]--> island
+<!--[s-->…<!--]-->                       children of an island
+<!--[c-->…<!--]-->                       content of a page, inside the layout
 ```
+
+### Neutral output
+
+**Decided.** It must be possible for production output to have no references to Kwy.
+
+**Proposed.** It never has any, so there is no option for it:
+
+- Marks, attributes, headers, and messages in the browser do not have a name in them. Development builds use the same ones, but their file names contain Go package paths.
+- Files for the browser are in `/_app/`. `build.Config.Path` changes that.
+- An island's ID in HTML is its function's name and a hash of its package path. The path itself is not sent.
+- The list of islands has their package paths, so it is not among the public files. `build.Config.Manifest` writes it somewhere else, for servers that start without building. The handler does not list the files either.
 
 ## Routes
 

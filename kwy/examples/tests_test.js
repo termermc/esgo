@@ -7,7 +7,7 @@ const tests = {
     check("fallback", doc().body.textContent.includes("Loading recommendations…"))
     await fetch("/@release")
     await until("streamed frame arrives", () => $("#recommended"))
-    check("its template is gone", !$("template[data-kwy-frame]") && !doc().body.textContent.includes("Loading recommendations…"))
+    check("its template is gone", !$("template[data-frame]") && !doc().body.textContent.includes("Loading recommendations…"))
     const likes = text("header button")
 
     // Children of an island.
@@ -112,7 +112,7 @@ const tests = {
     stays("a new tab", { target: "_blank" })
     stays("a download", { download: "" })
     stays("another site", { href: "https://example.com/" })
-    stays("a FullLoad link", { "data-kwy-document": "" })
+    stays("a FullLoad link", { "data-full-load": "" })
     await pause(50)
     check("and the page stayed", path() === "/albums/kind" && sameDocument())
 

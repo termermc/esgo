@@ -249,17 +249,17 @@ func Fallback(n Node) Item { return fallback{n} }
 // of the whole page. The address bar still changes, except for method="post".
 //
 //js:readonly
-func Target(name string) Item { return attr{"data-kwy-target", name} }
+func Target(name string) Item { return attr{"data-frame-target", name} }
 
 // Source makes a link with a Target load another URL than its href.
 //
 //js:readonly
-func Source(src string) Item { return attr{"data-kwy-src", src} }
+func Source(src string) Item { return attr{"data-frame-src", src} }
 
 // FullLoad makes the browser follow a link or submit a form without Kwy.
 //
 //js:readonly
-func FullLoad() Item { return attr{"data-kwy-document", ""} }
+func FullLoad() Item { return attr{"data-full-load", ""} }
 
 // Key identifies a node among its siblings, so that it keeps its state when their
 // order changes.

@@ -149,7 +149,7 @@ func FormatFloat(f float64, fmt byte, prec, bitSize int) string {
 	case fmt == 'f' && prec >= 0:
 		return fixed(f, prec)
 	case prec != -1 || fmt != 'f' && fmt != 'e' && fmt != 'g':
-		panic("strconv.FormatFloat: format " + string(rune(fmt)) + " with this precision is not supported by esgo")
+		panic("strconv.FormatFloat: format " + string(rune(fmt)) + " with this precision is not supported")
 	}
 	s := x.Call("toExponential").String()
 	if bitSize == 32 {

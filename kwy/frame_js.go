@@ -31,7 +31,7 @@ var (
 	frames []*FrameHandle
 	rescan bool // there may be new marks on the page
 
-	errReplaced = errors.New("kwy: another load of the frame started")
+	errReplaced = errors.New("another load of the frame started")
 )
 
 // Page returns the frame that has the whole page.
@@ -203,7 +203,7 @@ func (f *FrameHandle) stop() {
 func newFrame(start, end js.Value) *FrameHandle {
 	f := &FrameHandle{}
 	f.region = region{start: start, end: end, frame: f}
-	start.Set("kwy", js.ValueOf(f))
+	start.Set("$part", js.ValueOf(f))
 	meta.Push(&frames, f)
 	return f
 }
@@ -226,7 +226,7 @@ func (f *FrameHandle) begin() {
 func (p *place) addFrame(m *mounted, spec *frameSpec) {
 	if p.hydrate && !p.next.Equal(p.end) && marked(p.next, "f") {
 		start := p.next
-		existing := start.Get("kwy")
+		existing := start.Get("$part")
 		if existing.IsUndefined() {
 			m.frame = newFrame(start, endOf(start))
 			m.frame.read()
@@ -238,7 +238,7 @@ func (p *place) addFrame(m *mounted, spec *frameSpec) {
 		p.next = m.last.Get("nextSibling")
 		return
 	}
-	m.el, m.last = newComment("kwy:f"), newComment("/kwy")
+	m.el, m.last = newComment("[f"), newComment("]")
 	p.put(m.el)
 	p.put(m.last)
 	f := newFrame(m.el, m.last)
@@ -264,7 +264,7 @@ func scan() {
 	var found []*IslandRoot
 	walker := document().Call("createTreeWalker", document(), 128) // comments
 	for n := walker.Call("nextNode"); !n.IsNull(); n = walker.Call("nextNode") {
-		if !n.Get("kwy").IsUndefined() {
+		if !n.Get("$part").IsUndefined() {
 			continue
 		}
 		if marked(n, "f") {
@@ -304,7 +304,7 @@ func enclosing(n js.Value) *FrameHandle {
 	for {
 		for prev := n.Get("previousSibling"); !prev.IsNull(); prev = prev.Get("previousSibling") {
 			if marked(prev, "f") && endOf(prev).Call("compareDocumentPosition", n).Int()&2 != 0 {
-				return asPointer[FrameHandle](prev.Get("kwy"))
+				return asPointer[FrameHandle](prev.Get("$part"))
 			}
 		}
 		n = n.Get("parentNode")
@@ -373,13 +373,13 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 			openPage(src)
 			return nil, errReplaced
 		}
-		return nil, errors.New("kwy: " + src + " is not HTML")
+		return nil, errors.New("" + src + " is not HTML")
 	}
 	text, err := meta.Await(meta.As[meta.Promise[string]](res.Call("text")))
 	if err != nil {
 		return nil, err
 	}
-	version := res.Get("headers").Call("get", "X-Kwy-Runtime")
+	version := res.Get("headers").Call("get", "X-App-Version")
 	if !strings.HasPrefix(strings.ToLower(text[:min(len(text), 100)]), "<!doctype") {
 		template := document().Call("createElement", "template")
 		template.Set("innerHTML", text)
@@ -387,7 +387,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	} else {
 		doc := js.Global().Get("DOMParser").New().Call("parseFromString", text, "text/html")
 		out.title = doc.Get("title").String()
-		script := doc.Call("querySelector", "script[data-kwy]")
+		script := doc.Call("querySelector", "script[data-app]")
 		mark := js.Null()
 		if !script.IsNull() {
 			version = script.Call("getAttribute", "src")
@@ -402,7 +402,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 				openPage(src) // it is not a page of this app
 				return nil, errReplaced
 			}
-			return nil, errors.New("kwy: " + src + " has no content for a frame")
+			return nil, errors.New("" + src + " has no content for a frame")
 		}
 		out.first, out.last = mark.Get("nextSibling"), endOf(mark)
 	}
@@ -419,7 +419,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 }
 
 func ownVersion() string {
-	return document().Call("querySelector", "script[data-kwy]").Call("getAttribute", "src").String()
+	return document().Call("querySelector", "script[data-app]").Call("getAttribute", "src").String()
 }
 
 func findMark(doc js.Value, kind string) js.Value {

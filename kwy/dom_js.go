@@ -26,7 +26,12 @@ func isElement(n js.Value) bool { return n.Get("nodeType").Int() == 1 }
 
 // marked reports whether n is the comment that starts a range of some kind.
 func marked(n js.Value, kind string) bool {
-	return isComment(n) && strings.HasPrefix(n.Get("data").String()+" ", "kwy:"+kind+" ")
+	return isComment(n) && strings.HasPrefix(n.Get("data").String()+" ", "["+kind+" ")
+}
+
+// isMark reports whether the text of a comment starts a range of any kind.
+func isMark(data string) bool {
+	return strings.HasPrefix(data, "[") && (len(data) == 2 || len(data) > 2 && data[2:3] == " ")
 }
 
 // endOf returns the comment that ends the range that starts at a comment.
@@ -37,16 +42,16 @@ func endOf(start js.Value) js.Value {
 			continue
 		}
 		data := n.Get("data").String()
-		if strings.HasPrefix(data, "kwy:") {
+		if isMark(data) {
 			depth++
-		} else if data == "/kwy" {
+		} else if data == "]" {
 			depth--
 			if depth == 0 {
 				return n
 			}
 		}
 	}
-	panic("kwy: the HTML has no end for " + start.Get("data").String())
+	panic("the HTML has no end for " + start.Get("data").String())
 }
 
 // fields returns the parts of a mark after its kind. The last one is not decoded

@@ -16,19 +16,19 @@ import (
 )
 
 // The HTML has comments that tell the browser where the parts of a page are. Each
-// has a matching <!--/kwy--> among its siblings.
+// has a matching <!--]--> among its siblings.
 //
-//	<!--kwy:f STATE ID NAME SRC-->      a frame
-//	<!--kwy:i WHEN URL NAME KEY JSON--> an island and its props
-//	<!--kwy:s-->                        children of an island
-//	<!--kwy:c-->                        a page's content, inside the layout
+//	<!--[f STATE ID NAME SRC-->      a frame
+//	<!--[i WHEN URL ID KEY JSON-->   an island and its props
+//	<!--[s-->                        children of an island
+//	<!--[c-->                        a page's content, inside the layout
 //
 // STATE is ok if the content is there, wait if a template with the ID follows,
 // load if the browser must load it, and lazy if it must do so once visible.
-const endMark = "<!--/kwy-->"
-
-// AssetsPath is the URL path of the files that package build creates.
-const AssetsPath = "/_kwy/"
+//
+// Nothing that a production build sends mentions Kwy, or the paths of the app's Go
+// packages.
+const endMark = "<!--]-->"
 
 // maxDepth is how many frames can be inside each other.
 const maxDepth = 20
@@ -76,7 +76,7 @@ func (r *renderer) problem(err error) {
 }
 
 func mark(kind string, fields ...string) string {
-	s := "<!--kwy:" + kind
+	s := "<!--[" + kind
 	for _, f := range fields {
 		s += " " + strings.ReplaceAll(url.PathEscape(f), "%2F", "/")
 	}
@@ -120,7 +120,7 @@ func (r *renderer) element(n Node) {
 	}
 	r.b.WriteString("<" + n.tag)
 	if n.key != "" && !r.island {
-		r.b.WriteString(` data-kwy-key="` + html.EscapeString(n.key) + `"`)
+		r.b.WriteString(` data-key="` + html.EscapeString(n.key) + `"`)
 	}
 	value := ""
 	for _, a := range n.attrs {
@@ -200,9 +200,9 @@ func (r *renderer) component(n Node) {
 		r.problem(fmt.Errorf("the props of island %s: %w", is.name, err))
 		return
 	}
-	src := ""
+	src, id := "", ""
 	if f, ok := r.assets.islands[is.name]; ok {
-		src = AssetsPath + f.File
+		src, id = r.assets.path+f.File, f.ID
 		if is.when == WhenLoaded {
 			r.preload(f)
 		}
@@ -210,14 +210,14 @@ func (r *renderer) component(n Node) {
 		r.problem(fmt.Errorf("island %s has no browser code; build the app again, and check that its package is one of those in build.Config.Packages", is.name))
 	}
 	// JSON from Go has < and > escaped, so it cannot end the comment.
-	r.b.WriteString(strings.TrimSuffix(mark("i", string(is.when), src, is.name, n.key), "-->") + " " + string(props) + "-->")
+	r.b.WriteString(strings.TrimSuffix(mark("i", string(is.when), src, id, n.key), "-->") + " " + string(props) + "-->")
 	r.island = true
 	n.component.start(in)
 	r.write(in.render())
 	r.island = false
 	if kids != nil && !kids.used {
 		// The island may show them later.
-		r.b.WriteString("<template data-kwy-slot>")
+		r.b.WriteString("<template data-children>")
 		r.slot(kids)
 		r.b.WriteString("</template>")
 	}
@@ -370,12 +370,12 @@ func (r *renderer) page(state, src string, write func()) string {
 	r.preload(r.assets.runtime)
 	for _, path := range r.preloads {
 		if path != r.assets.runtime.File {
-			r.b.WriteString(`<link rel="modulepreload" href="` + html.EscapeString(AssetsPath+path) + `">`)
+			r.b.WriteString(`<link rel="modulepreload" href="` + html.EscapeString(r.assets.path+path) + `">`)
 		}
 	}
 	// With async, islands work before slow frames arrive.
-	r.b.WriteString(`<script type="module" async data-kwy src="` + html.EscapeString(AssetsPath+r.assets.runtime.File) + `"></script></head><body>`)
-	r.b.WriteString(mark("f", state, id, "", src) + body + endMark + "<template data-kwy-end></template>")
+	r.b.WriteString(`<script type="module" async data-app src="` + html.EscapeString(r.assets.path+r.assets.runtime.File) + `"></script></head><body>`)
+	r.b.WriteString(mark("f", state, id, "", src) + body + endMark + "<template data-end></template>")
 	return r.b.String()
 }
 

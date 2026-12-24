@@ -18,10 +18,8 @@ import (
 
 func testAssets(t *testing.T) *Assets {
 	t.Helper()
-	a, err := LoadAssets(fstest.MapFS{
-		ManifestName: {Data: []byte(`{"runtime":{"file":"run.js","imports":["shared.js"]},"islands":{"pkg.termer.net/kwy.box":{"file":"box.js","imports":["shared.js"]},"pkg.termer.net/kwy.twice":{"file":"twice.js"}}}`)},
-		"run.js":     {Data: []byte("run")},
-	})
+	a, err := LoadAssets(fstest.MapFS{"run.js": {Data: []byte("run")}}, []byte(`{"path":"/js/","runtime":{"file":"run.js","imports":["shared.js"]},"islands":{
+		"pkg.termer.net/kwy.box":{"file":"box.js","id":"box_1","imports":["shared.js"]},"pkg.termer.net/kwy.twice":{"file":"twice.js","id":"twice_1"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +130,8 @@ func TestIslandHTML(t *testing.T) {
 	text := body(get(t, a.Handler(Options{Assets: testAssets(t), Development: true}), "/", nil))
 	for _, want := range []string{
 		`<title>&lt;T&gt;</title>`,
-		`<link rel="modulepreload" href="/_kwy/box.js"><link rel="modulepreload" href="/_kwy/shared.js"><script type="module" async data-kwy src="/_kwy/run.js">`,
-		`<!--kwy:i now /_kwy/box.js pkg.termer.net/kwy.box a%20b {"text":"--\u003e\u003cscript\u003e"}--><div>--&gt;&lt;script&gt;<!--kwy:s-->kid<!--kwy:i idle /_kwy/box.js pkg.termer.net/kwy.box  {"text":"in"}--><div>in</div><!--/kwy--><!--/kwy--></div><!--/kwy-->`,
+		`<link rel="modulepreload" href="/js/box.js"><link rel="modulepreload" href="/js/shared.js"><script type="module" async data-app src="/js/run.js">`,
+		`<!--[i now /js/box.js box_1 a%20b {"text":"--\u003e\u003cscript\u003e"}--><div>--&gt;&lt;script&gt;<!--[s-->kid<!--[i idle /js/box.js box_1  {"text":"in"}--><div>in</div><!--]--><!--]--></div><!--]-->`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %s in\n%s", want, text)
@@ -164,11 +162,11 @@ func TestFrames(t *testing.T) {
 	h := a.Handler(Options{Assets: testAssets(t)})
 
 	text := body(get(t, h, "/", nil))
-	page, later, _ := strings.Cut(text, "<template data-kwy-end></template>")
-	if !strings.Contains(page, "ok1<!--/kwy-->") || !strings.Contains(page, "wait<!--/kwy-->") || strings.Contains(page, "slow<") {
+	page, later, _ := strings.Cut(text, "<template data-end></template>")
+	if !strings.Contains(page, "ok1<!--]-->") || !strings.Contains(page, "wait<!--]-->") || strings.Contains(page, "slow<") {
 		t.Errorf("page: %s", page)
 	}
-	if strings.Count(later, "<template data-kwy-frame=") != 3 || strings.Count(later, "<p>Something went wrong.</p>") != 2 || !strings.Contains(later, "ok2") || !strings.HasSuffix(later, "</html>\n") {
+	if strings.Count(later, "<template data-frame=") != 3 || strings.Count(later, "<p>Something went wrong.</p>") != 2 || !strings.Contains(later, "ok2") || !strings.HasSuffix(later, "</html>\n") {
 		t.Errorf("later: %s", later)
 	}
 	if strings.Contains(text, "secret") || len(reported) != 2 || !strings.Contains(reported[0].Error()+reported[1].Error(), "panic in frame /panic") {
@@ -176,7 +174,7 @@ func TestFrames(t *testing.T) {
 	}
 
 	partial := body(get(t, h, "/", func(r *http.Request) { r.Header.Set(requestHeader, "page") }))
-	if strings.Contains(partial, "data-kwy-frame") || !strings.Contains(partial, "kwy:f load") {
+	if strings.Contains(partial, "data-frame") || !strings.Contains(partial, "[f load") {
 		t.Errorf("partial: %s", partial)
 	}
 	exported, err := a.Export(testAssets(t), "/")
@@ -217,7 +215,10 @@ func TestRequests(t *testing.T) {
 	if res := get(t, h, "/", func(r *http.Request) { r.Method = "PUT" }); res.StatusCode != 405 {
 		t.Errorf("PUT: %d", res.StatusCode)
 	}
-	if res := get(t, h, "/_kwy/run.js", nil); body(res) != "run" || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+	if res := get(t, h, "/js/run.js", nil); body(res) != "run" || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
 		t.Errorf("asset: %v", res.Header)
+	}
+	if res := get(t, h, "/js/", nil); res.StatusCode != 404 {
+		t.Errorf("list of assets: %d", res.StatusCode)
 	}
 }
