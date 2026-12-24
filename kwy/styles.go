@@ -35,12 +35,35 @@ func (r *renderer) stylesOf(f assetFile) {
 // styleURLs returns the URLs of the global sheet, and those that r needs.
 func (r *renderer) styleURLs() []string {
 	var out []string
-	for _, f := range css.Files() {
+	s := r.assets.sheets()
+	for i, f := range s.files {
 		if f.Sheet == css.GlobalName || slices.Contains(r.styles, f.Sheet) {
-			out = append(out, r.assets.styleURL(f))
+			out = append(out, s.urls[i])
 		}
 	}
 	return out
+}
+
+// sheetURLs has what is the same for all pages, until there are other styles.
+type sheetURLs struct {
+	files []css.File
+	urls  []string // of files
+	later string   // see laterStyles
+}
+
+func (a *Assets) sheets() *sheetURLs {
+	files := css.Files()
+	// There is a new slice whenever the styles change.
+	if s := a.urls.Load(); s != nil && len(files) > 0 && len(s.files) > 0 && &s.files[0] == &files[0] {
+		return s
+	}
+	s := &sheetURLs{files: files}
+	for _, f := range files {
+		s.urls = append(s.urls, a.styleURL(f))
+	}
+	s.later = s.laterStyles()
+	a.urls.Store(s)
+	return s
 }
 
 func (a *Assets) styleURL(f css.File) string {
@@ -66,10 +89,10 @@ func (r *renderer) checkStyles() {
 
 // laterStyles returns JSON with the URLs of the sheets for each package that has some,
 // apart from the global one. See PackageID.
-func (a *Assets) laterStyles() string {
+func (s *sheetURLs) laterStyles() string {
 	urls := map[string]string{}
-	for _, f := range css.Files() {
-		urls[f.Sheet] = a.styleURL(f)
+	for i, f := range s.files {
+		urls[f.Sheet] = s.urls[i]
 	}
 	out := map[string][]string{}
 	for pkg, sheets := range css.Packages() {

@@ -14,7 +14,78 @@ import (
 
 	"pkg.termer.net/esgo/meta"
 	"pkg.termer.net/esgo/weburl"
+	"pkg.termer.net/kwy/dom"
 )
+
+// Node is content to render: an element, text, a component, a frame, or a group
+// of nodes without an element of its own. Nodes never change after they are
+// created. The zero Node is nothing.
+type Node struct {
+	tag   string // empty for a group or component, or one of the constants
+	text  string
+	attrs []attr
+	kids  []Node
+	rare  *rare // or nil
+}
+
+// rare has what few nodes have. Nodes are copied into their parents, so they are small.
+type rare struct {
+	key       string
+	events    []event
+	ref       func(el dom.Element)
+	component *component
+	frame     *frameSpec
+	slot      *slot
+}
+
+// extra returns the rare fields, to change them.
+func (n *Node) extra() *rare {
+	if n.rare == nil {
+		n.rare = &rare{}
+	}
+	return n.rare
+}
+
+var noRare rare
+
+// getRare returns the rare fields, which must not be changed.
+func (n *Node) getRare() *rare {
+	if n.rare == nil {
+		return &noRare
+	}
+	return n.rare
+}
+
+// El returns an element.
+func El(tag string, items ...Item) Node {
+	n := Node{tag: tag}
+	kids, attrs := 0, 0
+	for _, item := range items {
+		switch item.(type) {
+		case Node:
+			kids++
+		case attr:
+			attrs++
+		}
+	}
+	if kids > 0 {
+		n.kids = make([]Node, 0, kids)
+	}
+	if attrs > 0 {
+		n.attrs = make([]attr, 0, attrs)
+	}
+	for _, item := range items {
+		switch item := item.(type) {
+		case Node:
+			n.kids = append(n.kids, item)
+		case attr:
+			n.attrs = append(n.attrs, item)
+		default:
+			item.add(&n)
+		}
+	}
+	return n
+}
 
 // instance is a component that is being rendered. There is nothing to update.
 type instance struct {

@@ -70,17 +70,6 @@ func ID(id string) Item { return attr{"id", id} }
 //js:readonly
 func Href(url string) Item { return attr{"href", url} }
 
-// El returns an element.
-//
-//js:readonly
-func El(tag string, items ...Item) Node {
-	n := Node{tag: tag}
-	for _, item := range items {
-		item.add(&n)
-	}
-	return n
-}
-
 //js:readonly
 func A(items ...Item) Node { return El("a", items...) }
 

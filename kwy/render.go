@@ -3,6 +3,7 @@
 package kwy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"pkg.termer.net/esgo/weburl"
 	"pkg.termer.net/kwy/css"
@@ -63,8 +65,8 @@ type renderer struct {
 	depth       int
 	inner       *inner // or nil
 
-	b        strings.Builder
-	island   bool // inside an island, where handlers work
+	b        *bytes.Buffer // from newBuffer
+	island   bool          // inside an island, where handlers work
 	preloads []string
 	styles   []string // names of sheets, without the global one
 	pending  []*pending
@@ -108,37 +110,113 @@ func (r *renderer) problem(err error) {
 	r.app.report(err)
 }
 
-func mark(kind string, fields ...string) string {
-	s := "<!--[" + kind
-	for _, f := range fields {
-		s += " " + strings.ReplaceAll(weburl.EscapeComponent(f), "%2F", "/")
+var buffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func newBuffer() *bytes.Buffer { return buffers.Get().(*bytes.Buffer) }
+
+// free allows other pages to use a buffer, unless it is so large that keeping it would
+// waste memory. It is optional.
+func free(b *bytes.Buffer) {
+	if b.Cap() <= 1<<20 {
+		b.Reset()
+		buffers.Put(b)
 	}
-	return s + "-->"
 }
 
-func (r *renderer) write(n Node) {
-	switch {
-	case n.component != nil:
-		r.component(n)
-		return
-	case n.frame != nil:
-		r.frame(n.frame)
-		return
-	case n.slot != nil:
-		r.slot(n.slot)
-		return
-	case n.tag == textTag:
-		r.b.WriteString(html.EscapeString(n.text))
-		return
-	case n.tag == htmlTag:
-		r.unsafe(n.text)
-		return
-	case n.tag != "":
-		r.element(n)
-		return
+// escape writes text or the value of an attribute. The result is that of html.EscapeString.
+func (r *renderer) escape(s string) {
+	from := 0
+	for i := range len(s) {
+		with := ""
+		switch s[i] {
+		case '&':
+			with = "&amp;"
+		case '<':
+			with = "&lt;"
+		case '>':
+			with = "&gt;"
+		case '"':
+			with = "&#34;"
+		case '\'':
+			with = "&#39;"
+		default:
+			continue
+		}
+		r.b.WriteString(s[from:i])
+		r.b.WriteString(with)
+		from = i + 1
 	}
-	for _, kid := range n.kids {
-		r.write(kid)
+	r.b.WriteString(s[from:])
+}
+
+// attr writes an attribute.
+func (r *renderer) attr(name, value string) {
+	r.b.WriteByte(' ')
+	r.b.WriteString(name)
+	r.b.WriteString(`="`)
+	r.escape(value)
+	r.b.WriteByte('"')
+}
+
+func (r *renderer) mark(kind string, fields ...string) {
+	r.openMark(kind, fields...)
+	r.b.WriteString("-->")
+}
+
+// openMark is mark without the end of the comment.
+func (r *renderer) openMark(kind string, fields ...string) {
+	r.b.WriteString("<!--[")
+	r.b.WriteString(kind)
+	for _, f := range fields {
+		r.b.WriteByte(' ')
+		if !isPlain(f) {
+			f = strings.ReplaceAll(weburl.EscapeComponent(f), "%2F", "/")
+		}
+		r.b.WriteString(f)
+	}
+}
+
+// isPlain reports whether a field of a mark certainly needs no escaping.
+func isPlain(s string) bool {
+	for i := range len(s) {
+		switch c := s[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '/', c == '-', c == '_', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (r *renderer) writeAll(nodes []Node) {
+	for i := range nodes {
+		r.write(&nodes[i])
+	}
+}
+
+func (r *renderer) write(n *Node) {
+	if x := n.rare; x != nil {
+		switch {
+		case x.component != nil:
+			r.component(n)
+			return
+		case x.frame != nil:
+			r.frame(x.frame)
+			return
+		case x.slot != nil:
+			r.slot(x.slot)
+			return
+		}
+	}
+	switch n.tag {
+	case "":
+		r.writeAll(n.kids)
+	case textTag:
+		r.escape(n.text)
+	case htmlTag:
+		r.unsafe(n.text)
+	default:
+		r.element(n)
 	}
 }
 
@@ -147,28 +225,33 @@ func (r *renderer) unsafe(html string) {
 		r.problem(errMarks)
 		html = ""
 	}
-	if r.island {
-		// The component must know where it ends.
-		html = mark("h") + html + endMark
+	if !r.island {
+		r.b.WriteString(html)
+		return
 	}
+	// The component must know where it ends.
+	r.mark("h")
 	r.b.WriteString(html)
+	r.b.WriteString(endMark)
 }
 
-func (r *renderer) element(n Node) {
+func (r *renderer) element(n *Node) {
+	x := n.getRare()
 	if !validName(n.tag) {
 		r.problem(fmt.Errorf("%q is not a valid element name", n.tag))
 		return
 	}
 	if !r.island {
-		if len(n.events) > 0 {
-			r.problem(fmt.Errorf("the %s handler of a <%s> never runs, because it is not in an island", n.events[0].name, n.tag))
-		} else if n.ref != nil {
+		if len(x.events) > 0 {
+			r.problem(fmt.Errorf("the %s handler of a <%s> never runs, because it is not in an island", x.events[0].name, n.tag))
+		} else if x.ref != nil {
 			r.problem(fmt.Errorf("the Ref of a <%s> never runs, because it is not in an island", n.tag))
 		}
 	}
-	r.b.WriteString("<" + n.tag)
-	if n.key != "" && !r.island {
-		r.b.WriteString(` data-key="` + html.EscapeString(n.key) + `"`)
+	r.b.WriteByte('<')
+	r.b.WriteString(n.tag)
+	if x.key != "" && !r.island {
+		r.attr("data-key", x.key)
 	}
 	value := ""
 	for _, a := range n.attrs {
@@ -189,7 +272,7 @@ func (r *renderer) element(n Node) {
 				r.style(css.SheetOf(name))
 			}
 		}
-		r.b.WriteString(" " + a.name + `="` + html.EscapeString(a.value) + `"`)
+		r.attr(a.name, a.value)
 	}
 	r.b.WriteString(">")
 	switch n.tag {
@@ -206,7 +289,8 @@ func (r *renderer) element(n Node) {
 		}
 	case "textarea":
 		if value != "" {
-			r.b.WriteString("\n" + html.EscapeString(value)) // the first line break is ignored
+			r.b.WriteByte('\n') // the first line break is ignored
+			r.escape(value)
 			break
 		}
 		fallthrough
@@ -215,11 +299,11 @@ func (r *renderer) element(n Node) {
 		if n.tag == "select" && value != "" {
 			kids = selected(kids, value)
 		}
-		for _, kid := range kids {
-			r.write(kid)
-		}
+		r.writeAll(kids)
 	}
-	r.b.WriteString("</" + n.tag + ">")
+	r.b.WriteString("</")
+	r.b.WriteString(n.tag)
+	r.b.WriteByte('>')
 }
 
 // selected returns the content of a select element with one option selected.
@@ -236,20 +320,28 @@ func selected(nodes []Node, value string) []Node {
 }
 
 func validName(s string) bool {
-	return s != "" && !strings.ContainsAny(s, " \t\r\n\f\"'<>/=\x00")
+	for i := range len(s) {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n', '\f', '"', '\'', '<', '>', '/', '=', 0:
+			return false
+		}
+	}
+	return s != ""
 }
 
-func (r *renderer) component(n Node) {
+func (r *renderer) component(n *Node) {
+	c := n.rare.component
 	in := &instance{children: Node{kids: n.kids}}
-	is := n.component.island
+	is := c.island
 	if is == nil || r.island {
-		r.write(r.render(n.component, in))
+		content := r.render(c, in)
+		r.write(&content)
 		return
 	}
 	var kids *slot
 	if len(n.kids) > 0 {
 		kids = &slot{kids: n.kids}
-		in.children = Node{slot: kids}
+		in.children = Node{rare: &rare{slot: kids}}
 	}
 	props, err := is.props()
 	if err != nil {
@@ -267,9 +359,13 @@ func (r *renderer) component(n Node) {
 		r.problem(fmt.Errorf("island %s has no browser code; build the app again, and check that its package is one of those in build.Config.Packages", is.name))
 	}
 	// JSON from Go has < and > escaped, so it cannot end the comment.
-	r.b.WriteString(strings.TrimSuffix(mark("i", string(is.when), src, id, n.key), "-->") + " " + string(props) + "-->")
+	r.openMark("i", string(is.when), src, id, n.rare.key)
+	r.b.WriteByte(' ')
+	r.b.Write(props)
+	r.b.WriteString("-->")
 	r.island = true
-	r.write(r.render(n.component, in))
+	content := r.render(c, in)
+	r.write(&content)
 	r.island = false
 	if kids != nil && !kids.used {
 		// The island may show them later.
@@ -311,10 +407,8 @@ func (r *renderer) slot(s *slot) {
 	s.used = true
 	was := r.island
 	r.island = false
-	r.b.WriteString(mark("s"))
-	for _, kid := range s.kids {
-		r.write(kid)
-	}
+	r.mark("s")
+	r.writeAll(s.kids)
 	r.b.WriteString(endMark)
 	r.island = was
 }
@@ -358,16 +452,16 @@ func (r *renderer) frame(f *frameSpec) {
 	if status != "" {
 		state = status
 	}
-	r.b.WriteString(mark("f", state, id, f.name, src))
+	r.mark("f", state, id, f.name, src)
 	if own {
 		c, inner, island := r.c, r.inner, r.island
 		r.c, r.island = inner.c, false
-		r.write(inner.node)
+		r.write(&inner.node)
 		r.c, r.island = c, island
 	} else if sub != nil {
 		r.include(sub)
 	} else if f.fallback != nil {
-		r.write(*f.fallback)
+		r.write(f.fallback)
 	}
 	r.b.WriteString(endMark)
 	if state != "wait" {
@@ -389,12 +483,14 @@ func (r *renderer) frame(f *frameSpec) {
 
 // sub returns a renderer for a frame inside r.
 func (r *renderer) sub() *renderer {
-	return &renderer{app: r.app, assets: r.assets, development: r.development, mode: r.mode, c: r.c, url: r.url, depth: r.depth + 1, ids: r.ids}
+	return &renderer{b: newBuffer(), app: r.app, assets: r.assets, development: r.development, mode: r.mode, c: r.c, url: r.url, depth: r.depth + 1, ids: r.ids}
 }
 
-// include writes what sub has rendered to r.
+// include writes what sub has rendered to r. Nothing can use sub.b after that.
 func (r *renderer) include(sub *renderer) {
-	r.b.WriteString(sub.b.String())
+	r.b.Write(sub.b.Bytes())
+	free(sub.b)
+	sub.b = nil
 	for _, path := range sub.preloads {
 		if !slices.Contains(r.preloads, path) {
 			r.preloads = append(r.preloads, path)
@@ -427,14 +523,15 @@ func (r *renderer) contents(src string) {
 			r.b.Reset()
 			r.island = false
 			r.pending = nil
-			r.write(n)
+			r.write(&n)
 		}
 		r.failed = r.failed || r.c.Status >= 500
 		if r.mode == exporting && r.c.Status >= 400 && r.err == nil {
 			r.err = fmt.Errorf("the status of frame %s is %d", src, r.c.Status)
 		}
 	}()
-	r.write(r.load(src))
+	n := r.load(src)
+	r.write(&n)
 }
 
 // load runs the action for a frame, and sets r.c.
@@ -475,15 +572,16 @@ func (r *renderer) leave(url string) Node {
 	return Node{}
 }
 
-// page returns the start of an HTML document, up to where pending frames go.
-func (r *renderer) page(state, src string, write func()) string {
+// page writes the start of an HTML document, up to where pending frames go. write must
+// write the content of the body.
+func (r *renderer) page(state, src string, write func()) {
 	*r.ids++
 	id := strconv.Itoa(*r.ids)
 	write()
 	r.stylesOf(r.assets.runtime)
 	r.checkStyles()
-	body := r.b.String()
-	r.b.Reset()
+	body := r.b // what is in the head depends on it
+	r.b = newBuffer()
 	lang := ""
 	if r.app.Lang != "" {
 		lang = ` lang="` + html.EscapeString(r.app.Lang) + `"`
@@ -497,12 +595,11 @@ func (r *renderer) page(state, src string, write func()) string {
 	for _, url := range r.styleURLs() {
 		r.b.WriteString(`<link rel="stylesheet" data-sheet href="` + html.EscapeString(url) + `">`)
 	}
-	for _, n := range r.app.Head {
-		r.write(n)
-	}
+	r.writeAll(r.app.Head)
 	if len(r.c.Head) > 0 {
-		r.b.WriteString(mark("p"))
-		for _, n := range r.c.Head {
+		r.mark("p")
+		for i := range r.c.Head {
+			n := &r.c.Head[i]
 			if err := checkHead(n, false); err != nil {
 				r.problem(err)
 				continue
@@ -520,25 +617,28 @@ func (r *renderer) page(state, src string, write func()) string {
 	}
 	// With async, islands work before slow frames arrive.
 	later := ""
-	if s := r.assets.laterStyles(); s != "" {
+	if s := r.assets.sheets().later; s != "" {
 		later = ` data-sheets="` + html.EscapeString(s) + `"`
 	}
 	r.b.WriteString(`<script type="module" async data-app` + later + ` src="` + html.EscapeString(r.assets.path+r.assets.runtime.File) + `"></script></head><body>`)
-	r.b.WriteString(mark("f", state, id, "", src) + body + endMark + "<template data-end></template>")
-	return r.b.String()
+	r.mark("f", state, id, "", src)
+	r.b.Write(body.Bytes())
+	free(body)
+	r.b.WriteString(endMark + "<template data-end></template>")
 }
 
 // checkHead returns an error if a node cannot be in Context.Head. A browser would end the
 // head at most elements, and what follows would be in the body.
-func checkHead(n Node, noscript bool) error {
+func checkHead(n *Node, noscript bool) error {
+	x := n.getRare()
 	switch {
-	case n.component != nil || n.frame != nil || n.slot != nil || n.tag == textTag:
+	case x.component != nil || x.frame != nil || x.slot != nil || n.tag == textTag:
 		return errors.New("Context.Head can only have elements")
 	case n.tag == htmlTag:
 		return nil
 	case n.tag == "":
-		for _, kid := range n.kids {
-			if err := checkHead(kid, noscript); err != nil {
+		for i := range n.kids {
+			if err := checkHead(&n.kids[i], noscript); err != nil {
 				return err
 			}
 		}
@@ -548,7 +648,7 @@ func checkHead(n Node, noscript bool) error {
 	case "title":
 		return errors.New("Context.Head cannot have a <title>; set Context.Title instead")
 	case "noscript":
-		return checkHead(Node{kids: n.kids}, true)
+		return checkHead(&Node{kids: n.kids}, true)
 	case "meta":
 		for _, a := range n.attrs {
 			if !noscript && strings.EqualFold(a.name, "http-equiv") && strings.EqualFold(a.value, "refresh") {
@@ -578,31 +678,37 @@ type Exported struct {
 func (a *App) Export(assets *Assets, src string) (*Exported, error) {
 	path, query := split(src)
 	c := &Context{Method: http.MethodGet, Path: path, ctx: context.Background(), rawQuery: query, native: request{header: http.Header{}}}
-	r := &renderer{app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
+	r := &renderer{b: newBuffer(), app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
 	page := a.respond(c)
 	if c.redirect != "" {
 		return &Exported{Redirect: c.redirect, Status: http.StatusSeeOther}, nil
 	}
-	text := r.page("ok", src, func() { r.write(a.layout(c, r.marked(page))) }) + pageEnd
-	return &Exported{HTML: text, Status: c.Status, Lazy: r.lazy}, r.err
+	r.page("ok", src, func() { r.layout(page) })
+	return &Exported{HTML: r.b.String() + pageEnd, Status: c.Status, Lazy: r.lazy}, r.err
 }
 
 // ExportShell renders a page without content, for an app that runs in the browser.
 // The browser shows loading until the route for the page's URL has responded.
 func (a *App) ExportShell(assets *Assets, loading Node) (string, error) {
 	c := &Context{ctx: context.Background()}
-	r := &renderer{app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
-	text := r.page("load", "", func() { r.write(loading) }) + pageEnd
-	return text, r.err
+	r := &renderer{b: newBuffer(), app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
+	r.page("load", "", func() { r.write(&loading) })
+	return r.b.String() + pageEnd, r.err
+}
+
+// layout writes the content of a page with the App's Layout around it.
+func (r *renderer) layout(page Node) {
+	n := r.app.layout(r.c, r.marked(page))
+	r.write(&n)
 }
 
 // marked returns the page's content with a mark around it, so that a frame can use
 // a whole page as its source.
 func (r *renderer) marked(page Node) Node {
-	return Node{component: &component{start: func(in *instance) {
+	return Node{rare: &rare{component: &component{start: func(in *instance) {
 		in.render = func() Node { return Node{} }
-		r.b.WriteString(mark("c"))
-		r.write(page)
+		r.mark("c")
+		r.write(&page)
 		r.b.WriteString(endMark)
-	}}}
+	}}}}
 }

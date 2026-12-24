@@ -13,6 +13,41 @@ import (
 	"pkg.termer.net/kwy/dom"
 )
 
+// Node is content to render: an element, text, a component, a frame, or a group
+// of nodes without an element of its own. Nodes never change after they are
+// created. The zero Node is nothing.
+//
+//js:ref
+type Node struct {
+	tag       string // empty for a group or component, or one of the constants
+	text      string
+	key       string
+	attrs     []attr
+	events    []event
+	ref       func(el dom.Element)
+	kids      []Node
+	component *component
+	frame     *frameSpec
+	slot      *slot
+}
+
+// extra returns where the fields are that few nodes have. Outside of the browser, this is
+// not the node itself.
+//
+//js:inline
+func (n *Node) extra() *Node { return n }
+
+// El returns an element.
+//
+//js:readonly
+func El(tag string, items ...Item) Node {
+	n := Node{tag: tag}
+	for _, item := range items {
+		item.add(&n)
+	}
+	return n
+}
+
 // region is a range of DOM nodes that Kwy controls, between two comments.
 type region struct {
 	start, end js.Value

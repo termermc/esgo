@@ -187,31 +187,32 @@ func shape(segments []string) string {
 	return s
 }
 
-// match returns the parameters of a path that r matches.
-func (r *route) match(path []string) (params map[string]string, ok bool) {
-	params = map[string]string{}
+// matches reports whether r is for a path, whose segments are decoded.
+func (r *route) matches(path []string) bool {
 	for i, segment := range r.segments {
 		kind := rank(segment)
 		if kind == 2 {
-			var rest []string
-			if i < len(path) {
-				for _, s := range path[i:] {
-					rest = append(rest, unescape(s))
-				}
-			}
-			params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "...}")] = strings.Join(rest, "/")
-			return params, true
+			return true
 		}
-		if i >= len(path) {
-			return nil, false
-		}
-		if kind == 1 {
-			params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")] = unescape(path[i])
-		} else if segment != unescape(path[i]) {
-			return nil, false
+		if i >= len(path) || kind == 0 && segment != path[i] {
+			return false
 		}
 	}
-	return params, len(path) == len(r.segments)
+	return len(path) == len(r.segments)
+}
+
+// params returns the parameters of a path that r matches.
+func (r *route) params(path []string) map[string]string {
+	params := map[string]string{}
+	for i, segment := range r.segments {
+		switch rank(segment) {
+		case 1:
+			params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")] = path[i]
+		case 2:
+			params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "...}")] = strings.Join(path[min(i, len(path)):], "/")
+		}
+	}
+	return params
 }
 
 // moreSpecific reports whether r is better than old for a path that both match.
@@ -229,15 +230,18 @@ func (r *route) moreSpecific(old *route) bool {
 
 func (a *App) find(method, path string) (best *route, params map[string]string) {
 	parts := segments(path)
+	for i, part := range parts {
+		parts[i] = unescape(part)
+	}
 	for _, r := range a.routes {
-		if r.method != method {
-			continue
-		}
-		if p, ok := r.match(parts); ok && (best == nil || r.moreSpecific(best)) {
-			best, params = r, p
+		if r.method == method && r.matches(parts) && (best == nil || r.moreSpecific(best)) {
+			best = r
 		}
 	}
-	return best, params
+	if best == nil {
+		return nil, nil
+	}
+	return best, best.params(parts)
 }
 
 // methods returns the methods that have a route for a path.

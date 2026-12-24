@@ -58,24 +58,6 @@ func (h *Handle[P]) Frame() *FrameHandle { return h.in.frame() }
 // Item is anything that can go inside an element.
 type Item interface{ add(n *Node) }
 
-// Node is content to render: an element, text, a component, a frame, or a group
-// of nodes without an element of its own. Nodes never change after they are
-// created. The zero Node is nothing.
-//
-//js:ref
-type Node struct {
-	tag       string // empty for a group or component, or one of the constants
-	text      string
-	key       string
-	attrs     []attr
-	events    []event
-	ref       func(el dom.Element)
-	kids      []Node
-	component *component
-	frame     *frameSpec
-	slot      *slot
-}
-
 // These tags are for nodes that are not elements.
 const (
 	textTag  = "#text"
@@ -97,7 +79,7 @@ type event struct {
 	f    Handler
 }
 
-func (e event) add(to *Node) { meta.Push(&to.events, e) }
+func (e event) add(to *Node) { meta.Push(&to.extra().events, e) }
 
 type noItem struct{}
 
@@ -105,11 +87,11 @@ func (noItem) add(to *Node) {}
 
 type keyItem struct{ key string }
 
-func (k keyItem) add(to *Node) { to.key = k.key }
+func (k keyItem) add(to *Node) { to.extra().key = k.key }
 
 type refItem struct{ f func(el dom.Element) }
 
-func (r refItem) add(to *Node) { to.ref = r.f }
+func (r refItem) add(to *Node) { to.extra().ref = r.f }
 
 // component is a use of a component. Its functions know the type of its props.
 type component struct {
@@ -136,7 +118,8 @@ func Component[P any](setup func(*Handle[P]) Render, props P, items ...Item) Nod
 //
 //js:readonly
 func newComponent[P any](setup func(*Handle[P]) Render, props *P) Node {
-	return Node{component: &component{
+	n := Node{}
+	n.extra().component = &component{
 		setup: setup,
 		start: func(in *instance) {
 			h := &Handle[P]{props, in}
@@ -144,7 +127,8 @@ func newComponent[P any](setup func(*Handle[P]) Render, props *P) Node {
 			in.render = newest(setup)(h)
 		},
 		update: func(in *instance) { setProps(in, props) },
-	}}
+	}
+	return n
 }
 
 // When is when an island's code loads. It is also an Item for Island.
@@ -157,8 +141,8 @@ const (
 )
 
 func (w When) add(to *Node) {
-	if to.component != nil && to.component.island != nil {
-		to.component.island.when = w
+	if c := to.extra().component; c != nil && c.island != nil {
+		c.island.when = w
 	}
 }
 
@@ -173,7 +157,7 @@ func (w When) add(to *Node) {
 //js:readonly
 func Island[P any](setup func(*Handle[P]) Render, props P, items ...Item) Node {
 	n := newComponent(setup, &props)
-	n.component.island = newIsland(setup, props)
+	n.extra().component.island = newIsland(setup, props)
 	for _, item := range items {
 		item.add(&n)
 	}
@@ -199,24 +183,24 @@ const (
 )
 
 func (l frameLoad) add(to *Node) {
-	if to.frame != nil {
-		to.frame.load = l
+	if f := to.extra().frame; f != nil {
+		f.load = l
 	}
 }
 
 type frameName string
 
 func (n frameName) add(to *Node) {
-	if to.frame != nil {
-		to.frame.name = string(n)
+	if f := to.extra().frame; f != nil {
+		f.name = string(n)
 	}
 }
 
 type fallback struct{ n Node }
 
 func (f fallback) add(to *Node) {
-	if to.frame != nil {
-		to.frame.fallback = &f.n
+	if spec := to.extra().frame; spec != nil {
+		spec.fallback = &f.n
 	}
 }
 
@@ -229,7 +213,8 @@ func (f fallback) add(to *Node) {
 //
 //js:readonly
 func Frame(src string, items ...Item) Node {
-	n := Node{tag: frameTag, frame: &frameSpec{src: src}}
+	n := Node{tag: frameTag}
+	n.extra().frame = &frameSpec{src: src}
 	for _, item := range items {
 		item.add(&n)
 	}
@@ -307,7 +292,7 @@ func If(cond bool, n Node) Node {
 //
 //js:readonly
 func Map[T any](s []T, f func(T) Node) Node {
-	var kids []Node
+	kids := make([]Node, 0, len(s))
 	for _, v := range s {
 		meta.Push(&kids, f(v))
 	}

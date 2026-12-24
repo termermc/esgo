@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 )
 
 // Assets are the files that package build created for the browser.
@@ -23,6 +24,7 @@ type Assets struct {
 	development bool
 	styles      string   // where the files handler has the current styles during development
 	styled      []string // packages with styles whose code is for the browser
+	urls        atomic.Pointer[sheetURLs]
 }
 
 type assetFile struct {
@@ -248,7 +250,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		}
 		framed, c.Framed, outer = false, false, ""
 	}
-	r := &renderer{app: a, assets: o.Assets, development: o.Development, c: c, url: req.URL.RequestURI(), ids: new(int)}
+	r := &renderer{b: newBuffer(), app: a, assets: o.Assets, development: o.Development, c: c, url: req.URL.RequestURI(), ids: new(int)}
 	if outer != "" && !unchanged(c.Status) {
 		inner := &inner{c: c, node: page}
 		r.inner = inner
@@ -276,10 +278,8 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	if req.Header.Get(requestHeader) != "" {
 		r.mode = partial
 	}
-	var text string
 	if framed {
-		r.write(page)
-		text = r.b.String()
+		r.write(&page)
 		if urls := r.styleURLs(); urls != nil {
 			header.Set(stylesHeader, strings.Join(urls, " "))
 		}
@@ -288,7 +288,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		if s := c.status(); s != "" {
 			state = s
 		}
-		text = r.page(state, req.URL.RequestURI(), func() { r.write(a.layout(c, r.marked(page))) })
+		r.page(state, req.URL.RequestURI(), func() { r.layout(page) })
 	}
 	if r.location != "" {
 		redirect(w, req, c, r.location, true)
@@ -308,7 +308,9 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		header.Set("Cache-Control", "no-store") // even if the action chose something else
 	}
 	w.WriteHeader(c.Status)
-	io.WriteString(w, text)
+	w.Write(r.b.Bytes())
+	free(r.b)
+	r.b = nil
 	// Frames are sent as soon as each is ready. Those inside another follow it.
 	type ready struct {
 		id  string
@@ -354,7 +356,11 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 			if len(sub.styles) > 0 {
 				attrs += ` data-styles="` + html.EscapeString(strings.Join(sub.styleURLs(), " ")) + `"`
 			}
-			io.WriteString(w, `<template data-frame="`+f.id+`"`+attrs+`>`+sub.b.String()+"</template><!---->")
+			io.WriteString(w, `<template data-frame="`+f.id+`"`+attrs+`>`)
+			w.Write(sub.b.Bytes())
+			free(sub.b)
+			sub.b = nil
+			io.WriteString(w, "</template><!---->")
 			wait(sub.pending)
 		case <-req.Context().Done():
 			return

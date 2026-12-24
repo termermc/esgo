@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Sheet is a CSS file. Global is on every page. Others are only on pages that use a class
@@ -126,15 +127,34 @@ type Rule struct {
 }
 
 var (
-	mu      sync.RWMutex
+	mu      sync.Mutex
 	rules   []Rule
 	named   = map[string]string{} // where each name is, by kind and name
 	classes = map[string]string{} // the sheet of each
-	files   []File                // or nil if they are outdated
 	// packages has the names of the sheets with rules from each package, apart from the
 	// global one.
 	packages = map[string][]string{}
+	// current is nil if it is outdated. Pages use it, so they never wait for each other.
+	current atomic.Pointer[state]
 )
+
+// state is what the rules result in. It never changes.
+type state struct {
+	files    []File
+	packages map[string][]string
+	classes  map[string]string
+}
+
+func load() *state {
+	if s := current.Load(); s != nil {
+		return s
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	s := &state{NewFiles(rules), packages, maps.Clone(classes)}
+	current.Store(s)
+	return s
+}
 
 func add(r Rule) {
 	where := caller(&r)
@@ -157,7 +177,7 @@ func add(r Rule) {
 		named[key] = r.Pos
 	}
 	rules = append(rules, r)
-	files = nil
+	current.Store(nil)
 	if r.Kind == KindClass {
 		classes[r.Name] = r.Sheet
 	}
@@ -351,37 +371,18 @@ func NewFiles(rules []Rule) []File {
 
 // Rules returns everything that the program has added.
 func Rules() []Rule {
-	mu.RLock()
-	defer mu.RUnlock()
+	mu.Lock()
+	defer mu.Unlock()
 	return slices.Clone(rules)
 }
 
 // Files returns the files of the program, with Global first unless it is empty. The
 // result must not be changed.
-func Files() []File {
-	mu.RLock()
-	out := files
-	mu.RUnlock()
-	if out != nil {
-		return out
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	files = NewFiles(rules)
-	return files
-}
+func Files() []File { return load().files }
 
 // Packages returns all packages with styles, and the names of the sheets that each uses,
 // apart from Global. A package is empty if it is not known. The result must not be changed.
-func Packages() map[string][]string {
-	mu.RLock()
-	defer mu.RUnlock()
-	return packages
-}
+func Packages() map[string][]string { return load().packages }
 
 // SheetOf returns the name of the sheet that has a class, or an empty string.
-func SheetOf(class string) string {
-	mu.RLock()
-	defer mu.RUnlock()
-	return classes[class]
-}
+func SheetOf(class string) string { return load().classes[class] }
