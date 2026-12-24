@@ -125,3 +125,44 @@ func (p *Pool) Put(x any) {
 		p.items = append(p.items, x)
 	}
 }
+
+type WaitGroup struct {
+	n       int
+	waiters []func() // each makes a call of Wait return
+}
+
+// suspend waits until the function that it adds to waiters is called.
+//
+//js:polyfill
+//js:async
+func suspend(waiters []func())
+
+func (wg *WaitGroup) Add(delta int) {
+	wg.n += delta
+	if wg.n < 0 {
+		panic("sync: negative WaitGroup counter")
+	}
+	if wg.n == 0 {
+		for _, f := range wg.waiters {
+			f()
+		}
+		wg.waiters = nil
+	}
+}
+
+func (wg *WaitGroup) Done() { wg.Add(-1) }
+
+func (wg *WaitGroup) Wait() {
+	if wg.n > 0 {
+		suspend(wg.waiters)
+	}
+}
+
+// Go does not call Done if f panics, as in Go, where that ends the program.
+func (wg *WaitGroup) Go(f func()) {
+	wg.Add(1)
+	go func() {
+		f()
+		wg.Done()
+	}()
+}

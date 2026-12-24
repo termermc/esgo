@@ -20,8 +20,13 @@ func sleep(ms float64)
 //js:inline
 func Sleep(d Duration) { sleep(float64(d) / 1e6) }
 
+// task lets the functions given to AfterFunc wait, which the compiler cannot infer.
+//
+//js:async
+type task func()
+
 //js:inline
-func AfterFunc(d Duration, f func()) *Timer {
+func AfterFunc(d Duration, f task) *Timer {
 	return meta.As[*Timer](js.Global().Call("setTimeout", f, float64(d)/1e6))
 }
 

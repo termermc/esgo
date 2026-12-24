@@ -66,6 +66,8 @@ type funcFacts struct {
 	// Keeps holds parameters whose type is a type parameter, and that could be
 	// used after the call. Callers copy structs that they pass there.
 	Keeps map[int]bool
+	// Tasks holds parameters that can be async functions.
+	Tasks map[int]bool
 	// Inline is the body to use at calls, for //js:inline functions.
 	Inline *inlineBody
 	// CallsRecover is set if it calls recover directly.
@@ -126,7 +128,7 @@ func (p *program) sym(pkg, name string, kind ir.SymKind, exported bool) *ir.Sym 
 func (p *program) factsFor(key string) *funcFacts {
 	f := p.facts[key]
 	if f == nil {
-		f = &funcFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}}
+		f = &funcFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}, Tasks: map[int]bool{}}
 		p.facts[key] = f
 		p.created = append(p.created, key)
 	}

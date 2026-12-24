@@ -325,6 +325,15 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 - `meta.Await`, `meta.MustAwait`, and blocking channel operations also make a function async, so few functions need `//js:async`.
 - Inference cannot see through interface methods and function values. These are sync unless their type is annotated, and using an async function where a sync one is expected is a compile error.
 
+**Decided.** A parameter can be an async function, without an annotation, if the function only calls it in a goroutine that it starts, or passes it on to such a parameter. Its callers then do not have to wait. Examples are `func start(f func()) { go f() }`, `sync.WaitGroup.Go`, and `errgroup.Group.Go`.
+
+- The goroutine always awaits the function, even if it is sync, so the output does not depend on the callers.
+- The parameter stays sync where awaiting it is not possible or could break code that works: in a `defer` or a loop over an iterator function, while a mutex is locked, and if it takes a struct by value.
+- It only follows parameters. A function that is stored in a variable, field, slice, or interface needs a named type with `//js:async`.
+- esgo's versions of standard functions can use such a type where Go has `func()`, and calls are checked against that. `time.AfterFunc` does, because it passes the function to `setTimeout`.
+- `go f()` runs a function value inside an async function even if its type is async, since it could be a sync function that panics.
+- If the caller needs the function to finish, as in `func each(f func()) { f() }`, the parameter needs a type marked `//js:async`, which makes `each` async for every caller. Generating a second version of such functions was considered, but is a much larger change.
+
 **Proposed.** `//js:async` also goes on interface methods. Annotating unnamed function types is not possible.
 
 **Proposed.** `go f()` calls `f` without awaiting it. If `f` is not async, it is wrapped in an async function, so that a panic does not reach the caller. Unlike in Go, `f` starts running immediately.
@@ -429,7 +438,6 @@ func Split(s, sep string) []string {
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
 - `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.
-- The functions given to `context.AfterFunc` and `time.AfterFunc` cannot wait, but can start a goroutine that does.
 - `time.Time` is a number of milliseconds since 1970, so most of its methods become arithmetic: `time.Now()` is `Date.now()`, and `t.Add(time.Second)` is `t + 1000`. Comparing times with `==` and using them as map keys also works.
   - The zero value is the year 1, as in Go. The compiler writes it as `-621355968e5`.
   - Browsers only tell whole milliseconds. Other times are exact to about a microsecond, and `UnixNano` is rounded, because larger integers do not fit in a JavaScript number.
@@ -447,6 +455,8 @@ Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `err
 - It is a compile error if a function clearly waits between locking and unlocking a mutex. This looks at one function at a time, and does not follow branches that could have unlocked it. The panic covers what it misses, such as a caller that holds the lock.
 - To hold a lock while waiting, use a channel with room for one value: `c.busy <- struct{}{}` locks, and `<-c.busy` unlocks. This also works in Go.
 - GopherJS's `nosync.Mutex` does the same, C# does not allow `await` in a `lock` statement, and Tokio recommends a mutex that is not async unless it must be held while waiting.
+
+**Decided.** `sync.WaitGroup` works as in Go. `Wait` is async, and the functions given to `Go` can wait.
 
 **Proposed.** `//go:embed` puts one file in a `string` or `[]byte`. Several files and `embed.FS` are not supported.
 

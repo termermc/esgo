@@ -1174,10 +1174,12 @@ func (l *lower) goStmt(s *ast.GoStmt) {
 	outerOut := l.out
 	x := l.callStmt(call)
 	l.noAwait = false
-	if !l.calleeAsync {
+	// A value whose type is async could be a sync function, which must not panic here.
+	known := l.calleeAsync && l.surelyAsync(call)
+	if !known {
 		l.out = outerOut // lowered again below
 	}
-	if l.calleeAsync {
+	if known {
 		l.emit(&ir.ExprStmt{X: x})
 		return
 	}
@@ -1186,12 +1188,30 @@ func (l *lower) goStmt(s *ast.GoStmt) {
 	}
 	outer := l.out
 	l.out = nil
-	if x = l.callStmt(call); x != nil {
+	l.noAwait = true
+	x = l.callStmt(call)
+	l.noAwait = false
+	if x != nil {
 		l.emit(&ir.ExprStmt{X: x})
 	}
 	f := &ir.Func{Body: l.out, Async: true, OneLine: true}
 	l.out = outer
 	l.emit(&ir.ExprStmt{X: &ir.Call{Fun: f}})
+}
+
+// surelyAsync reports whether a call of an async function returns a promise even if it
+// panics, because it is known which function is called.
+func (l *lower) surelyAsync(call *ast.CallExpr) bool {
+	if fn := calledFunc(l.info, call); fn != nil {
+		recv := fn.Signature().Recv()
+		return recv == nil || !isInterface(recv.Type())
+	}
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	v, _ := l.info.ObjectOf(id).(*types.Var)
+	return l.funcVars[v] != nil && l.funcVars[v].Async
 }
 
 // newVar declares a loop variable.

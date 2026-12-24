@@ -328,6 +328,30 @@ func TestIncrementalUnusedPackage(t *testing.T) {
 	}
 }
 
+// TestIncrementalTask changes whether a function's parameter can be async, which its
+// callers depend on.
+func TestIncrementalTask(t *testing.T) {
+	const (
+		starts = "package a\n\nfunc Run(f func()) { go func() { f() }() }\n"
+		calls  = "package a\n\nfunc Run(f func()) { f() }\n"
+	)
+	p := newProject(t)
+	p.write("a/a.go", starts)
+	p.write("main.go", "package main\n\nimport (\n\t\"time\"\n\n\t\"example.com/x/a\"\n)\n\nfunc main() { a.Run(func() { time.Sleep(1) }) }\n")
+	c := New(p.config(false))
+	for i, step := range []struct{ a, err string }{
+		{starts, ""},
+		{calls, "main.go:9:21: async function used where a sync function is expected; use a named function type with //js:async"},
+		{starts, ""},
+	} {
+		p.write("a/a.go", step.a)
+		_, err := p.same(c, false, ".")
+		if got := fmt.Sprint(err); err != nil && got != p.dir+"/"+step.err || err == nil && step.err != "" {
+			t.Fatalf("step %d: got error %v, want %q", i, err, step.err)
+		}
+	}
+}
+
 // TestIncrementalClash adds a type whose method has the same name as one that
 // another package checks for, but another signature. Only the modules that are
 // involved change.

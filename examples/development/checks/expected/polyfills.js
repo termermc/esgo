@@ -40,6 +40,8 @@ export function runDefers(defers, error) {
   if (state.error != null) throw state.error
 }
 
+export const suspend = (waiters) => new Promise((resolve) => waiters.push(resolve))
+
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export async function tryAwait(promise, T_zero) {

@@ -322,7 +322,7 @@ func (l *lower) asyncValue(e ast.Expr) bool {
 	case *ast.Ident:
 		switch obj := l.info.ObjectOf(e).(type) {
 		case *types.Var:
-			return l.funcVars[obj] != nil && l.funcVars[obj].Async
+			return l.tasks[obj] || l.funcVars[obj] != nil && l.funcVars[obj].Async
 		case *types.Func:
 			return l.factsFor(funcKey(obj)).Async
 		}
@@ -1275,7 +1275,7 @@ func (l *lower) useType(t types.Type) {
 		recv = named
 	}
 	outer := l.fn
-	l.fn = &funcCtx{name: "forwarder", facts: &funcFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}}}
+	l.fn = &funcCtx{name: "forwarder", facts: &funcFacts{Hidden: map[hiddenArg]bool{}, WritesParam: map[int]bool{}, Stores: map[int]bool{}, Compares: map[int]bool{}, Boxes: map[int]bool{}, Keeps: map[int]bool{}, Tasks: map[int]bool{}}}
 	for tp := range named.TypeParams().TypeParams() {
 		l.fn.tparams = append(l.fn.tparams, tp)
 	}

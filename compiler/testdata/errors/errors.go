@@ -346,6 +346,15 @@ func (c *cache) literal() {
 	}()
 }
 
+func (c *cache) group(wg *sync.WaitGroup) {
+	c.mu.Lock()
+	wg.Go(func() { time.Sleep(1) })
+	wg.Wait() // want "sync.WaitGroup.Wait waits while c.mu is locked; unlock it first, or use a channel with room for one value as the lock"
+	c.mu.Unlock()
+	start := wg.Go
+	start(slow) // want "async function used where a sync function is expected; use a named function type with //js:async"
+}
+
 // These do not wait while they hold the lock.
 
 func (c *cache) before() {
@@ -399,4 +408,49 @@ func (c *cache) waitLocked() {
 	c.mu.Unlock()
 	defer c.mu.Lock()
 	time.Sleep(1)
+}
+
+func startsLocked(mu *sync.Mutex, f func()) {
+	go func() {
+		mu.Lock()
+		f()
+		mu.Unlock()
+	}()
+}
+
+func startsStruct(f func(Plain)) { go func() { f(Plain{1}) }() }
+
+func startsInLoop(seq func(func(int) bool), f func()) {
+	go func() {
+		for range seq {
+			f()
+		}
+	}()
+}
+
+func startsOrCalls(now bool, f func()) {
+	if now {
+		f()
+	} else {
+		go f()
+	}
+}
+
+func startsOther(f func()) {
+	f = func() {}
+	go f()
+}
+
+func startsLater(f func()) func() { return func() { f() } }
+
+func starts(f func()) { go func() { f() }() }
+
+func startsAll(mu *sync.Mutex) {
+	starts(slow)
+	startsLocked(mu, slow)               // want "async function used where a sync function is expected; use a named function type with //js:async"
+	startsStruct(func(Plain) { slow() }) // want "async function used where a sync function is expected; use a named function type with //js:async"
+	startsInLoop(nil, slow)              // want "async function used where a sync function is expected; use a named function type with //js:async"
+	startsOrCalls(true, slow)            // want "async function used where a sync function is expected; use a named function type with //js:async"
+	startsOther(slow)                    // want "async function used where a sync function is expected; use a named function type with //js:async"
+	startsLater(slow)()                  // want "async function used where a sync function is expected; use a named function type with //js:async"
 }

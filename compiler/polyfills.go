@@ -51,6 +51,7 @@ function runDefers(defers, error) {
   }
   if (state.error != null) throw state.error
 }`},
+	{"suspend", nil, `const suspend = (waiters) => new Promise((resolve) => waiters.push(resolve))`},
 	{"sleep", nil, `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))`},
 	{"tryAwait", []string{"toError"}, `async function tryAwait(promise, T_zero) {
   try {

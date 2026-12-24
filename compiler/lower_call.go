@@ -81,7 +81,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 		}
 		l.checkSubsliceArgs(call, fn, 0)
 		facts := l.factsFor(funcKey(fn))
-		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, typeArgs(targs), l.args(call, sig, facts.Async, facts.Keeps), layout)
+		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, typeArgs(targs), l.args(call, sig, facts.Async, facts), layout)
 	}
 
 	if !l.checkStd(call, fn) {
@@ -92,7 +92,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 	}
 	l.checkSubsliceArgs(call, fn, 0)
 	facts := l.factsFor(funcKey(fn))
-	args := l.args(call, sig, facts.Async, facts.Keeps)
+	args := l.args(call, sig, facts.Async, facts)
 	if fn.Pkg().Path() == "cmp" && fn.Name() == "Or" {
 		if x := orOperator(sig.Results().At(0).Type(), args); x != nil {
 			return x
@@ -385,7 +385,7 @@ func (l *lower) methodArg(t types.Type, name string, callee *types.Func, param i
 // args lowers and converts the arguments of a call. Structs are not copied,
 // because a function copies its parameters if it modifies them. The exception is
 // the parameters in keeps, which a generic function keeps but cannot copy.
-func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool, keeps map[int]bool) []ir.Expr {
+func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool, facts *funcFacts) []ir.Expr {
 	params := sig.Params()
 	if len(call.Args) == 1 && params.Len() > 1 || len(call.Args) == 1 && isTuple(l.info.TypeOf(call.Args[0])) {
 		if have, ok := l.info.TypeOf(call.Args[0]).(*types.Tuple); ok {
@@ -415,8 +415,13 @@ func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool, keeps
 		}
 		from := l.info.TypeOf(arg)
 		variadic := sig.Variadic() && i >= params.Len()-1
-		if keeps[i] && !variadic {
+		if facts != nil && facts.Keeps[i] && !variadic {
 			out = append(out, l.store(arg, t))
+			continue
+		}
+		if facts != nil && facts.Tasks[i] {
+			l.checkReadonlyFunc(arg, t)
+			out = append(out, l.expr(arg)) // it can be async
 			continue
 		}
 		if (isInterface(t) || variadic) && from != nil && l.copied(from) {

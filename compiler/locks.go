@@ -12,6 +12,8 @@ import (
 type lockCheck struct {
 	l     *lower
 	waits map[ast.Node]string // what waits, by where
+	// probe only sets locked, if a mutex could be held at one of waits.
+	probe, locked bool
 }
 
 // lockKey is a mutex as the code refers to it, such as c.mu.
@@ -72,6 +74,7 @@ func (c *lockCheck) stmt(s ast.Stmt, held map[lockKey]*heldLock) {
 			return false
 		}
 		if n != nil && c.waits[n] != "" && !c.unlocksFirst(n) {
+			c.locked = c.locked || len(held) > 0
 			for key, h := range held {
 				h.waits = append(h.waits, n)
 				if h.deferred {
@@ -101,7 +104,7 @@ func (c *lockCheck) branch(list []ast.Stmt, held map[lockKey]*heldLock) {
 // report reports each wait once, even if several mutexes are held.
 func (c *lockCheck) report(key lockKey, h *heldLock) {
 	for _, n := range h.waits {
-		if what := c.waits[n]; what != "" {
+		if what := c.waits[n]; what != "" && !c.probe {
 			c.l.errorf(n, "%s waits while %s is locked; unlock it first, or use a channel with room for one value as the lock", what, key.expr)
 			delete(c.waits, n)
 		}

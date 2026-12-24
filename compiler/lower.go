@@ -28,6 +28,7 @@ type lower struct {
 	owned     map[*types.Var]bool // struct variables that hold their own copy
 	borrowed  map[*types.Var]bool // struct parameters that are the caller's own value
 	funcVars  map[*types.Var]*funcFacts
+	tasks     map[*types.Var]bool // parameters that can be async functions
 	byteElems map[*types.Var]bool // bytes that come from a slice or array
 	fields    *fieldInfo
 	notNull   map[*types.Var]bool  // maps that are never nil
@@ -100,6 +101,7 @@ func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error
 	fields := analyzeFields(s, vars)
 	a := &lower{program: p, src: s, info: s.info, vars: vars, fields: fields}
 	a.analyzeEffects()
+	a.analyzeTasks()
 	for pass := 0; ; pass++ {
 		if pass > 50 {
 			return nil, fmt.Errorf("esgo: %s did not converge", s.path)
@@ -111,7 +113,7 @@ func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error
 			locals: map[*types.Var]*ir.Local{}, varOf: map[*ir.Local]*types.Var{}, subst: map[types.Object]ir.Expr{},
 			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*funcFacts{},
 			byteElems: map[*types.Var]bool{}, notNull: map[*types.Var]bool{}, held: map[ast.Expr]ir.Expr{},
-			lines: map[*token.File]map[int]bool{}, methods: a.methods,
+			lines: map[*token.File]map[int]bool{}, methods: a.methods, tasks: a.tasks,
 		}
 		l.lowerFiles()
 		l.checkDynamic()
@@ -536,7 +538,7 @@ func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, b
 	}
 	l.functionBody(ctx, block)
 	if len(ctx.waits) > 0 {
-		(&lockCheck{l, ctx.waits}).list(block.List, map[lockKey]*heldLock{})
+		(&lockCheck{l: l, waits: ctx.waits}).list(block.List, map[lockKey]*heldLock{})
 	}
 	f.Body = l.out
 	f.Async = ctx.facts.Async
