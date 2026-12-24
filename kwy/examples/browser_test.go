@@ -23,6 +23,7 @@ import (
 	failures "pkg.termer.net/kwy/examples/failures/app"
 	forms "pkg.termer.net/kwy/examples/forms/app"
 	mixed "pkg.termer.net/kwy/examples/mixed/app"
+	posts "pkg.termer.net/kwy/examples/posts/app"
 	"pkg.termer.net/kwy/examples/shop/app"
 	styles "pkg.termer.net/kwy/examples/styles/app"
 	"pkg.termer.net/kwy/examples/styles/client"
@@ -93,6 +94,20 @@ func TestUnsafe(t *testing.T) {
 		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/unsafe/..."}, Development: development})
 		site := unsafe.New().Handler(kwy.Options{Assets: assets, Development: development})
 		runChrome(t, "unsafe", func(*testing.T) http.Handler { return site })
+	})
+}
+
+func TestPosts(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/posts/..."}, Development: development})
+		runChrome(t, "posts", func(*testing.T) http.Handler {
+			var frames atomic.Int32
+			mux := http.NewServeMux()
+			mux.Handle("/", posts.New().Handler(kwy.Options{Assets: assets, Development: development}))
+			mux.HandleFunc("GET /@frame", func(http.ResponseWriter, *http.Request) { frames.Add(1) })
+			mux.HandleFunc("GET /@frames", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, frames.Load()) })
+			return mux
+		})
 	})
 }
 

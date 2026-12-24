@@ -18,8 +18,14 @@ func Pages() *App {
 	a.Get("/", func(c *Context) (Node, error) {
 		return Group(H1(Text("Home")), Frame("/visits", InBrowser, Fallback(P(Text("Counting…"))))), nil
 	})
-	a.Get("/about", func(c *Context) (Node, error) { return Group(H1(Text("About")), Island(Toggle, ToggleProps{})), nil })
+	a.Get("/about", func(c *Context) (Node, error) {
+		return Group(H1(Text("About")), Island(Toggle, ToggleProps{}), part()), nil
+	})
 	return a
+}
+
+func part() Node {
+	return Group(Div(Attr("style", "height: 200vh")), P(ID("part"), Text("Part")), Div(Attr("style", "height: 200vh")))
 }
 
 var visits int
@@ -32,11 +38,13 @@ func Live() *App {
 		return P(ID("visits"), Text("Visit "+strconv.Itoa(visits))), nil
 	})
 	a.Get("/account", func(c *Context) (Node, error) {
-		return Group(H1(Text("Account")), Component(Toggle, ToggleProps{})), nil
+		return Group(H1(Text("Account")), Component(Toggle, ToggleProps{}), part()), nil
 	})
 	// These redirect to a page that is only a file.
 	toAbout := func(c *Context) (Node, error) { c.Redirect("/about/"); return Node{}, nil }
 	a.Get("/old", toAbout)
+	a.Get("/old-part", func(c *Context) (Node, error) { c.Redirect("/about/#part"); return Node{}, nil })
+	a.Get("/account-part", func(c *Context) (Node, error) { c.Redirect("/account#part"); return Node{}, nil })
 	a.Get("/framed", func(c *Context) (Node, error) { return Div(ID("framed"), Frame("/old", Named("old"))), nil })
 	a.Get("/form", func(c *Context) (Node, error) {
 		form := func(id string, items ...Item) Node {

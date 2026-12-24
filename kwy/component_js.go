@@ -280,7 +280,7 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 		m.el = el
 		m.listen(n.events)
 		inside := &place{parent: el, next: el.Get("firstChild"), end: js.Null(), hydrate: reuse && n.tag != "textarea"}
-		if n.tag != "textarea" || len(n.kids) > 0 {
+		if n.hasKids() {
 			inside.kids(m, n.kids)
 			inside.clear()
 		}
@@ -293,6 +293,13 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 		}
 	}
 	return m
+}
+
+// hasKids reports whether the nodes in an element are rendered. Text can be the value of
+// a textarea instead. What is in <noscript> would become real elements, whose frames load
+// and whose inputs are sent.
+func (n Node) hasKids() bool {
+	return n.tag != "noscript" && (n.tag != "textarea" || len(n.kids) > 0)
 }
 
 // addHTML puts UnsafeHTML on the page.
@@ -325,6 +332,7 @@ func (p *place) fillHTML(m *mounted) {
 	if content := from.Get("content"); exists(content) {
 		from = content
 	}
+	disableNoscript(from)
 	morph(p.parent, m.el.Get("nextSibling"), m.last, from.Get("firstChild"), js.Null())
 }
 
@@ -406,7 +414,7 @@ func (p *place) change(m *mounted, n Node) {
 		}
 	default:
 		m.listen(n.events)
-		if n.tag != "textarea" || len(n.kids) > 0 {
+		if n.hasKids() {
 			inside := &place{parent: m.el, next: m.el.Get("firstChild"), end: js.Null()}
 			inside.kids(m, n.kids)
 		}

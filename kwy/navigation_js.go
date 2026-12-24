@@ -182,12 +182,19 @@ func handleNavigation() {
 		}
 		v.redirected = func(src string) {
 			if !e.Get("signal").Get("aborted").Bool() {
-				if !v.failed {
+				src, hash := cutHash(src, "")
+				if v.failed {
+					src, hash = src+hash, "" // nothing changed, also not the scroll position
+				} else if hash == "" {
 					e.Call("scroll")
 				}
 				leaving = true
 				js.Global().Get("history").Call("replaceState", js.Null(), "", src)
 				leaving = false
+				if hash != "" {
+					// The browser scrolls there, and :target in CSS matches the element.
+					js.Global().Get("location").Call("replace", hash)
+				}
 			}
 		}
 		options := map[string]any{"handler": js.FuncOf(func(js.Value, []js.Value) any {
@@ -240,7 +247,7 @@ func (v *visit) follow() (ok bool) {
 		}()
 	}
 	res, err := v.f.load(v.l)
-	received = v.l.next != "" // a route in the browser has handled it
+	received = v.l.next != "" // it was handled, and only what follows can have failed
 	if errors.Is(err, errReplaced) {
 		return false
 	}
@@ -251,7 +258,7 @@ func (v *visit) follow() (ok bool) {
 			if received {
 				src = v.l.next
 			}
-			openPage(src) // the browser explains the problem
+			loadPage(src) // the browser explains the problem
 			return false
 		}
 		// Nothing changed. The user decides whether to send a form again, because the
@@ -266,7 +273,7 @@ func (v *visit) follow() (ok bool) {
 		return false
 	}
 	received = true
-	if v.l.method != http.MethodGet && res.status < 400 && res.status != http.StatusNoContent && exists(v.form) && v.form.Get("isConnected").Bool() {
+	if v.l.method != http.MethodGet && res.status < 400 && (res.status != http.StatusNoContent || res.leave != "") && exists(v.form) && v.form.Get("isConnected").Bool() {
 		v.form.Call("reset")
 	}
 	if res.leave != "" {
@@ -284,8 +291,8 @@ func (v *visit) follow() (ok bool) {
 			el.Call("focus")
 		}
 	}
-	if v.f.top && res.src != v.l.src || res.whole && !v.keepsAddress() {
-		v.redirected(res.src)
+	if v.f.top && (res.src != v.l.src || res.hash != "") || res.whole && !v.keepsAddress() {
+		v.redirected(res.src + res.hash)
 	}
 	return true
 }

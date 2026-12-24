@@ -123,13 +123,13 @@ func Run(create func() *App) {
 	}
 	inPage = func(ctx context.Context, f *FrameHandle, l *load) *result {
 		src := l.src
-		method, form := l.method, l.body
+		method, form, hash := l.method, l.body, ""
 		for range 10 {
 			path, query := split(src)
 			r, params := app.find(method, path)
 			if r == nil && !whole {
 				if src != l.src || method != l.method {
-					l.next = src
+					l.next = src + hash
 				}
 				return nil
 			}
@@ -153,9 +153,10 @@ func Run(create func() *App) {
 				if title == "" {
 					title = app.Title
 				}
-				return &result{src: src, status: c.Status, title: title, node: n, whole: c.whole, sent: method != http.MethodGet}
+				return &result{src: src, hash: hash, status: c.Status, title: title, node: n, whole: c.whole, sent: method != http.MethodGet}
 			}
-			src, method, form = c.redirect, http.MethodGet, js.Undefined()
+			src, hash = cutHash(c.redirect, hash)
+			method, form = http.MethodGet, js.Undefined()
 		}
 		return &result{src: src, status: http.StatusInternalServerError, node: app.failed(&Context{Path: src, ctx: ctx}, errRedirects)}
 	}
@@ -168,6 +169,17 @@ var whole bool
 func openPage(url string) {
 	leaving = true
 	js.Global().Get("location").Call("assign", url)
+}
+
+// loadPage is like openPage, but also loads a page that is already open if the URL has a
+// fragment. A browser would only scroll there.
+func loadPage(url string) {
+	location := js.Global().Get("location")
+	same := strings.Contains(url, "#") && pathOf(resolve(url, location.Get("href").String())) == pathOf(location)
+	openPage(url)
+	if same {
+		reloadPage()
+	}
 }
 
 func reloadPage() {

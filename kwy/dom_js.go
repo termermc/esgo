@@ -79,6 +79,19 @@ func moveRange(first, last, parent, before js.Value) {
 	}
 }
 
+// disableNoscript makes the content of <noscript> text, as it is on a page. A parser that is
+// not for a page creates elements for it, because no scripts run there.
+func disableNoscript(root js.Value) {
+	list := root.Call("querySelectorAll", "noscript,template")
+	for i := range list.Length() {
+		if el := list.Index(i); el.Get("localName").String() == "template" {
+			disableNoscript(el.Get("content"))
+		} else {
+			el.Set("textContent", el.Get("innerHTML"))
+		}
+	}
+}
+
 // removeBetween removes the nodes between two others.
 func removeBetween(start, end js.Value) {
 	for n := start.Get("nextSibling"); !n.Equal(end); n = start.Get("nextSibling") {

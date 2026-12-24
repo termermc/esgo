@@ -512,6 +512,8 @@ func TestLeaving(t *testing.T) {
 	a.Get("/in", redirect("/login", true))
 	a.Get("/plain", redirect("/login", false))
 	a.Get("/out", redirect("https://other.example/ü?a=b c", false))
+	a.Get("/part", redirect("/login#ü", false))
+	a.Get("/whole-part", redirect("/login#a", true))
 	a.Get("/own", redirect("http://example.com/login", false)) // the host of httptest
 	a.Get("/login", func(c *Context) (Node, error) { c.WholePage(); return Text("login"), nil })
 	a.Get("/empty", func(c *Context) (Node, error) { c.Status = 204; return Text("unused"), nil })
@@ -534,6 +536,11 @@ func TestLeaving(t *testing.T) {
 		{"/in", "page", 303, "/login", "", false, ""},
 		{"/in", "frame", 204, "", "/login", false, ""},
 		{"/plain", "frame", 303, "/login", "", false, ""},
+		{"/part", "", 303, "/login#%c3%bc", "", false, ""},
+		{"/part", "page", 204, "", "", false, ""},
+		{"/part", "frame", 204, "", "", false, ""},
+		{"/whole-part", "page", 204, "", "", false, ""},
+		{"/whole-part", "frame", 204, "", "/login#a", false, ""},
 		{"/own", "frame", 303, "http://example.com/login", "", false, ""},
 		{"/out", "page", 204, "", "https://other.example/%C3%BC?a=b%20c", false, ""},
 		{"/login", "frame", 200, "", "", true, "<main>"},
@@ -559,6 +566,10 @@ func TestLeaving(t *testing.T) {
 		if res.StatusCode != test.status || res.Header.Get("Location") != test.location || res.Header.Get(locationHeader) != test.header ||
 			(res.Header.Get(wholeHeader) != "") != test.whole || !strings.Contains(text, test.text) || strings.Contains(text, "unused") || test.status == 204 && text != "" {
 			t.Errorf("%s %s: %d %v %s", test.kind, test.path, res.StatusCode, res.Header, text)
+		}
+		want := map[string]string{"/part page": "/login#%C3%BC", "/part frame": "/login#%C3%BC", "/whole-part page": "/login#a"}[test.path+" "+test.kind]
+		if got := res.Header.Get(redirectHeader); got != want {
+			t.Errorf("%s %s: followed to %q, want %q", test.kind, test.path, got, want)
 		}
 	}
 	if _, err := a.Export(testAssets(t), "/eager-in"); err == nil {

@@ -26,7 +26,7 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 | `kwy/dom` | Typed browser APIs that shared components can mention. |
 | `kwy/build` | Compiles islands and browser programs, and writes static pages. Apps call it from a small Go program, so there is no configuration format. |
 
-`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), pages with different style sheets (`styles`), HTML from elsewhere (`unsafe`), and `forms`.
+`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), pages with different style sheets (`styles`), HTML from elsewhere (`unsafe`), a post with comments (`posts`), and `forms`.
 
 ## Components
 
@@ -192,6 +192,8 @@ A frame is a part of a page with its own URL. The whole page is a frame too. A f
 
 - `WholePage` is for frames that cannot show anything useful, such as if the user has to sign in: `c.WholePage(); c.Redirect("/sign-in")`.
 - `fetch` follows redirects by itself, never shows their `Location` to scripts, and usually cannot follow them to other sites. Requests from Kwy's runtime therefore get the status 204 with the URL in `X-App-Location`. Browsers without JavaScript get an ordinary redirect. Content for the whole page has the header `X-App-Page`.
+- `fetch` also hides the fragment of a redirect, as in `c.Redirect("/posts/1#comment-5")`. Such responses have the status 204 and the URL in `X-App-Redirect`, and the runtime follows them itself. The page then scrolls to the element, which `:target` matches if the browser has the Navigation API. If it is the page that is already open, it loads again first. A frame scrolls to an element in it, and the address stays.
+- This does not work for redirects from middleware, so those lose their fragment.
 - A form that was redirected counts as sent. Before, one that was redirected to another site, such as to pay, seemed not to have been sent, so users could send it twice.
 - This only works for redirects from actions. If middleware or a proxy redirects a request to another site by itself, the form still seems not to have been sent.
 - A frame that loads by itself and leaves the page replaces the history entry, so that the back button does not lead there again. After a form in a frame, there is a new entry.
@@ -202,6 +204,8 @@ A frame is a part of a page with its own URL. The whole page is a frame too. A f
 ### Changing HTML in place
 
 **Proposed.** New HTML for a frame is compared with what is there. Elements that match stay, so focus, typed text, and scroll positions are kept. Islands with the same component and `Key` keep their state and get new props. `<details>` and `<dialog>` stay open.
+
+The content of `<noscript>` is only for browsers without JavaScript. The runtime makes it text in new HTML, as it is on a page that loaded fully, and components do not render it in the browser.
 
 If the new HTML is from a version of the app with another runtime or island code, the page loads fully, since old and new code cannot work together.
 
@@ -564,18 +568,18 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 
 ### Gaps for server-rendered sites
 
-**Proposed.** A comparison with a site that is mostly rendered on a server, with user-written posts, comments, uploads, and a rich text editor, found these. They are ordered by how large the change is, except that unsafe HTML came first, because such a site is not possible without it. The two bugs are next.
+**Proposed.** A comparison with a site that is mostly rendered on a server, with user-written posts, comments, uploads, and a rich text editor, found these. They are ordered by how large the change is, except that unsafe HTML came first, because such a site is not possible without it.
 
 Small:
 
 - [ ] An option for trusted origins, for `http.CrossOriginProtection`. A proxy can change the `Host`, and older browsers only send `Origin`.
-- [ ] **Bug:** the content of `<noscript>` becomes real elements after following a link, and in islands. Its frames load, and its inputs are sent with the form.
+- [x] **Bug:** the content of `<noscript>` became real elements after following a link, and in islands. Its frames loaded, and its inputs were sent with the form. **Fixed.**
 - [ ] `form.Date`, with rules for the earliest and latest day. **Open:** the type of its value. A year, month, and day without a time zone would be enough.
 
 Medium:
 
 - [x] [Unsafe HTML](#unsafe-html). **Built.**
-- [ ] **Bug:** a redirect to a URL with a fragment, such as `/posts/1#comment-5`, loses the fragment, because `fetch` hides it. If it goes to the page that is open, that must still load again.
+- [x] **Bug:** a redirect to a URL with a fragment, such as `/posts/1#comment-5`, lost the fragment. **Fixed**, see [responses](#responses).
 - [ ] Elements for the `<head>` of one page, which also change during navigation.
 - [ ] A wider `dom` package: dialogs, timers, requests, progress of uploads, and custom events. Added when an island needs it.
 
@@ -671,7 +675,7 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,300 |
+| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,700 |
 | Fallback for browsers without the Navigation API, which only they load | 1,400 |
 | Each small island, besides code it shares with others | 200 |
 | All of `friends`, which has no server, without the fallback | 14,900 |

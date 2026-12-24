@@ -241,6 +241,7 @@ func run(v *Visit, url weburl.URL) {
 		if entry == this {
 			address, _, _ = strings.Cut(src, "#")
 			setEntry("replaceState", src)
+			url = currentURL()
 		}
 	}
 	focused := document().Get("activeElement")

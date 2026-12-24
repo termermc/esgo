@@ -213,6 +213,84 @@ const tests = {
     check("and the island stays", text("#preview") === "Before After")
   },
 
+  async posts() {
+    const running = () => until("the runtime started", () => {
+      const walker = doc().createTreeWalker(doc().body, 128)
+      return walker.nextNode().$part
+    })
+    const home = async () => { await open("/"); await running() }
+    // Whether the page shows a comment, at the top of the window.
+    const at = (id) => () => win().location.hash === "#c-" + id && $("#c-" + id) && Math.abs($("#c-" + id).getBoundingClientRect().top) < 2
+    const marked = (id) => { if (!old) check("CSS knows the comment", win().getComputedStyle($("#c-" + id)).color === "rgb(1, 2, 3)") }
+    const send = (id) => { $(id + " input").value = "typed"; $(id + " button").click() }
+
+    await home()
+    let entries = win().history.length
+    $("#permalink").click()
+    await until("a link redirects to a comment", at(2))
+    check("without loading fully", sameDocument() && path() === "/post" && win().history.length === entries + 1)
+    marked(2)
+    win().history.back()
+    await until("back", () => text("h1") === "Home" && path() === "/" && win().location.hash === "")
+    $("#twice").click()
+    await until("a second redirect keeps the fragment", at(1))
+    win().history.back()
+    await until("back again", () => text("h1") === "Home")
+    send("#other")
+    await until("a form redirects to a new comment", at(3))
+    check("without loading the page fully", sameDocument() && path() === "/post")
+    marked(3)
+
+    entries = win().history.length
+    send("#new")
+    await until("also on the same page", at(4))
+    marked(4)
+    check("which is not a full load", sameDocument())
+    check("the form was sent", $("#new input").value === "" && $("#new [data-unsent]").hidden)
+
+    let loads = Number(text("#loads"))
+    send("#whole")
+    await until("a form in a frame loads the page again", at(5))
+    marked(5)
+    check("once", Number(text("#loads")) === loads + 1 && sameDocument())
+    check("the form is empty", $("#whole input").value === "" && $("#whole [data-unsent]").hidden)
+
+    loads = text("#loads")
+    win().scrollTo(0, 0)
+    send("#reply")
+    await until("a frame scrolls to the comment", () => $("#c-6") && Math.abs($("#c-6").getBoundingClientRect().top) < 2)
+    check("the page stays", text("#loads") === loads && path() === "/post" && win().location.hash === "#c-5" && sameDocument())
+
+    await home()
+    $("#loop").click()
+    await until("a loop ends", () => errors.some((e) => e.includes("too many redirects")))
+    errors.length = 0
+
+    // The content of <noscript> does nothing, however it got here.
+    const files = (id) => new (win().FormData)($(id)).getAll("file").join()
+    const quiet = async (name) => {
+      await pause(200)
+      const frames = await (await fetch("/@frames")).text()
+      check(name + ": no frames load, but " + frames, frames === "0" && all("noscript *").length === 0)
+    }
+    const upload = async (name) => {
+      await until(name + ": started", () => $("#frame") && text("#count") === "1")
+      await quiet(name)
+      check(name + ": no other inputs", ["#page", "#frame", "#island"].every((id) => files(id) === "script"))
+      check(name + ": it is text", text("#frame noscript").includes("<p>a &lt; b</p>"))
+      $("#count").click()
+      await until(name + ": renders again", () => text("#count") === "2" && $("#children"))
+      await quiet(name + ", with children")
+      check(name + ": no inputs in children", files("#island") === "script")
+    }
+    await open("/upload")
+    await upload("full load")
+    await home()
+    $("#upload").click()
+    await until("link", () => text("h1") === "Upload")
+    await upload("link")
+  },
+
   async failures() {
     const expect = async (name, message) => {
       await until("reported: " + name, () => errors.some((e) => e.includes(message)))
@@ -605,6 +683,12 @@ const tests = {
     }
     go("/old")
     await until("a route redirects to a file", () => text("h1") === "About" && path() === "/about/")
+    for (const [from, to] of [["/account-part", "/account"], ["/old-part", "/about/"]]) {
+      go("/")
+      await until("home again", () => text("h1") === "Home" && path() === "/")
+      go(from)
+      await until(from + " redirects to a part of a page", () => path() === to && win().location.hash === "#part" && $("#part") && Math.abs($("#part").getBoundingClientRect().top) < 2)
+    }
     go("/framed")
     await until("also in a frame", () => text("#framed h1") === "About" && path() === "/framed")
     go("/form")

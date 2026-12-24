@@ -109,14 +109,35 @@ type load struct {
 	multipart   bool
 	visit       bool // the user followed a link or sent a form
 	push        bool // and the address did not change yet
-	// next is set if a route in the browser has handled the request, and redirected to
-	// this URL, which only a server has.
+	// next is set if the request was handled, and redirected to this URL. If a route in the
+	// browser did that, only a server has the URL.
 	next string
+	// hash is the fragment of the URL that a redirect went to.
+	hash      string
+	redirects int // that led to this load, without those that fetch follows
+}
+
+// redirected returns the load for a URL that l was redirected to.
+func (l *load) redirected(url string) *load {
+	l.next = url
+	src, hash := cutHash(url, l.hash)
+	return &load{method: http.MethodGet, src: src, visit: l.visit, push: l.push, hash: hash, redirects: l.redirects + 1}
+}
+
+// cutHash separates a URL into what is before its fragment, and the fragment with its #.
+// Without one, the fragment is old, as in a browser.
+func cutHash(url, old string) (src, hash string) {
+	src, hash, ok := strings.Cut(url, "#")
+	if !ok {
+		return src, old
+	}
+	return src, "#" + hash
 }
 
 // result is the content for a frame, as either a node or HTML.
 type result struct {
 	src         string // after redirects
+	hash        string // the fragment of a redirect
 	status      int
 	title       string
 	node        Node
@@ -156,7 +177,7 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 	}
 	if res == nil && f.latest == this {
 		if l.next != "" {
-			l = &load{method: http.MethodGet, src: l.next, visit: l.visit, push: l.push}
+			l = l.redirected(l.next)
 		}
 		res, err = fetch(ctx, f, l)
 	}
@@ -182,9 +203,11 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 		page.interrupt()
 		page.show(res)
 		if !l.visit || l.push {
-			showAddress(res.src, l.push)
+			showAddress(res.src+res.hash, l.push)
 		}
-		js.Global().Call("scrollTo", 0, 0)
+		if !scrollToHash(res.hash) {
+			js.Global().Call("scrollTo", 0, 0)
+		}
 		return res, nil
 	}
 	if res.status >= 500 && !f.top && f.loaded {
@@ -192,7 +215,23 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 		return nil, errors.New("" + res.src + " failed with status " + strconv.Itoa(res.status))
 	}
 	f.show(res)
+	if l.visit && !f.top {
+		scrollToHash(res.hash)
+	}
 	return res, nil
+}
+
+// scrollToHash scrolls to the element that a fragment is for, if there is one.
+func scrollToHash(hash string) bool {
+	if hash == "" {
+		return false
+	}
+	el := document().Call("getElementById", unescape(hash[1:]))
+	if el.IsNull() {
+		return false
+	}
+	el.Call("scrollIntoView")
+	return true
 }
 
 // interrupt makes what the frame is loading have no effect.
@@ -478,7 +517,14 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	url := js.Global().Get("URL").New(res.Get("url"))
 	src := url.Get("pathname").String() + url.Get("search").String()
 	header := func(name string) js.Value { return res.Get("headers").Call("get", name) }
-	out := &result{src: src, status: res.Get("status").Int(), html: true, whole: exists(header("X-App-Page")), sent: l.method != http.MethodGet && !res.Get("redirected").Bool()}
+	if to := header("X-App-Redirect"); exists(to) {
+		if l.redirects >= 10 {
+			return nil, errRedirects
+		}
+		url := resolve(to.String(), res.Get("url").String())
+		return fetch(ctx, f, l.redirected(pathOf(url)+url.Get("hash").String()))
+	}
+	out := &result{src: src, hash: l.hash, status: res.Get("status").Int(), html: true, whole: exists(header("X-App-Page")), sent: l.method != http.MethodGet && !res.Get("redirected").Bool()}
 	if to := header("X-App-Location"); exists(to) {
 		out.leave = resolve(to.String(), res.Get("url").String()).Get("href").String()
 		return out, nil
@@ -490,7 +536,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	kindOf := header("Content-Type")
 	if kindOf.IsNull() || !strings.HasPrefix(kindOf.String(), "text/html") {
 		if f.top && l.method == http.MethodGet {
-			openPage(src)
+			loadPage(src + l.hash)
 			return nil, errReplaced
 		}
 		return nil, errors.New("" + src + " is not HTML")
@@ -507,9 +553,11 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	if !strings.HasPrefix(strings.ToLower(text[:min(len(text), 100)]), "<!doctype") {
 		template := document().Call("createElement", "template")
 		template.Set("innerHTML", text)
+		disableNoscript(template.Get("content"))
 		out.first, out.last = template.Get("content").Get("firstChild"), js.Null()
 	} else {
 		doc := js.Global().Get("DOMParser").New().Call("parseFromString", text, "text/html")
+		disableNoscript(doc)
 		out.title = doc.Get("title").String()
 		if gotPage != nil && top {
 			gotPage(doc)
@@ -526,7 +574,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		}
 		if mark.IsNull() {
 			if top && l.method == http.MethodGet {
-				openPage(src) // it is not a page of this app
+				loadPage(src + l.hash) // it is not a page of this app
 				return nil, errReplaced
 			}
 			return nil, errors.New("" + src + " has no content for a frame")
@@ -537,7 +585,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	if exists(version) && version.String() != ownVersion() && l.method == http.MethodGet && ctx.Err() == nil {
 		// The app was updated, and new code cannot work with this page's.
 		if top {
-			openPage(src)
+			loadPage(src + l.hash)
 		} else {
 			reloadPage()
 		}
@@ -568,11 +616,33 @@ func leave(url string, l *load) error {
 		js.Global().Get("location").Call(how, url)
 		return nil
 	}
-	if !l.visit && pathOf(resolve(url, url)) == pathOf(js.Global().Get("location")) {
-		return errors.New("the frame " + l.src + " goes to the page that it is in") // it would never end
+	if pathOf(resolve(url, url)) == pathOf(js.Global().Get("location")) {
+		if !l.visit {
+			return errors.New("the frame " + l.src + " goes to the page that it is in") // it would never end
+		}
+		if strings.Contains(url, "#") {
+			go reloadAt(url, !l.push)
+			return nil
+		}
 	}
 	navigate(url, !l.push)
 	return nil
+}
+
+// reloadAt loads the content of the page again, and then goes to a URL that only differs
+// from the page's by its fragment. A browser would only scroll there.
+func reloadAt(url string, replace bool) {
+	defer showPending(document().Get("documentElement"))()
+	err := page.Load(pathOf(resolve(url, url)))
+	if errors.Is(err, errReplaced) {
+		return
+	}
+	if err != nil {
+		logError(err)
+		loadPage(url) // the browser explains the problem
+		return
+	}
+	navigate(url, replace)
 }
 
 func ownVersion() string {

@@ -103,6 +103,9 @@ const (
 	// locationHeader has a URL that the whole page must go to. The status is 204, because
 	// scripts never see the Location of a redirect, and cannot follow it to other sites.
 	locationHeader = "X-App-Location"
+	// redirectHeader has the URL of a redirect that has a fragment. The status is 204 and
+	// the browser part of Kwy follows it, because fetch does not tell it the fragment.
+	redirectHeader = "X-App-Redirect"
 	// stylesHeader has the URLs of the style sheets for the content of a frame. Pages
 	// have them in their HTML.
 	stylesHeader = "X-App-Styles"
@@ -160,7 +163,11 @@ func parseForm(req *http.Request) error {
 func redirect(w http.ResponseWriter, req *http.Request, c *Context, url string, whole bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	kind := req.Header.Get(requestHeader)
-	if kind == "" || !c.external(url) && !(whole && kind == "frame") {
+	name := redirectHeader
+	if c.external(url) || whole && kind == "frame" {
+		name = locationHeader
+	}
+	if kind == "" || name == redirectHeader && !strings.Contains(url, "#") {
 		http.Redirect(w, req, url, http.StatusSeeOther)
 		return
 	}
@@ -172,7 +179,7 @@ func redirect(w http.ResponseWriter, req *http.Request, c *Context, url string, 
 			escaped += string(b)
 		}
 	}
-	w.Header().Set(locationHeader, escaped)
+	w.Header().Set(name, escaped)
 	w.WriteHeader(http.StatusNoContent)
 }
 
