@@ -55,6 +55,19 @@ func New(s *State) *App {
 	a.Get("/browse/{id}/{user}/{path...}", func(c *Context) (Node, error) {
 		return P(ID("path"), Text(c.Param("user")+": "+c.Param("path"))), nil
 	})
+	a.Get("/profile", func(c *Context) (Node, error) {
+		return Group(H1(Text("Profile")), Frame("/profile/details", Fallback(Text("Loading…")))), nil
+	})
+	a.Get("/profile/details", func(c *Context) (Node, error) {
+		c.WholePage() // nobody has signed in
+		c.Redirect("/sign-in")
+		return Node{}, nil
+	})
+	a.Get("/sign-in", func(c *Context) (Node, error) { return H1(Text("Sign in")), nil })
+	a.Get("/framed-terms", func(c *Context) (Node, error) { return Frame("/terms"), nil })
+	a.Get("/terms", func(c *Context) (Node, error) { c.WholePage(); return H1(Text("Terms")), nil })
+	a.Get("/nothing", func(c *Context) (Node, error) { c.Status = 204; return Node{}, nil })
+	a.Get("/help", func(c *Context) (Node, error) { c.Redirect("http://help.invalid/"); return Node{}, nil })
 	a.Get("/search", func(c *Context) (Node, error) {
 		return Component(SearchPage, SearchProps{State: s, Query: c.Query("q")}), nil
 	})

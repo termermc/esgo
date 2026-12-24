@@ -456,3 +456,117 @@ func TestAbortInLateFrame(t *testing.T) {
 	}()
 	a.Handler(Options{Assets: testAssets(t)}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
 }
+
+func TestLeaving(t *testing.T) {
+	a := &App{OnError: func(error) {}, Layout: func(c *Context, page Node) Node { return Main(page) }}
+	redirect := func(to string, whole bool) Action {
+		return func(c *Context) (Node, error) {
+			if whole {
+				c.WholePage()
+			}
+			c.Redirect(to)
+			return Text("unused"), nil
+		}
+	}
+	a.Get("/in", redirect("/login", true))
+	a.Get("/plain", redirect("/login", false))
+	a.Get("/out", redirect("https://other.example/ü?a=b c", false))
+	a.Get("/own", redirect("http://example.com/login", false)) // the host of httptest
+	a.Get("/login", func(c *Context) (Node, error) { c.WholePage(); return Text("login"), nil })
+	a.Get("/empty", func(c *Context) (Node, error) { c.Status = 204; return Text("unused"), nil })
+	a.Get("/fails", func(c *Context) (Node, error) { return Node{}, errors.New("no") })
+	a.Get("/loop", func(c *Context) (Node, error) { return Frame("/to-loop"), nil })
+	a.Get("/to-loop", redirect("/loop", true))
+	for _, name := range []string{"in", "out", "login", "empty", "fails"} {
+		a.Get("/eager-"+name, func(c *Context) (Node, error) { return Frame("/" + name), nil })
+		a.Get("/late-"+name, func(c *Context) (Node, error) { return Frame("/"+name, Fallback(Text("wait"))), nil })
+	}
+	h := a.Handler(Options{Assets: testAssets(t)})
+	for _, test := range []struct {
+		path, kind       string
+		status           int
+		location, header string
+		whole            bool
+		text             string
+	}{
+		{"/in", "", 303, "/login", "", false, ""},
+		{"/in", "page", 303, "/login", "", false, ""},
+		{"/in", "frame", 204, "", "/login", false, ""},
+		{"/plain", "frame", 303, "/login", "", false, ""},
+		{"/own", "frame", 303, "http://example.com/login", "", false, ""},
+		{"/out", "page", 204, "", "https://other.example/%C3%BC?a=b%20c", false, ""},
+		{"/login", "frame", 200, "", "", true, "<main>"},
+		{"/login", "page", 200, "", "", false, "<main>"},
+		{"/empty", "", 204, "", "", false, ""},
+		{"/empty", "frame", 204, "", "", false, ""},
+		{"/eager-in", "", 303, "/login", "", false, ""},
+		{"/eager-in", "frame", 204, "", "/login", false, ""},
+		{"/eager-login", "", 303, "/login", "", false, ""},
+		{"/eager-fails", "", 200, "", "", false, "<!--[f 500 "},
+		{"/eager-empty", "", 200, "", "", false, "<!--[f 204 2  /empty--><!--]-->"},
+		{"/late-in", "", 200, "", "", false, `<template data-frame="2" data-location="/login"></template>`},
+		{"/late-fails", "", 200, "", "", false, `<template data-frame="2" data-status="500"><p>`},
+		{"/late-empty", "", 200, "", "", false, `<template data-frame="2" data-status="204"></template>`},
+		{"/loop", "", 200, "", "", false, "<!--[f 500 "},
+	} {
+		res := get(t, h, test.path, func(r *http.Request) {
+			if test.kind != "" {
+				r.Header.Set(requestHeader, test.kind)
+			}
+		})
+		text := body(res)
+		if res.StatusCode != test.status || res.Header.Get("Location") != test.location || res.Header.Get(locationHeader) != test.header ||
+			(res.Header.Get(wholeHeader) != "") != test.whole || !strings.Contains(text, test.text) || strings.Contains(text, "unused") || test.status == 204 && text != "" {
+			t.Errorf("%s %s: %d %v %s", test.kind, test.path, res.StatusCode, res.Header, text)
+		}
+	}
+	if _, err := a.Export(testAssets(t), "/eager-in"); err == nil {
+		t.Error("exported a page that goes to another")
+	}
+
+	c := &Context{native: request{r: httptest.NewRequest("GET", "http://a.example:8080/x", nil)}}
+	for url, want := range map[string]bool{
+		"/a": false, "a": false, "?q": false, "http://a.example:8080/": false, "https://A.example:8080/b": false,
+		"//b.example/": true, "/\\b.example/": true, "http://a.example/": true, "mailto:a@a.example": true, "https://a.example:8080@b.example": true,
+	} {
+		if got := c.external(url); got != want {
+			t.Errorf("external %q: got %t", url, got)
+		}
+	}
+}
+
+// TestFrameOrder checks that a slow frame does not delay others.
+func TestFrameOrder(t *testing.T) {
+	inner := make(chan struct{})
+	a := &App{}
+	a.Get("/", func(c *Context) (Node, error) {
+		return Group(Frame("/slow", Fallback(Text("a"))), Frame("/fast", Fallback(Text("b")))), nil
+	})
+	a.Get("/slow", func(c *Context) (Node, error) { <-inner; return Text("slow"), nil })
+	a.Get("/fast", func(c *Context) (Node, error) { return Group(Text("fast"), Frame("/inner", Fallback(Text("c")))), nil })
+	a.Get("/inner", func(c *Context) (Node, error) { return Text("inner"), nil })
+	server := httptest.NewServer(a.Handler(Options{Assets: testAssets(t)}))
+	defer server.Close()
+	res, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	text, open := "", true
+	buffer := make([]byte, 1000)
+	for {
+		n, err := res.Body.Read(buffer)
+		text += string(buffer[:n])
+		if open && strings.Contains(text, ">inner</template>") {
+			open = false
+			close(inner) // otherwise the slow frame never finishes
+		}
+		if err != nil {
+			break
+		}
+	}
+	fast, nested, slow := strings.Index(text, ">fast<"), strings.Index(text, ">inner<"), strings.Index(text, ">slow<")
+	if fast < 0 || nested < fast || slow < nested || !strings.HasSuffix(text, pageEnd) {
+		t.Errorf("order: %s", text)
+	}
+}

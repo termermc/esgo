@@ -5,6 +5,7 @@ package kwy
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"syscall/js"
 )
 
@@ -56,10 +57,10 @@ func receiveFrames() {
 			}
 			template := document().Call("querySelector", `template[data-frame="`+f.id+`"]`)
 			if !template.IsNull() && (!receiving || !template.Get("nextSibling").IsNull()) {
-				f.state, f.loaded = "ok", true
+				f.state = "ok"
 				template.Call("remove")
 				if f.latest == 0 { // nothing newer is loading
-					f.showHTML(template.Get("content").Get("firstChild"), js.Null())
+					f.receiveLate(template)
 				}
 				again = true // it can have frames too
 				break
@@ -69,6 +70,25 @@ func receiveFrames() {
 				f.begin()
 			}
 		}
+	}
+}
+
+// receiveLate takes the content from a template that followed the page.
+func (f *FrameHandle) receiveLate(template js.Value) {
+	if to := template.Call("getAttribute", "data-location"); !to.IsNull() {
+		url := resolve(to.String(), js.Global().Get("location").Get("href").String()).Get("href").String()
+		if err := leave(url, &load{src: f.src}); err != nil {
+			logError(err)
+		}
+		return
+	}
+	status := http.StatusOK
+	if s := template.Call("getAttribute", "data-status"); !s.IsNull() {
+		status, _ = strconv.Atoi(s.String())
+	}
+	f.arrived(status)
+	if !unchanged(status) {
+		f.showHTML(template.Get("content").Get("firstChild"), js.Null())
 	}
 }
 
@@ -94,15 +114,21 @@ func Run(app *App) {
 			}
 			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, rawQuery: query, form: values{form}}
 			n := app.respond(c)
+			if to := c.redirect; to != "" && (external(to) || c.whole && !f.top) {
+				return &result{src: src, leave: resolve(to, js.Global().Get("location").Get("origin").String()+src).Get("href").String()}
+			}
 			if c.redirect == "" {
-				if f.top {
+				if c.whole {
+					c.Framed = false
+				}
+				if f.top || c.whole {
 					n = app.layout(c, n)
 				}
 				title := c.Title
 				if title == "" {
 					title = app.Title
 				}
-				return &result{src: src, status: c.Status, title: title, node: n}
+				return &result{src: src, status: c.Status, title: title, node: n, whole: c.whole}
 			}
 			src, method, form = c.redirect, http.MethodGet, js.Undefined()
 		}

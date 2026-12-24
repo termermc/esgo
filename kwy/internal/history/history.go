@@ -184,6 +184,19 @@ func restorePosition(url weburl.URL) {
 	js.Global().Call("scrollTo", 0, 0)
 }
 
+// Shown changes the address to that of a page that is already shown.
+func Shown(src string, push bool) {
+	method := "replaceState"
+	if push {
+		savePosition()
+		lastEntry++
+		entry = lastEntry
+		method = "pushState"
+	}
+	address, _, _ = strings.Cut(src, "#")
+	setEntry(method, src)
+}
+
 // GoTo is kwy.Navigate and kwy.ReplaceURL.
 func GoTo(to string, replace bool) {
 	url, ok := resolve(js.ValueOf(to))

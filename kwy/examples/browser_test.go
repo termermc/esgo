@@ -92,6 +92,19 @@ func TestFailures(t *testing.T) {
 	})
 }
 
+func TestLeaving(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/failures/..."}, Development: development})
+		runChrome(t, "leaving", func(*testing.T) http.Handler {
+			site := failures.New().Handler(kwy.Options{Assets: assets, Development: development})
+			mux := http.NewServeMux()
+			mux.Handle("/", site)
+			mux.HandleFunc("GET /@plain", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "plain") })
+			return mux
+		})
+	})
+}
+
 func TestForms(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/forms/..."}, Development: development})

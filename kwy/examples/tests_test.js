@@ -256,6 +256,99 @@ const tests = {
     errors.length = 0 // the island started again
   },
 
+  async leaving() {
+    const send = (id) => { $(id + " input").value = "typed"; $(id + " button").click() }
+    const answered = async (id) => {
+      let done = false
+      $(id).addEventListener("sent", () => { done = true })
+      send(id)
+      await until(id + " has a response", () => done && !$("[data-pending]"))
+    }
+    const quiet = (id) => check(id + " counts as sent", $(id + " [data-unsent]").hidden)
+
+    // Until then, the browser follows links and sends forms itself.
+    const running = () => until("the runtime started", () => {
+      const walker = doc().createTreeWalker(doc().body, 128)
+      return walker.nextNode().$part
+    })
+    await open("/leaving")
+    await running()
+    const height = win().history.length
+    await answered("#kept")
+    check("204 keeps the frame and the form", text("#box") === "Box" && $("#kept input").value === "typed")
+    quiet("#kept")
+    await answered("#emptied")
+    check("205 empties the form", text("#box") === "Box" && $("#emptied input").value === "")
+    quiet("#emptied")
+    check("no history entries", win().history.length === height && path() === "/leaving")
+    await answered("#kept-page")
+    await until("204 for a page keeps the address", () => path() === "/leaving")
+    check("and the page", text("h1") === "Leaving" && $("#kept-page input").value === "typed")
+    quiet("#kept-page")
+    let changed = false
+    new (win().MutationObserver)(() => { changed ||= $("html").hasAttribute("data-pending") }).observe($("html"), { attributes: true })
+    $("#link-kept").click()
+    await until("a link loads", () => changed && !$("[data-pending]"))
+    await until("also for a link", () => path() === "/leaving" && text("h1") === "Leaving")
+
+    send("#sign-in")
+    await until("a form in a frame redirects the page", () => text("h1") === "Sign in" && path() === "/sign-in?from=form")
+    check("without loading fully", sameDocument() && !$("#box"))
+    win().history.back()
+    await until("back to the form", () => text("h1") === "Leaving" && path() === "/leaving")
+    send("#shown")
+    await until("a form in a frame shows a page", () => text("h1") === "Shown" && path() === "/leave?to=shown")
+    check("without loading fully", sameDocument() && !$("#box"))
+    win().history.back()
+    await until("back to the form again", () => text("h1") === "Leaving" && path() === "/leaving" && $("#link"))
+    $("#link").click()
+    await until("a link in a frame shows a page", () => text("h1") === "Members only" && path() === "/members")
+    win().history.back()
+    await until("back to the link", () => text("h1") === "Leaving" && path() === "/leaving")
+
+    for (const url of ["/lazy-expired", "/late-expired", "/expired"]) {
+      await open("/other")
+      await running()
+      const link = doc().createElement("a")
+      link.href = url
+      doc().body.append(link)
+      const before = win().history.length
+      link.click()
+      await until(url + " goes to another page", () => text("h1") === "Sign in" && path() === "/sign-in")
+      check("as one history entry", sameDocument() && win().history.length === before + 1)
+      win().history.back()
+      await until("so that back works", () => text("h1") === "Other" && path() === "/other")
+    }
+    const leave = async () => {
+      frame.src = "about:blank"
+      await until("leave", () => win().location.href === "about:blank")
+    }
+    await leave()
+    frame.src = "/late-expired"
+    await until("a frame that follows its page", () => text("h1") === "Sign in" && path() === "/sign-in")
+
+    await leave()
+    await open("/late-failed", true)
+    await fetch("/listening")
+    await until("the error is there", () => text("#failed") === "Failed")
+    await until("and is reported", () => errors.some((e) => e.includes("/fails failed with status 500")))
+    check("a late frame without content keeps its fallback", $("#fallback"))
+    errors.length = 0
+
+    // The iframe is then on another site, which this page cannot see.
+    const gone = () => { try { return !win().location.href } catch { return true } }
+    for (const id of ["#elsewhere", "#elsewhere-page"]) {
+      await open("/leaving")
+      await running()
+      send(id)
+      await until(id + " goes to another site", gone)
+      history.back()
+      await until("and back to the form", () => path() === "/leaving" && text("h1") === "Leaving")
+      await leave()
+    }
+    await open("/other")
+  },
+
   async forms() {
     await open("/live")
     const input = () => $("#field-name"), problem = (name) => text(`#field-${name}-problem`)
@@ -423,7 +516,28 @@ const tests = {
     $("main").append(link)
     link.click()
     await until("unknown path", () => text("h1") === "Not found")
+
+    const go = (url) => {
+      const link = doc().createElement("a")
+      link.href = url
+      $("main").append(link)
+      link.click()
+    }
+    go("/profile")
+    await until("a frame redirects the page", () => text("h1") === "Sign in" && path() === "/sign-in" && $("aside"))
+    win().history.back()
+    await until("back skips it", () => text("h1") === "Not found")
+    go("/framed-terms")
+    await until("a frame shows a page", () => text("h1") === "Terms" && path() === "/terms" && all("aside").length === 1)
+    go("/nothing")
+    await until("a page without content changes nothing", () => path() === "/terms" && !$("[data-pending]"))
+    await pause(50)
+    check("and the address stays", text("h1") === "Terms" && path() === "/terms")
     check("nothing loaded fully", sameDocument())
+    go("/help")
+    await until("another site", () => { try { return !win().location.href } catch { return true } })
+    frame.src = "/"
+    await until("return", () => text("h1") === "Welcome")
   },
 
   async mixed() {

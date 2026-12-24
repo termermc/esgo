@@ -57,6 +57,24 @@ func navigate(url string, replace bool) {
 	result.Get("finished").Call("catch", ignore)
 }
 
+// showAddress changes the address to that of a page that is already shown.
+func showAddress(src string, push bool) {
+	if handling {
+		err := meta.Dyn(func() { history.Shown(src, push) })
+		if err != nil {
+			logError(err)
+		}
+		return
+	}
+	method := "replaceState"
+	if push && hasNavigation() {
+		method = "pushState"
+	}
+	leaving = true
+	js.Global().Get("history").Call(method, js.Null(), "", src)
+	leaving = false
+}
+
 // visit is a navigation that Kwy does instead of the browser.
 type visit struct {
 	f    *FrameHandle
@@ -64,7 +82,7 @@ type visit struct {
 	form js.Value // or null
 	el   js.Value // the link or form, or null
 	from string   // the address before it
-	// failed is set if there was no usable response.
+	// failed is set if the page did not change, so the address must not either.
 	failed bool
 	// redirected changes the address, if the visit is still the latest one.
 	redirected func(src string)
@@ -108,6 +126,7 @@ func newVisit(src string, source, data js.Value) *visit {
 		v.l.body = data
 		v.l.multipart = exists(v.form) && v.form.Get("enctype").String() == "multipart/form-data"
 	}
+	v.l.visit, v.l.push = true, v.keepsAddress()
 	return v
 }
 
@@ -202,6 +221,7 @@ func (v *visit) follow() (ok bool) {
 			logError(panicked(p))
 		}
 	}()
+	received := false
 	defer showPending(document().Get("documentElement"))()
 	if !v.el.IsNull() {
 		defer showPending(v.el)()
@@ -212,7 +232,7 @@ func (v *visit) follow() (ok bool) {
 		showUnsent(v.form, false)
 		defer func() {
 			v.form.Set("$sending", js.Undefined())
-			if ok {
+			if received {
 				send(v.form, "sent")
 			} else {
 				send(v.form, "unsent")
@@ -240,15 +260,26 @@ func (v *visit) follow() (ok bool) {
 		}
 		return false
 	}
-	if v.l.method != http.MethodGet && res.status < 400 && exists(v.form) && v.form.Get("isConnected").Bool() {
+	received = true
+	if v.l.method != http.MethodGet && res.status < 400 && res.status != http.StatusNoContent && exists(v.form) && v.form.Get("isConnected").Bool() {
 		v.form.Call("reset")
+	}
+	if res.leave != "" {
+		return false // another navigation has started
+	}
+	if unchanged(res.status) {
+		v.failed = true
+		if !v.keepsAddress() {
+			v.redirected(v.from)
+		}
+		return false
 	}
 	if sends && res.status >= 400 {
 		if el := v.form.Call("querySelector", "[aria-invalid=true]"); !el.IsNull() {
 			el.Call("focus")
 		}
 	}
-	if v.f.top && res.src != v.l.src {
+	if v.f.top && res.src != v.l.src || res.whole && !v.keepsAddress() {
 		v.redirected(res.src)
 	}
 	return true

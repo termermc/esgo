@@ -62,6 +62,12 @@ const defaultMaxForm = 10 << 20
 const (
 	requestHeader = "X-Partial" // page or frame
 	runtimeHeader = "X-App-Version"
+	// wholeHeader is set if the content is for the whole page, and not for the frame
+	// that requested it.
+	wholeHeader = "X-App-Page"
+	// locationHeader has a URL that the whole page must go to. The status is 204, because
+	// scripts never see the Location of a redirect, and cannot follow it to other sites.
+	locationHeader = "X-App-Location"
 )
 
 // Handler returns an HTTP handler for the app and its assets. It rejects forms from
@@ -102,6 +108,26 @@ func parseForm(req *http.Request) error {
 		return err
 	}
 	return nil
+}
+
+// redirect sends the browser to a URL. If whole is set, a frame must not show it.
+func redirect(w http.ResponseWriter, req *http.Request, c *Context, url string, whole bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	kind := req.Header.Get(requestHeader)
+	if kind == "" || !c.external(url) && !(whole && kind == "frame") {
+		http.Redirect(w, req, url, http.StatusSeeOther)
+		return
+	}
+	escaped := ""
+	for i := range len(url) {
+		if b := url[i]; b <= ' ' || b >= 0x7f {
+			escaped += fmt.Sprintf("%%%02X", b) // as http.Redirect does
+		} else {
+			escaped += string(b)
+		}
+	}
+	w.Header().Set(locationHeader, escaped)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
@@ -150,8 +176,18 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		c.Framed = true
 	}
 	page := a.respond(c)
-	r := &renderer{app: a, assets: o.Assets, development: o.Development, c: c, ids: new(int)}
-	if outer != "" && c.redirect == "" {
+	if c.redirect != "" {
+		redirect(w, req, c, c.redirect, c.whole)
+		return
+	}
+	if c.whole {
+		if framed {
+			header.Set(wholeHeader, "true")
+		}
+		framed, c.Framed, outer = false, false, ""
+	}
+	r := &renderer{app: a, assets: o.Assets, development: o.Development, c: c, url: req.URL.RequestURI(), ids: new(int)}
+	if outer != "" && !unchanged(c.Status) {
 		inner := &inner{c: c, node: page}
 		r.inner = inner
 		c = &Context{Method: http.MethodGet, Path: outer, ctx: c.ctx, native: c.native}
@@ -162,15 +198,15 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		r.c = c
 	}
 	if header.Get("Cache-Control") == "" {
-		if c.redirect != "" || c.Status >= 400 {
+		if c.Status >= 400 {
 			header.Set("Cache-Control", "no-store")
 		} else {
 			// Pages can be for one user, so only the user's browser may keep them.
 			header.Set("Cache-Control", "private, no-cache")
 		}
 	}
-	if c.redirect != "" {
-		http.Redirect(w, req, c.redirect, http.StatusSeeOther)
+	if unchanged(c.Status) {
+		w.WriteHeader(c.Status)
 		return
 	}
 	header.Set("Content-Type", "text/html; charset=utf-8")
@@ -183,7 +219,15 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		r.write(page)
 		text = r.b.String()
 	} else {
-		text = r.page("ok", req.URL.RequestURI(), func() { r.write(a.layout(c, r.marked(page))) })
+		state := "ok"
+		if s := c.status(); s != "" {
+			state = s
+		}
+		text = r.page(state, req.URL.RequestURI(), func() { r.write(a.layout(c, r.marked(page))) })
+	}
+	if r.location != "" {
+		redirect(w, req, c, r.location, true)
+		return
 	}
 	if r.inner != nil && !r.inner.shown {
 		r.problem(fmt.Errorf("%s has no frame for %s, although that is Inside it", c.Path, r.inner.c.Path))
@@ -200,23 +244,50 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	}
 	w.WriteHeader(c.Status)
 	io.WriteString(w, text)
-	for len(r.pending) > 0 {
+	// Frames are sent as soon as each is ready. Those inside another follow it.
+	type ready struct {
+		id  string
+		sub *renderer
+	}
+	finished := make(chan ready)
+	waiting := 0
+	wait := func(list []*pending) {
+		for _, p := range list {
+			waiting++
+			go func() {
+				select {
+				case finished <- ready{p.id, <-p.done}:
+				case <-req.Context().Done():
+				}
+			}()
+		}
+	}
+	wait(r.pending)
+	for waiting > 0 {
 		http.NewResponseController(w).Flush()
-		p := r.pending[0]
-		r.pending = r.pending[1:]
 		select {
-		case sub := <-p.done:
+		case f := <-finished:
+			waiting--
+			sub := f.sub
 			if sub.panicked != nil {
 				panic(sub.panicked) // net/http ends the connection
 			}
+			status := sub.c.status()
 			if sub.err != nil {
 				a.report(sub.err)
+				status = "500"
 				sub.b.Reset()
 				sub.b.WriteString("<p>Mistake: " + html.EscapeString(sub.err.Error()) + "</p>")
 			}
 			// The empty comment tells that the template is complete.
-			io.WriteString(w, `<template data-frame="`+p.id+`">`+sub.b.String()+"</template><!---->")
-			r.pending = append(r.pending, sub.pending...)
+			attrs := ""
+			if sub.location != "" {
+				attrs = ` data-location="` + html.EscapeString(sub.location) + `"`
+			} else if status != "" {
+				attrs = ` data-status="` + status + `"`
+			}
+			io.WriteString(w, `<template data-frame="`+f.id+`"`+attrs+`>`+sub.b.String()+"</template><!---->")
+			wait(sub.pending)
 		case <-req.Context().Done():
 			return
 		}

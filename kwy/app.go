@@ -259,7 +259,9 @@ type Context struct {
 	Path string
 	// Title is the title of the page. An action can change it.
 	Title string
-	// Status is the HTTP status of the response. An action can change it.
+	// Status is the HTTP status of the response. An action can change it. With 204,
+	// what is on the page stays, and so does what was typed into a form that was sent.
+	// 205 is the same, but empties the form.
 	Status int
 	// Framed is set if the content is for a frame, and not for a page.
 	Framed bool
@@ -269,6 +271,7 @@ type Context struct {
 	rawQuery string // the query as it was sent
 	form     values
 	redirect string
+	whole    bool // see WholePage
 	native   request
 }
 
@@ -294,9 +297,19 @@ func (c *Context) Query(name string) string { return weburl.ParseSearch(c.rawQue
 // empty string.
 func (c *Context) Form(name string) string { return c.form.get(name) }
 
-// Redirect makes the response a redirect to a path. The action's content is not
-// used.
-func (c *Context) Redirect(path string) { c.redirect = path }
+// Redirect makes the response a redirect to a URL. The action's content is not used.
+// If the URL is on another site, it replaces the whole page, also from a frame.
+func (c *Context) Redirect(url string) { c.redirect = url }
+
+// WholePage makes the response replace the whole page, even if it was requested for a
+// frame. This is also so for a Redirect. For example, the content of a frame can need
+// a user who signs in first. Without a frame, it does nothing.
+func (c *Context) WholePage() { c.whole = true }
+
+// unchanged reports whether a status means that what is on the page stays.
+func unchanged(status int) bool {
+	return status == http.StatusNoContent || status == http.StatusResetContent
+}
 
 // respond runs the action for a request. The content does not have the Layout.
 func (a *App) respond(c *Context) (n Node) {
@@ -329,6 +342,7 @@ func (a *App) respond(c *Context) (n Node) {
 
 func (a *App) failed(c *Context, err error) Node {
 	c.redirect = ""
+	c.whole = false
 	c.Status = http.StatusInternalServerError
 	a.report(err)
 	if a.Failed != nil {

@@ -24,7 +24,12 @@ import (
 //	<!--[c-->                        a page's content, inside the layout
 //
 // STATE is ok if the content is there, wait if a template with the ID follows,
-// load if the browser must load it, and lazy if it must do so once visible.
+// load if the browser must load it, and lazy if it must do so once visible. If the
+// content is there but its HTTP status is not a success, STATE is that status.
+//
+// A template that follows has the content in <template data-frame="ID">. It has
+// data-status for a status that is not a success, and data-location if the whole page
+// must go to another URL.
 //
 // Nothing that a production build sends mentions Kwy, or the paths of the app's Go
 // packages.
@@ -47,6 +52,7 @@ type renderer struct {
 	development bool
 	mode        mode
 	c           *Context // of the page or frame being rendered
+	url         string   // of the request
 	depth       int
 	inner       *inner // or nil
 
@@ -56,9 +62,10 @@ type renderer struct {
 	pending  []*pending
 	lazy     []string // sources of lazy frames
 	ids      *int
-	failed   bool  // a frame in it has an error
-	err      error // the first problem in development
-	panicked any   // what a frame in a goroutine panicked with, if contents did not handle it
+	failed   bool   // a frame in it has an error
+	location string // where the whole page must go instead, because of a frame
+	err      error  // the first problem in development
+	panicked any    // what a frame in a goroutine panicked with, if contents did not handle it
 }
 
 // inner is the response for the frame of a page that was requested by the frame's URL.
@@ -72,6 +79,14 @@ type inner struct {
 type pending struct {
 	id   string
 	done chan *renderer
+}
+
+// status returns a status that the browser must know, or an empty string.
+func (c *Context) status() string {
+	if c.Status >= 400 || unchanged(c.Status) {
+		return strconv.Itoa(c.Status)
+	}
+	return ""
 }
 
 // problem reports a mistake in the app.
@@ -299,14 +314,26 @@ func (r *renderer) frame(f *frameSpec) {
 	}
 	*r.ids++
 	id := strconv.Itoa(*r.ids)
+	var sub *renderer
+	status := ""
+	if own {
+		status = r.inner.c.status()
+	} else if state == "ok" {
+		sub = r.sub()
+		sub.contents(f.src)
+		status = sub.c.status()
+	}
+	if status != "" {
+		state = status
+	}
 	r.b.WriteString(mark("f", state, id, f.name, src))
 	if own {
 		c, inner, island := r.c, r.inner, r.island
 		r.c, r.island = inner.c, false
 		r.write(inner.node)
 		r.c, r.island = c, island
-	} else if state == "ok" {
-		r.content(r.sub(), f.src)
+	} else if sub != nil {
+		r.include(sub)
 	} else if f.fallback != nil {
 		r.write(*f.fallback)
 	}
@@ -316,7 +343,7 @@ func (r *renderer) frame(f *frameSpec) {
 	}
 	p := &pending{id: id, done: make(chan *renderer, 1)}
 	r.pending = append(r.pending, p)
-	sub := r.sub()
+	sub = r.sub()
 	sub.ids = new(int)
 	*sub.ids = *r.ids * 1000 // it runs at the same time, so it needs its own IDs
 	go func() {
@@ -330,12 +357,11 @@ func (r *renderer) frame(f *frameSpec) {
 
 // sub returns a renderer for a frame inside r.
 func (r *renderer) sub() *renderer {
-	return &renderer{app: r.app, assets: r.assets, development: r.development, mode: r.mode, c: r.c, depth: r.depth + 1, ids: r.ids}
+	return &renderer{app: r.app, assets: r.assets, development: r.development, mode: r.mode, c: r.c, url: r.url, depth: r.depth + 1, ids: r.ids}
 }
 
-// content writes the content of a URL to r, using sub to render it.
-func (r *renderer) content(sub *renderer, src string) {
-	sub.contents(src)
+// include writes what sub has rendered to r.
+func (r *renderer) include(sub *renderer) {
 	r.b.WriteString(sub.b.String())
 	for _, path := range sub.preloads {
 		if !slices.Contains(r.preloads, path) {
@@ -345,6 +371,9 @@ func (r *renderer) content(sub *renderer, src string) {
 	r.pending = append(r.pending, sub.pending...)
 	r.lazy = append(r.lazy, sub.lazy...)
 	r.failed = r.failed || sub.failed
+	if r.location == "" {
+		r.location = sub.location
+	}
 	if r.err == nil {
 		r.err = sub.err
 	}
@@ -381,12 +410,34 @@ func (r *renderer) load(src string) Node {
 		path, query := split(src)
 		r.c = &Context{Method: http.MethodGet, Path: path, Framed: true, ctx: ctx, rawQuery: query, native: native}
 		n := r.app.respond(r.c)
-		if r.c.redirect == "" {
+		to := r.c.redirect
+		if r.c.whole || to != "" && r.c.external(to) {
+			if to == "" {
+				to = src
+			}
+			return r.leave(to)
+		}
+		if to == "" {
+			if unchanged(r.c.Status) {
+				return Node{}
+			}
 			return n
 		}
-		src = r.c.redirect
+		src = to
 	}
 	return r.app.failed(r.c, fmt.Errorf("too many redirects in frame %s", src))
+}
+
+// leave makes the whole page go to a URL, because a frame in it needs that.
+func (r *renderer) leave(url string) Node {
+	if path, _ := split(url); r.mode == exporting {
+		r.problem(fmt.Errorf("the frame %s goes to %s, which a static file cannot do", r.c.Path, url))
+	} else if own, _ := split(r.url); unescape(path) == unescape(own) {
+		return r.app.failed(r.c, fmt.Errorf("the frame %s goes to %s, which is the page that it is in", r.c.Path, url))
+	} else {
+		r.location = url
+	}
+	return Node{}
 }
 
 // page returns the start of an HTML document, up to where pending frames go.

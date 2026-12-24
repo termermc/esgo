@@ -126,6 +126,19 @@ Island(chart.Chart, props, WhenVisible)
 
 **Proposed.** Nodes given to an island after its props stay HTML. The island decides where they go with `Handle.Children`, and can show and hide them. The browser never gets the code or the data that made them, unlike in Remix, which sends such content a second time as JSON. They can contain other islands, which keep their state while hidden. An island can only show its children once at a time.
 
+## Mixins
+
+**Decided.** Kwy needs mixins, as in Remix: behavior that is attached to an element, whose HTML comes from the server and is not rendered again in the browser. Remix's tabs, menus, popovers, and tooltips are made of them. An island for such things has code for rendering HTML that is already there.
+
+**Open.** Everything about their design:
+
+- How a mixin is declared and used in Go, how `build` finds it, and how it gets typed props.
+- How it is marked. An island's comment has no element, but a mixin belongs to one, and an element can have several.
+- How mixins find each other, such as a tab and its panel. Remix uses values provided by elements around them, which is close to [shared state](#shared-state).
+- What happens to attributes that a mixin has changed when new HTML for the frame arrives.
+- Whether a component in an island can use the same mixins.
+- What the user does before a mixin has started, as for [islands](#before-an-island-has-started).
+
 ## Frames
 
 **Decided.** Frames are part of the first version, and the basis of client-side rendering.
@@ -144,7 +157,34 @@ A frame is a part of a page with its own URL. The whole page is a frame too. A f
 - `Lazy` frames load once visible. `InBrowser` frames always load from the browser, so an exported page can have a live part.
 - `FrameNamed(name).Reload()` loads a frame again. `Target(name)` makes a link or form do so.
 - A form with `method="post"` and a `Target` does not change the address bar, because the page is still the same. In Remix, the address changes.
+- A server renders all frames with a fallback at the same time, and sends each as soon as it is ready. One that is inside another follows it.
 - When the browser requests a page, the server does not wait for frames with a fallback. The browser requests those itself.
+
+### Responses
+
+**Decided.** What a response does depends on its HTTP status, and the browser can always tell if a frame failed. An action can make its response be for the whole page, also if a frame requested it.
+
+**Proposed.**
+
+| Response | Frame | Page |
+| --- | --- | --- |
+| `2xx`, `4xx` with HTML | It shows the content. An empty body empties it. | The same |
+| `204 No Content` | It stays as it is, with a fallback if it has one. A form keeps what was typed. | The same, and the address stays |
+| `205 Reset Content` | Like `204`, but the form is emptied | The same |
+| `5xx` with HTML | Content that is there stays. Otherwise, it shows the error. It is reported. | It shows the error |
+| Redirect | It shows the content of the other URL | The address changes too |
+| Redirect to another site | The whole page goes there | The same |
+| `Context.WholePage` | The whole page shows the content, or follows the redirect | No difference |
+| Not HTML | An error | A link opens it without Kwy, and for a form it is an error |
+
+- `WholePage` is for frames that cannot show anything useful, such as if the user has to sign in: `c.WholePage(); c.Redirect("/sign-in")`.
+- `fetch` follows redirects by itself, never shows their `Location` to scripts, and usually cannot follow them to other sites. Requests from Kwy's runtime therefore get the status 204 with the URL in `X-App-Location`. Browsers without JavaScript get an ordinary redirect. Content for the whole page has the header `X-App-Page`.
+- A form that was redirected counts as sent. Before, one that was redirected to another site, such as to pay, seemed not to have been sent, so users could send it twice.
+- This only works for redirects from actions. If middleware or a proxy redirects a request to another site by itself, the form still seems not to have been sent.
+- A frame that loads by itself and leaves the page replaces the history entry, so that the back button does not lead there again. After a form in a frame, there is a new entry.
+- If a frame leaves for the page that it is in, it would never end, so that is an error.
+- Frames in a page share its HTTP status. The status of one that failed, or has no content, is therefore in its mark, or in `data-status` if it follows the page. `data-location` is the same for `WholePage`. HTTP trailers would fit, but browsers do not give them to scripts.
+- `FrameHandle.Status` returns the status of what a frame shows.
 
 ### Changing HTML in place
 
@@ -161,6 +201,12 @@ If the new HTML is from a version of the app with another runtime or island code
 <!--[i WHEN URL ID KEY PROPS-->…<!--]--> island
 <!--[s-->…<!--]-->                       children of an island
 <!--[c-->…<!--]-->                       content of a page, inside the layout
+```
+
+`STATE` is `ok`, `wait`, `load`, or `lazy`, or the HTTP status of content that is not a success. Frames that follow the page are in templates:
+
+```html
+<template data-frame="ID" data-status="500">…</template><!---->
 ```
 
 ### Neutral output
@@ -445,12 +491,14 @@ Kwy is based on Remix v3. These two were compared in December 2026, together wit
 | Links that load early | Remix for choosing them, Weftwood for using the result |
 | One definition for a form's fields, rules, and problems | Weftwood and Remix |
 | Rules with their own checks, so unused ones are not in the files | [Valibot](https://valibot.dev/) |
+| Responses for the whole page from a frame, telling the browser about frames that failed, mixins | Remix, whose [wire protocol](https://github.com/remix-run/remix/pull/12547) is a draft |
 | Private caching, announcing pages, attributes while loading, random tests | Weftwood |
 
 | Not used | Why |
 | --- | --- |
 | A template language | It needs its own parser, formatter, and editor support, and tools for esgo never deal with Go source text. |
 | TypeScript in components | Go on both sides is the point of Kwy. |
+| Remix's wire protocol | Its names would be in the output, and its islands need exports made by Remix's JavaScript. Kwy's marks are also complete by themselves, without IDs that refer to a separate script. |
 | Bindings made by a compiler | Esgo would need to know about the framework, and views could only have forms that it recognizes. |
 | Messages for each change | Variables are much shorter for small islands. |
 | Routes from files | They need generated code, and `App` works in all modes. |
@@ -475,10 +523,10 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation | 10,200 |
-| Fallback for browsers without the Navigation API, which only they load | 1,300 |
+| Runtime: islands, frames, HTML diffing, navigation | 11,300 |
+| Fallback for browsers without the Navigation API, which only they load | 1,400 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server, without the fallback | 12,600 |
+| All of `friends`, which has no server, without the fallback | 13,800 |
 
 ## Known limits
 
@@ -492,6 +540,8 @@ Compressed with gzip, in the examples:
 
 Besides the [order of work](#order-of-work):
 
+- **Open.** [Mixins](#mixins).
+- **Open.** Showing frames while a page from a link is still loading. The browser now requests each slow frame separately. One response would need fewer requests, but also a parser for incomplete HTML in the runtime.
 - **Open.** CSS, including styles that only apply to one component. Remix's way is preferred so far, but other options must be compared first.
 - **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
 - Hot reloading, using esgo's `hot`.

@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 
 	"pkg.termer.net/esgo/meta"
+	"pkg.termer.net/esgo/weburl"
 )
 
 // instance is a component that is being rendered. There is nothing to update.
@@ -97,6 +98,28 @@ func panicked(v any) error {
 		return fmt.Errorf("panic: %w\n%s", err, debug.Stack())
 	}
 	return fmt.Errorf("panic: %v\n%s", v, debug.Stack())
+}
+
+// external reports whether a URL is on another site.
+func (c *Context) external(target string) bool {
+	host := "localhost"
+	if c.native.r != nil {
+		host = c.native.r.Host
+	}
+	url, err := weburl.ParseRef("http://"+host+"/", target)
+	if err != nil {
+		return false
+	}
+	// Whether the browser uses HTTPS is not known here, if a proxy handles that.
+	base, err := weburl.Parse("http://" + host + "/")
+	return err != nil || url.Hostname() != base.Hostname() || port(url) != port(base) || url.Protocol() != "http:" && url.Protocol() != "https:"
+}
+
+func port(url weburl.URL) string {
+	if p := url.Port(); p != "443" { // others that are the default are already empty
+		return p
+	}
+	return ""
 }
 
 type request struct {

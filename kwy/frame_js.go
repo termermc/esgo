@@ -25,7 +25,8 @@ type FrameHandle struct {
 	latest  int // counts loads, so that only the last one has an effect
 	cancel  context.CancelFunc
 	unwatch func()
-	loaded  bool // it has content, and not a fallback
+	loaded  bool // it has content, and not a fallback or an error
+	status  int  // of the content, or 0
 	stopped bool
 }
 
@@ -52,6 +53,10 @@ func FrameNamed(name string) *FrameHandle {
 
 // Source returns the URL that the frame shows.
 func (f *FrameHandle) Source() string { return f.src }
+
+// Status returns the HTTP status of the content that the frame shows, or 0 if it has
+// none yet.
+func (f *FrameHandle) Status() int { return f.status }
 
 // Reload loads the frame's content again. Islands and components keep their state.
 func (f *FrameHandle) Reload() error { return f.Load(f.src) }
@@ -100,6 +105,8 @@ type load struct {
 	method, src string
 	body        js.Value // FormData or undefined
 	multipart   bool
+	visit       bool // the user followed a link or sent a form
+	push        bool // and the address did not change yet
 }
 
 // result is the content for a frame, as either a node or HTML.
@@ -109,6 +116,8 @@ type result struct {
 	title       string
 	node        Node
 	html        bool
+	whole       bool     // it is for the page, and not for the frame that requested it
+	leave       string   // the page must go to this URL instead
 	first, last js.Value // the HTML is between these, or up to the end if last is null
 }
 
@@ -149,21 +158,53 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if res.leave != "" {
+		return res, leave(res.leave, l)
+	}
+	if unchanged(res.status) {
+		return res, nil
+	}
+	if res.whole && !f.top {
+		page.interrupt()
+		page.show(res)
+		if !l.visit || l.push {
+			showAddress(res.src, l.push)
+		}
+		js.Global().Call("scrollTo", 0, 0)
+		return res, nil
+	}
 	if res.status >= 500 && !f.top && f.loaded {
 		// What is there is better than an error.
 		return nil, errors.New("" + res.src + " failed with status " + strconv.Itoa(res.status))
 	}
+	f.show(res)
+	return res, nil
+}
+
+// interrupt makes what the frame is loading have no effect.
+func (f *FrameHandle) interrupt() {
+	f.latest++
+	if f.cancel != nil {
+		f.cancel()
+		f.cancel = nil
+	}
+}
+
+func (f *FrameHandle) show(res *result) {
 	f.src = res.src
-	f.loaded = true
+	f.status = res.status
+	f.loaded = res.status < 500
 	if f.top && res.title != "" {
 		document().Set("title", res.title)
 	}
 	if res.html {
+		if res.status >= 500 && !f.top {
+			f.logStatus()
+		}
 		f.showHTML(res.first, res.last)
 	} else {
 		f.showNode(res.node)
 	}
-	return res, nil
 }
 
 func (f *FrameHandle) showNode(n Node) {
@@ -189,15 +230,15 @@ func (f *FrameHandle) showHTML(first, last js.Value) {
 
 // receive takes the source and content from new HTML for the same frame.
 func (f *FrameHandle) receive(mark, end js.Value) {
-	src := f.src
+	src, loaded, status := f.src, f.loaded, f.status
 	f.start.Set("data", mark.Get("data"))
 	f.read()
 	switch f.state {
 	case "ok":
-		f.latest++ // what is loading now is older
-		if f.cancel != nil {
-			f.cancel()
-			f.cancel = nil
+		f.interrupt() // what is loading now is older
+		if unchanged(f.status) || f.status >= 500 && loaded && f.src == src {
+			f.loaded, f.status = loaded, status // what is there is better
+			return
 		}
 		f.showHTML(mark.Get("nextSibling"), end)
 	case "load":
@@ -211,12 +252,30 @@ func (f *FrameHandle) receive(mark, end js.Value) {
 
 func (f *FrameHandle) read() {
 	parts := fields(f.start, 3)
-	f.loaded = f.loaded || parts[0] == "ok"
 	f.state, f.id, f.name, f.src = parts[0], parts[1], parts[2], unescape(parts[3])
+	if status, err := strconv.Atoi(f.state); err == nil {
+		f.state = "ok"
+		f.arrived(status)
+	} else if f.state == "ok" {
+		f.arrived(http.StatusOK)
+	}
 	if f.src == "" {
 		location := js.Global().Get("location")
 		f.src = location.Get("pathname").String() + location.Get("search").String()
 	}
+}
+
+// arrived notes the status of content that was in the HTML of a page.
+func (f *FrameHandle) arrived(status int) {
+	f.status = status
+	f.loaded = status < 500 && !unchanged(status)
+	if status >= 500 {
+		f.logStatus()
+	}
+}
+
+func (f *FrameHandle) logStatus() {
+	logError(errors.New("the frame " + f.src + " failed with status " + strconv.Itoa(f.status)))
 }
 
 func (f *FrameHandle) stop() {
@@ -395,8 +454,17 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	}
 	url := js.Global().Get("URL").New(res.Get("url"))
 	src := url.Get("pathname").String() + url.Get("search").String()
-	out := &result{src: src, status: res.Get("status").Int(), html: true}
-	kindOf := res.Get("headers").Call("get", "Content-Type")
+	header := func(name string) js.Value { return res.Get("headers").Call("get", name) }
+	out := &result{src: src, status: res.Get("status").Int(), html: true, whole: exists(header("X-App-Page"))}
+	if to := header("X-App-Location"); exists(to) {
+		out.leave = resolve(to.String(), res.Get("url").String()).Get("href").String()
+		return out, nil
+	}
+	if unchanged(out.status) {
+		return out, nil
+	}
+	top := f.top || out.whole
+	kindOf := header("Content-Type")
 	if kindOf.IsNull() || !strings.HasPrefix(kindOf.String(), "text/html") {
 		if f.top && l.method == http.MethodGet {
 			openPage(src)
@@ -408,7 +476,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	if err != nil {
 		return nil, err
 	}
-	version := res.Get("headers").Call("get", "X-App-Version")
+	version := header("X-App-Version")
 	if !strings.HasPrefix(strings.ToLower(text[:min(len(text), 100)]), "<!doctype") {
 		template := document().Call("createElement", "template")
 		template.Set("innerHTML", text)
@@ -420,14 +488,14 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		mark := js.Null()
 		if !script.IsNull() {
 			version = script.Call("getAttribute", "src")
-			if f.top {
+			if top {
 				mark = findMark(doc, "f")
 			} else {
 				mark = findMark(doc, "c")
 			}
 		}
 		if mark.IsNull() {
-			if f.top && l.method == http.MethodGet {
+			if top && l.method == http.MethodGet {
 				openPage(src) // it is not a page of this app
 				return nil, errReplaced
 			}
@@ -437,7 +505,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	}
 	if exists(version) && version.String() != ownVersion() && l.method == http.MethodGet && ctx.Err() == nil {
 		// The app was updated, and new code cannot work with this page's.
-		if f.top {
+		if top {
 			openPage(src)
 		} else {
 			reloadPage()
@@ -445,6 +513,34 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		return nil, errReplaced
 	}
 	return out, nil
+}
+
+func resolve(url, base string) js.Value { return js.Global().Get("URL").New(url, base) }
+
+func external(url string) bool {
+	location := js.Global().Get("location")
+	return !resolve(url, location.Get("href").String()).Get("origin").Equal(location.Get("origin"))
+}
+
+// leave makes the page go to an absolute URL, because of a response to l.
+func leave(url string, l *load) error {
+	if isScript(url) {
+		return errScript
+	}
+	if external(url) {
+		// This keeps no history entry for an address that was never shown.
+		how := "replace"
+		if l.push {
+			how = "assign"
+		}
+		js.Global().Get("location").Call(how, url)
+		return nil
+	}
+	if !l.visit && pathOf(resolve(url, url)) == pathOf(js.Global().Get("location")) {
+		return errors.New("the frame " + l.src + " goes to the page that it is in") // it would never end
+	}
+	navigate(url, !l.push)
+	return nil
 }
 
 func ownVersion() string {
