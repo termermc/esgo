@@ -25,7 +25,7 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 | `kwy/dom` | Typed browser APIs that shared components can mention. |
 | `kwy/build` | Compiles islands and browser programs, and writes static pages. Apps call it from a small Go program, so there is no configuration format. |
 
-`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), and static pages with a part that the browser renders (`mixed`).
+`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), and an island that is used before it has started (`early`).
 
 ## Components
 
@@ -108,6 +108,15 @@ Island(chart.Chart, props, WhenVisible)
 - A handler or `Ref` outside of an island would never run. In development, this makes the page an error. In production, it is reported to `App.OnError`.
 - The code loads with `<script type="module">` elements, and not `import()`. This works with a Content-Security-Policy of `script-src 'self'`, and needs no feature that esgo lacks.
 
+### Before an island has started
+
+**Proposed.** Until its code has loaded, an island is only HTML. What the user does with it then is not lost:
+
+- Inputs that differ from their HTML when the island starts send `input` and `change` events to its handlers, after its `Mounted` functions. This also works for changes from before the runtime loaded, and for text that a browser restores after reloading the page. A text input that still has the focus only sends `input`, since the browser sends `change` when the user leaves it.
+- Clicks on its buttons run once it is ready, in the same order. They also start loading an island that would otherwise wait, such as with `WhenIdle`.
+- Links, submit buttons, and inputs do what they do in HTML. Their clicks are not repeated, because that would do it twice. A component should therefore use the `change` event of a checkbox, and not `click`.
+- Clicks from before the runtime has loaded are lost. Keeping them would need a script that delays the page, or an inline one, which a strict Content-Security-Policy does not allow.
+
 ### Children
 
 **Proposed.** Nodes given to an island after its props stay HTML. The island decides where they go with `Handle.Children`, and can show and hide them. The browser never gets the code or the data that made them, unlike in Remix, which sends such content a second time as JSON. They can contain other islands, which keep their state while hidden. An island can only show its children once at a time.
@@ -188,10 +197,10 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 
 **Decided.** The defaults for links and caching are safe.
 
-**Proposed**, and not built yet:
+**Proposed.**
 
-- `javascript:` URLs are blocked in `href`, `src`, `action`, `formaction`, `xlink:href`, and the `data` of an `object`, on servers and in browsers. Browsers ignore spaces and control characters in some places of a URL, so the check does too. Today they are not blocked. Other schemes are allowed, since apps use `blob:`, `tel:`, and their own.
-- Pages and frames have `Cache-Control: private, no-cache` unless the action sets it, and errors and redirects have `no-store`. A shared cache must not keep one user's page for another.
+- `javascript:` URLs are blocked in `href`, `src`, `action`, `formaction`, `xlink:href`, and the `data` of an `object`, on servers and in browsers. Browsers ignore spaces and control characters in some places of a URL, so the check does too. The attribute is left out, and it is reported as a mistake: an error in development, `App.OnError` on a server, and the console in a browser. `Navigate` blocks them too. Other schemes are allowed, since apps use `blob:`, `tel:`, and their own.
+- Pages and frames have `Cache-Control: private, no-cache` unless the action sets it, and errors and redirects have `no-store`. A shared cache must not keep one user's page for another. If the action or a frame in the page fails, `no-store` replaces what the action set. This is not possible for a frame that is sent after the page, because the headers were already sent.
 
 ### Navigation
 
@@ -361,7 +370,7 @@ Rules of the browser are enough for many forms. For more, an island uses the sam
 
 What the server found must also get to the island. `f.State()` is for its props, and has the values and problems, without secrets.
 
-Input from before an island has started is not lost. Text that was typed is sent to its handlers as `input` and `change` events, and clicks on its buttons run once it is ready. Today such text stays, but the component does not know about it, and replaces it if it renders the input's value. Links and forms keep working as HTML until then.
+Input from before an island has started is not lost. See [Islands](#before-an-island-has-started).
 
 ### Open questions
 
@@ -425,7 +434,7 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 
 **Decided**, apart from the place of typed forms, which is **Proposed**. They come right after what they depend on.
 
-1. Safe defaults, and input from before an island has started.
+1. Safe defaults, and input from before an island has started. **Built.**
 2. Containing errors, and what forms show while they are sent or if that fails.
 3. Typed forms, with `Inside` for frames.
 4. Shared state, and `Handle.Context`.
@@ -438,10 +447,10 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation | 8,500 |
+| Runtime: islands, frames, HTML diffing, navigation | 9,200 |
 | Fallback for browsers without the Navigation API, which only they load | 1,300 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server, without the fallback | 10,900 |
+| All of `friends`, which has no server, without the fallback | 11,500 |
 
 ## Known limits
 
@@ -456,7 +465,7 @@ Compressed with gzip, in the examples:
 
 Besides the [order of work](#order-of-work):
 
-- **Open.** Styles that only apply to one component.
+- **Open.** CSS, including styles that only apply to one component. Remix's way is preferred so far, but other options must be compared first.
 - **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
 - Hot reloading, using esgo's `hot`.
 - Setting query parameters without writing the whole URL.

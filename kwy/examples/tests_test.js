@@ -67,9 +67,10 @@ const tests = {
     await pause(200)
     check("the frame below the screen did not load", !$("#time"))
     const bottom = button("At the bottom")
-    bottom.click()
+    let listens = false
+    bottom.addEventListener = (...args) => { listens = true; win().EventTarget.prototype.addEventListener.apply(bottom, args) }
     await pause(50)
-    check("the island below the screen did not start", bottom.textContent === "At the bottom: 0")
+    check("the island below the screen did not start", !listens)
     win().scrollTo(0, 100000)
     await until("the frame loads once visible", () => $("#time"))
     await until("the island starts once visible", () => { bottom.click(); return bottom.textContent !== "At the bottom: 0" })
@@ -121,6 +122,53 @@ const tests = {
     // Pages of another kind.
     win().location.href = "/@plain"
     await until("other files open normally", () => path() === "/@plain" && !win().seen && doc().body.textContent === "plain")
+  },
+
+  // Input from before an island has started. It is below the screen, so only a click
+  // on one of its buttons starts it.
+  async early() {
+    await open("/")
+    await pause(200)
+    $("#name").value = "Ann"
+    $("#name").focus({ preventScroll: true })
+    $("#about").value = "Line 1\nLine 2"
+    $("#size").value = "l"
+    $("#news").checked = true
+    $("#blue").checked = true
+    check("the island did not start", text("#events") === "" && win().scrollY === 0)
+    const name = $("#name")
+    let clicks = 0
+    doc().addEventListener("click", () => clicks++)
+    $("#more b").click()
+    $("#more").click()
+    check("clicks wait", clicks === 0 && text("#more") === "More: 0")
+    await until("clicks arrive", () => text("#more") === "More: 2")
+    check("only once", clicks === 2)
+    check("events: " + text("#events"), text("#events") === "name input Ann, about input Line 1\nLine 2, about change Line 1\nLine 2, size input l, size change l, news input true, news change true, blue input true, blue change true, ")
+    check("the page still has the inputs", $("#name") === name && name.value === "Ann" && $("#about").value === "Line 1\nLine 2")
+    check("and what was chosen", $("#size").value === "l" && $("#news").checked && $("#blue").checked && !$("#red").checked)
+    check("and the focus", doc().activeElement === name)
+    check("unsafe URL", !$("#link").hasAttribute("href") && errors.length > 0)
+    errors.length = 0
+    $("#more").click()
+    await until("later clicks work", () => text("#more") === "More: 3")
+
+    frame.src = "about:blank" // so that the next page loads fully
+    await until("leave", () => win().location.href === "about:blank")
+    await open("/?again")
+    await until("nothing changed", () => { win().scrollTo(0, 100000); $("#more").click(); return text("#more") !== "More: 0" })
+    check("so there are no events", text("#events") === "")
+    errors.length = 0
+    $("#go").click()
+    await until("Navigate blocks scripts", () => errors.length > 0)
+    check("and does not run them", !win().ran)
+    errors.length = 0
+
+    frame.src = "about:blank" // so that the next page loads fully
+    await until("leave", () => win().location.href === "about:blank")
+    await open("/?submit")
+    $("#send").click()
+    await until("submit buttons work before the island starts", () => path().startsWith("/?q="))
   },
 
   async static() {

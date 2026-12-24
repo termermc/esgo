@@ -26,6 +26,7 @@ func Start() {
 				return
 			}
 			started = true
+			keepClicks()
 			scan()
 			handleNavigation()
 		}

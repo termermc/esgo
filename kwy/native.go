@@ -108,6 +108,7 @@ type request struct {
 func (c *Context) Request() *http.Request { return c.native.r }
 
 // Header returns the headers of the response, such as to set a cookie. Frames
-// inside a page share those of the page, so they must not change them. It only
-// exists on a server.
+// inside a page share those of the page, so they must not change them. Unless an
+// action sets Cache-Control, only the user's browser may keep the response, and
+// must check it again before using it. It only exists on a server.
 func (c *Context) Header() http.Header { return c.native.header }

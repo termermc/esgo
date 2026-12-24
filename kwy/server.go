@@ -87,24 +87,34 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		Method: req.Method, Path: req.URL.EscapedPath(), Framed: req.Header.Get(requestHeader) == "frame",
 		ctx: req.Context(), query: values{req.URL.Query()}, native: request{req, w.Header()},
 	}
+	header := w.Header()
 	switch req.Method {
 	case http.MethodHead:
 		c.Method = http.MethodGet
 	case http.MethodGet:
 	case http.MethodPost:
 		if err := req.ParseMultipartForm(32 << 20); err != nil && err != http.ErrNotMultipart {
+			header.Set("Cache-Control", "no-store")
 			http.Error(w, "invalid form", http.StatusBadRequest)
 			return
 		}
 		c.form = values{req.PostForm}
 	default:
 		w.Header().Set("Allow", "GET, HEAD, POST")
+		header.Set("Cache-Control", "no-store")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	header := w.Header()
 	header.Add("Vary", requestHeader)
 	page := a.respond(c)
+	if header.Get("Cache-Control") == "" {
+		if c.redirect != "" || c.Status >= 400 {
+			header.Set("Cache-Control", "no-store")
+		} else {
+			// Pages can be for one user, so only the user's browser may keep them.
+			header.Set("Cache-Control", "private, no-cache")
+		}
+	}
 	if c.redirect != "" {
 		http.Redirect(w, req, c.redirect, http.StatusSeeOther)
 		return
@@ -124,10 +134,13 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	}
 	if r.err != nil {
 		a.report(r.err)
-		header.Set("Content-Type", "text/html; charset=utf-8")
+		header.Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusInternalServerError)
 		io.WriteString(w, "<!doctype html><title>Error</title><h1>Mistake in "+html.EscapeString(c.Path)+"</h1><p>"+html.EscapeString(r.err.Error()))
 		return
+	}
+	if c.Status >= 500 || r.failed {
+		header.Set("Cache-Control", "no-store") // even if the action chose something else
 	}
 	w.WriteHeader(c.Status)
 	io.WriteString(w, text)

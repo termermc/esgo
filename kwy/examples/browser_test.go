@@ -17,6 +17,7 @@ import (
 
 	"pkg.termer.net/kwy"
 	"pkg.termer.net/kwy/build"
+	early "pkg.termer.net/kwy/examples/early/app"
 	mixed "pkg.termer.net/kwy/examples/mixed/app"
 	"pkg.termer.net/kwy/examples/shop/app"
 )
@@ -68,6 +69,14 @@ func TestServer(t *testing.T) {
 			mux.HandleFunc("GET /@plain", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "plain") })
 			return mux
 		})
+	})
+}
+
+func TestEarly(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/early/..."}, Development: development})
+		site := early.New().Handler(kwy.Options{Assets: assets, Development: development})
+		runChrome(t, "early", func(*testing.T) http.Handler { return site })
 	})
 }
 

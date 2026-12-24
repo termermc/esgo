@@ -25,6 +25,10 @@ func hasNavigation() bool {
 }
 
 func navigate(url string, replace bool) {
+	if isScript(url) {
+		logError(errScript)
+		return
+	}
 	if !hasNavigation() {
 		go func() {
 			err := meta.Dyn(func() {

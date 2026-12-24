@@ -55,6 +55,7 @@ type renderer struct {
 	pending  []*pending
 	lazy     []string // sources of lazy frames
 	ids      *int
+	failed   bool  // a frame in it has an error
 	err      error // the first problem in development
 }
 
@@ -126,6 +127,10 @@ func (r *renderer) element(n Node) {
 	for _, a := range n.attrs {
 		if !validName(a.name) {
 			r.problem(fmt.Errorf("%q is not a valid attribute name", a.name))
+			continue
+		}
+		if !a.safe(n.tag) {
+			r.problem(fmt.Errorf("the %s of a <%s> is a URL that runs a script, so it was left out", a.name, n.tag))
 			continue
 		}
 		if a.name == "value" && (n.tag == "textarea" || n.tag == "select") {
@@ -304,6 +309,7 @@ func (r *renderer) content(sub *renderer, src string) {
 	}
 	r.pending = append(r.pending, sub.pending...)
 	r.lazy = append(r.lazy, sub.lazy...)
+	r.failed = r.failed || sub.failed
 	if r.err == nil {
 		r.err = sub.err
 	}
@@ -324,6 +330,7 @@ func (r *renderer) contents(src string) {
 			r.pending = nil
 			r.write(n)
 		}
+		r.failed = r.failed || r.c.Status >= 500
 		if r.mode == exporting && r.c.Status >= 400 && r.err == nil {
 			r.err = fmt.Errorf("the status of frame %s is %d", src, r.c.Status)
 		}

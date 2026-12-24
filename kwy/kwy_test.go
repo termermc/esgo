@@ -102,6 +102,7 @@ func TestMistakes(t *testing.T) {
 		"other host": {Frame("//example.com/"), "must be a path"},
 		"loop":       {Frame("/"), "too many frames"},
 		"attribute":  {Div(Attr(`x onclick="y"`, "")), "not a valid attribute"},
+		"javascript": {A(Href("javascript:alert(1)")), "runs a script"},
 		"element":    {El("a b"), "not a valid element"},
 		"script":     {El("script", Text("'</script>'")), "end tag"},
 	} {
@@ -220,5 +221,62 @@ func TestRequests(t *testing.T) {
 	}
 	if res := get(t, h, "/js/", nil); res.StatusCode != 404 {
 		t.Errorf("list of assets: %d", res.StatusCode)
+	}
+}
+
+func TestScriptURLs(t *testing.T) {
+	for url, want := range map[string]bool{
+		"javascript:alert(1)":              true,
+		" \x00\x1fJavaScript:alert(1)":     true,
+		"java\tscr\nipt\r:alert(1)":        true,
+		"":                                 false,
+		"javascript":                       false,
+		"/javascript:":                     false,
+		"java script:":                     false,
+		"javascript-guide":                 false,
+		"https://example.com/?javascript:": false,
+		"tel:123":                          false,
+		"blob:x":                           false,
+	} {
+		if got := isScript(url); got != want {
+			t.Errorf("%q: got %t", url, got)
+		}
+	}
+	const bad = "javascript:x"
+	var reported []error
+	a := &App{OnError: func(err error) { reported = append(reported, err) }}
+	a.Get("/", func(c *Context) (Node, error) {
+		return Group(El("a", Attr("HREF", bad)), El("iframe", Attr("src", bad)), El("form", Attr("action", bad)), El("button", Attr("formaction", bad)),
+			El("use", Attr("xlink:href", bad)), El("object", Attr("data", bad)), El("p", Attr("data", "ok"+bad), Attr("title", "javascript:fine"))), nil
+	})
+	text := body(get(t, a.Handler(Options{Assets: testAssets(t)}), "/", nil))
+	if len(reported) != 6 || strings.Contains(text, `"`+bad) || !strings.Contains(text, `title="javascript:fine"`) {
+		t.Errorf("reported %v in %s", reported, text)
+	}
+}
+
+func TestCacheControl(t *testing.T) {
+	a := &App{OnError: func(error) {}}
+	public := func(c *Context) { c.Header().Set("Cache-Control", "public, max-age=60") }
+	a.Get("/", func(c *Context) (Node, error) { return Text("x"), nil })
+	a.Get("/public", func(c *Context) (Node, error) { public(c); return Text("x"), nil })
+	a.Get("/fails", func(c *Context) (Node, error) { public(c); return Node{}, errors.New("no") })
+	a.Get("/frame", func(c *Context) (Node, error) { public(c); return Div(Frame("/nested")), nil })
+	a.Get("/nested", func(c *Context) (Node, error) { return Frame("/panics"), nil })
+	a.Get("/panics", func(c *Context) (Node, error) { panic("no") })
+	a.Get("/old", func(c *Context) (Node, error) { c.Redirect("/"); return Node{}, nil })
+	h := a.Handler(Options{Assets: testAssets(t)})
+	for path, want := range map[string]string{
+		"/": "private, no-cache", "/public": "public, max-age=60", "/fails": "no-store", "/frame": "no-store", "/old": "no-store", "/missing": "no-store",
+	} {
+		if got := get(t, h, path, nil).Header.Get("Cache-Control"); got != want {
+			t.Errorf("%s: got %q", path, got)
+		}
+	}
+	if got := get(t, h, "/", func(r *http.Request) { r.Method = "PUT" }).Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("PUT: got %q", got)
+	}
+	if got := get(t, h, "/", func(r *http.Request) { r.Header.Set("X-Partial", "frame") }).Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Errorf("frame: got %q", got)
 	}
 }

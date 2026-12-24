@@ -46,7 +46,8 @@ type IslandRoot struct {
 	slot    *slot
 	update  func() // shows the current props and slot
 	cancel  func()
-	wanted  bool // it is time to load the code
+	clicks  []js.Value // on its buttons, before it started
+	wanted  bool       // it is time to load the code
 	stopped bool
 }
 
@@ -179,7 +180,8 @@ func StartIsland[P any](is *IslandRoot, setup func(*Handle[P]) Render) {
 }
 
 func (is *IslandRoot) show(n Node) {
-	if is.root == nil {
+	first := is.root == nil
+	if first {
 		is.root = &mounted{region: &is.region, el: js.Null(), last: js.Null()}
 		p := is.place(true)
 		is.root.kids = []*mounted{p.add(is.root, n)}
@@ -188,6 +190,9 @@ func (is *IslandRoot) show(n Node) {
 		is.place(false).kids(is.root, []Node{n})
 	}
 	start()
+	if first {
+		is.catchUp()
+	}
 }
 
 // takeSlot returns the slot in the island's HTML, or nil. If the island does not

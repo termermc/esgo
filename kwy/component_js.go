@@ -4,6 +4,7 @@ package kwy
 
 import (
 	"context"
+	"errors"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
@@ -225,6 +226,8 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 		if !reuse {
 			el = p.create(n.tag)
 			m.setAttrs(el, nil, n.attrs)
+		} else if n.tag == "input" || n.tag == "textarea" || n.tag == "select" {
+			noteEdit(el)
 		}
 		m.el = el
 		m.listen(n.events)
@@ -428,6 +431,8 @@ func (m *mounted) stop() {
 	}
 }
 
+var errScript = errors.New("blocked a URL that runs a script")
+
 func (m *mounted) setAttrs(el js.Value, old, attrs []attr) {
 	was := map[string]string{}
 	for _, a := range old {
@@ -435,6 +440,12 @@ func (m *mounted) setAttrs(el js.Value, old, attrs []attr) {
 	}
 	for _, a := range attrs {
 		v, ok := was[a.name]
+		if !a.safe(m.node.tag) {
+			if !ok || v != a.value {
+				logError(errScript)
+			}
+			continue // and remove the old one
+		}
 		delete(was, a.name)
 		switch a.name {
 		case "value":
