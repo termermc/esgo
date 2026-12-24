@@ -1,0 +1,245 @@
+package kwy
+
+import (
+	"context"
+	"strings"
+)
+
+// Action responds to a request with content. It can load data first.
+//
+//js:async
+type Action func(c *Context) (Node, error)
+
+// App is a set of routes. It runs on a server with Handler, in a browser with
+// Run, and can be exported as static files with package build.
+type App struct {
+	// Title is the title of pages that do not set one.
+	Title string
+	// Lang is the language of the pages, such as en.
+	Lang string
+	// Head has elements to put in the head of each HTML page.
+	Head []Node
+	// Layout, if set, returns what is around the content of each page. Frames do
+	// not have it.
+	Layout func(c *Context, page Node) Node
+	// NotFound responds if there is no route for the path. The status is already
+	// 404.
+	NotFound Action
+	// Failed returns the content to show if an action returned an error. The
+	// default does not mention what the error is.
+	Failed func(c *Context, err error) Node
+	// OnError is called with each error from an action or from rendering. The
+	// default logs it. On a server, it can be called by several goroutines at once.
+	OnError func(err error)
+
+	routes []*route
+}
+
+type route struct {
+	method, pattern string
+	segments        []string
+	action          Action
+}
+
+// Get adds a route for pages and frames. A pattern is a path, in which {name}
+// matches one segment, and {name...} matches the rest of the path. If several
+// patterns match, the most specific one is used. A slash at the end of the path
+// makes no difference.
+func (a *App) Get(pattern string, f Action) { a.handle("GET", pattern, f) }
+
+// Post adds a route for forms with method="post". It should respond with
+// Redirect, or with content that shows what is wrong.
+func (a *App) Post(pattern string, f Action) { a.handle("POST", pattern, f) }
+
+func (a *App) handle(method, pattern string, f Action) {
+	if !strings.HasPrefix(pattern, "/") {
+		panic("kwy: a pattern must start with a slash: " + pattern)
+	}
+	r := &route{method: method, pattern: pattern, segments: segments(pattern), action: f}
+	for _, old := range a.routes {
+		if old.method == method && shape(old.segments) == shape(r.segments) {
+			panic("kwy: " + pattern + " matches the same paths as " + old.pattern)
+		}
+	}
+	a.routes = append(a.routes, r)
+}
+
+func segments(path string) []string {
+	path = strings.Trim(path, "/")
+	if path == "" {
+		return nil
+	}
+	return strings.Split(path, "/")
+}
+
+// rank is lower for segments of a pattern that are more specific.
+func rank(segment string) int {
+	switch {
+	case !strings.HasPrefix(segment, "{"):
+		return 0
+	case !strings.HasSuffix(segment, "...}"):
+		return 1
+	}
+	return 2
+}
+
+// shape returns a pattern without the names of its parameters.
+func shape(segments []string) string {
+	s := ""
+	for _, segment := range segments {
+		switch rank(segment) {
+		case 0:
+			s += "/" + segment
+		case 1:
+			s += "/{}"
+		case 2:
+			s += "/{...}"
+		}
+	}
+	return s
+}
+
+// match returns the parameters of a path that r matches.
+func (r *route) match(path []string) (params map[string]string, ok bool) {
+	params = map[string]string{}
+	for i, segment := range r.segments {
+		kind := rank(segment)
+		if kind == 2 {
+			var rest []string
+			if i < len(path) {
+				for _, s := range path[i:] {
+					rest = append(rest, unescape(s))
+				}
+			}
+			params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "...}")] = strings.Join(rest, "/")
+			return params, true
+		}
+		if i >= len(path) {
+			return nil, false
+		}
+		if kind == 1 {
+			params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")] = unescape(path[i])
+		} else if segment != unescape(path[i]) {
+			return nil, false
+		}
+	}
+	return params, len(path) == len(r.segments)
+}
+
+// moreSpecific reports whether r is better than old for a path that both match.
+func (r *route) moreSpecific(old *route) bool {
+	for i, segment := range r.segments {
+		if i >= len(old.segments) {
+			return rank(segment) != 2 // {name...} matched nothing
+		}
+		if a, b := rank(segment), rank(old.segments[i]); a != b {
+			return a < b
+		}
+	}
+	return len(r.segments) < len(old.segments)
+}
+
+func (a *App) find(method, path string) (best *route, params map[string]string) {
+	parts := segments(path)
+	for _, r := range a.routes {
+		if r.method != method {
+			continue
+		}
+		if p, ok := r.match(parts); ok && (best == nil || r.moreSpecific(best)) {
+			best, params = r, p
+		}
+	}
+	return best, params
+}
+
+// Context is a request for a page or frame.
+type Context struct {
+	// Method is GET or POST.
+	Method string
+	// Path is the path of the URL.
+	Path string
+	// Title is the title of the page. An action can change it.
+	Title string
+	// Status is the HTTP status of the response. An action can change it.
+	Status int
+	// Framed is set if the content is for a frame, and not for a page.
+	Framed bool
+
+	ctx      context.Context
+	params   map[string]string
+	query    values
+	form     values
+	redirect string
+	native   request
+}
+
+// Context is canceled when the content is no longer needed.
+func (c *Context) Context() context.Context { return c.ctx }
+
+// Param returns a parameter from the route's pattern.
+func (c *Context) Param(name string) string { return c.params[name] }
+
+// Query returns the first value of a parameter in the URL's query, or an empty
+// string.
+func (c *Context) Query(name string) string { return c.query.get(name) }
+
+// Form returns the first value of a field in the form that was submitted, or an
+// empty string.
+func (c *Context) Form(name string) string { return c.form.get(name) }
+
+// Redirect makes the response a redirect to a path. The action's content is not
+// used.
+func (c *Context) Redirect(path string) { c.redirect = path }
+
+// respond runs the action for a request. The content does not have the Layout.
+func (a *App) respond(c *Context) Node {
+	r, params := a.find(c.Method, c.Path)
+	c.params = params
+	action := a.NotFound
+	c.Status = 200
+	if r != nil {
+		action = r.action
+	} else {
+		c.Status = 404
+		if action == nil {
+			return H1(Text("Not found"))
+		}
+	}
+	n, err := action(c)
+	if err != nil {
+		return a.failed(c, err)
+	}
+	return n
+}
+
+func (a *App) failed(c *Context, err error) Node {
+	c.redirect = ""
+	c.Status = 500
+	a.report(err)
+	if a.Failed != nil {
+		return a.Failed(c, err)
+	}
+	return P(Text("Something went wrong."))
+}
+
+func (a *App) report(err error) {
+	if a.OnError != nil {
+		a.OnError(err)
+	} else {
+		logError(err)
+	}
+}
+
+func (a *App) layout(c *Context, page Node) Node {
+	if a.Layout == nil {
+		return page
+	}
+	return a.Layout(c, page)
+}
+
+// split separates a URL without an origin into its path and query.
+func split(src string) (path, query string) {
+	src, _, _ = strings.Cut(src, "#")
+	path, query, _ = strings.Cut(src, "?")
+	return path, query
+}

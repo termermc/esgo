@@ -1,0 +1,120 @@
+//go:build js
+
+package kwy
+
+import (
+	"context"
+	"syscall/js"
+)
+
+const requestHeader = "X-Kwy-Request"
+
+var (
+	receiving = true // the HTML of the page is not complete
+	leaving   bool   // do not handle navigation
+	started   bool
+)
+
+// Start runs the browser part of Kwy for pages that are HTML. Package build
+// generates a program that calls it.
+func Start() {
+	var observer js.Value
+	check := func() {
+		receiving = document().Get("readyState").String() == "loading"
+		if !started {
+			if receiving && document().Call("querySelector", "template[data-kwy-end]").IsNull() {
+				return
+			}
+			started = true
+			scan()
+			handleNavigation()
+		}
+		receiveFrames()
+		if !receiving {
+			observer.Call("disconnect")
+		}
+	}
+	observer = js.Global().Get("MutationObserver").New(js.FuncOf(func(js.Value, []js.Value) any {
+		check()
+		return nil
+	}))
+	observer.Call("observe", document(), js.Global().Get("JSON").Call("parse", `{"childList":true,"subtree":true}`))
+	listen(document(), "DOMContentLoaded", func(js.Value) { check() })
+	check()
+}
+
+// receiveFrames shows the frames that the server sent after the page.
+func receiveFrames() {
+	for again := true; again; {
+		again = false
+		for _, f := range frames {
+			if f.state != "wait" || f.stopped {
+				continue
+			}
+			template := document().Call("querySelector", `template[data-kwy-frame="`+f.id+`"]`)
+			if !template.IsNull() && (!receiving || !template.Get("nextSibling").IsNull()) {
+				f.state = "ok"
+				template.Call("remove")
+				if f.latest == 0 { // nothing newer is loading
+					f.showHTML(template.Get("content").Get("firstChild"), js.Null())
+				}
+				again = true // it can have frames too
+				break
+			}
+			if !receiving {
+				f.state = "load"
+				f.begin()
+			}
+		}
+	}
+}
+
+// Run runs an app in the browser. Its routes provide the content of pages and
+// frames. If the page's HTML already has content, other paths are requested from
+// the server.
+func Run(app *App) {
+	inPage = func(ctx context.Context, f *FrameHandle, l *load) *result {
+		src := l.src
+		method, form := l.method, l.body
+		for range 10 {
+			path, query := split(src)
+			if r, _ := app.find(method, path); r == nil && !whole {
+				return nil
+			}
+			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, query: parseQuery(query), form: values{form}}
+			n := app.respond(c)
+			if c.redirect == "" {
+				if f.top {
+					n = app.layout(c, n)
+				}
+				title := c.Title
+				if title == "" {
+					title = app.Title
+				}
+				return &result{src: src, status: c.Status, title: title, node: n}
+			}
+			src, method, form = c.redirect, "GET", js.Undefined()
+		}
+		return &result{src: src, status: 500, node: app.failed(&Context{Path: src, ctx: ctx}, errRedirects)}
+	}
+	Start()
+}
+
+// whole is set if the page came without content, so the app has all routes.
+var whole bool
+
+func openPage(url string) {
+	leaving = true
+	js.Global().Get("location").Call("assign", url)
+}
+
+func reloadPage() {
+	leaving = true
+	js.Global().Get("location").Call("reload")
+}
+
+// Navigate goes to another page, as a link does.
+func Navigate(url string) { navigate(url, "auto") }
+
+// ReplaceURL is like Navigate, but the back button skips the current page.
+func ReplaceURL(url string) { navigate(url, "replace") }

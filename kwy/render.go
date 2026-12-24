@@ -1,0 +1,425 @@
+//go:build !js
+
+package kwy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The HTML has comments that tell the browser where the parts of a page are. Each
+// has a matching <!--/kwy--> among its siblings.
+//
+//	<!--kwy:f STATE ID NAME SRC-->      a frame
+//	<!--kwy:i WHEN URL NAME KEY JSON--> an island and its props
+//	<!--kwy:s-->                        children of an island
+//	<!--kwy:c-->                        a page's content, inside the layout
+//
+// STATE is ok if the content is there, wait if a template with the ID follows,
+// load if the browser must load it, and lazy if it must do so once visible.
+const endMark = "<!--/kwy-->"
+
+// AssetsPath is the URL path of the files that package build creates.
+const AssetsPath = "/_kwy/"
+
+// maxDepth is how many frames can be inside each other.
+const maxDepth = 20
+
+type mode int
+
+const (
+	streaming mode = iota // a page, whose slow frames follow later
+	partial               // for the browser part of Kwy, which loads slow frames itself
+	exporting             // a static file
+)
+
+type renderer struct {
+	app         *App
+	assets      *Assets
+	development bool
+	mode        mode
+	c           *Context // of the page or frame being rendered
+	depth       int
+
+	b        strings.Builder
+	island   bool // inside an island, where handlers work
+	preloads []string
+	pending  []*pending
+	lazy     []string // sources of lazy frames
+	ids      *int
+	err      error // the first problem in development
+}
+
+// pending is a frame that is sent after the page.
+type pending struct {
+	id   string
+	done chan *renderer
+}
+
+// problem reports a mistake in the app.
+func (r *renderer) problem(err error) {
+	if r.development {
+		if r.err == nil {
+			r.err = err
+		}
+		return
+	}
+	r.app.report(err)
+}
+
+func mark(kind string, fields ...string) string {
+	s := "<!--kwy:" + kind
+	for _, f := range fields {
+		s += " " + strings.ReplaceAll(url.PathEscape(f), "%2F", "/")
+	}
+	return s + "-->"
+}
+
+func (r *renderer) write(n Node) {
+	switch {
+	case n.component != nil:
+		r.component(n)
+		return
+	case n.frame != nil:
+		r.frame(n.frame)
+		return
+	case n.slot != nil:
+		r.slot(n.slot)
+		return
+	case n.tag == textTag:
+		r.b.WriteString(html.EscapeString(n.text))
+		return
+	case n.tag != "":
+		r.element(n)
+		return
+	}
+	for _, kid := range n.kids {
+		r.write(kid)
+	}
+}
+
+func (r *renderer) element(n Node) {
+	if !validName(n.tag) {
+		r.problem(fmt.Errorf("%q is not a valid element name", n.tag))
+		return
+	}
+	if !r.island {
+		if len(n.events) > 0 {
+			r.problem(fmt.Errorf("the %s handler of a <%s> never runs, because it is not in an island", n.events[0].name, n.tag))
+		} else if n.ref != nil {
+			r.problem(fmt.Errorf("the Ref of a <%s> never runs, because it is not in an island", n.tag))
+		}
+	}
+	r.b.WriteString("<" + n.tag)
+	if n.key != "" && !r.island {
+		r.b.WriteString(` data-kwy-key="` + html.EscapeString(n.key) + `"`)
+	}
+	value := ""
+	for _, a := range n.attrs {
+		if !validName(a.name) {
+			r.problem(fmt.Errorf("%q is not a valid attribute name", a.name))
+			continue
+		}
+		if a.name == "value" && (n.tag == "textarea" || n.tag == "select") {
+			value = a.value // there is no such attribute
+			continue
+		}
+		r.b.WriteString(" " + a.name + `="` + html.EscapeString(a.value) + `"`)
+	}
+	r.b.WriteString(">")
+	switch n.tag {
+	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr":
+		return // these have no end tag
+	case "script", "style":
+		// Their content is not escaped, and cannot contain their end tag.
+		for _, kid := range n.kids {
+			if strings.Contains(strings.ToLower(kid.text), "</"+n.tag) || strings.Contains(kid.text, "<!--") {
+				r.problem(fmt.Errorf("text in <%s> must not contain its end tag or <!--", n.tag))
+				continue
+			}
+			r.b.WriteString(kid.text)
+		}
+	case "textarea":
+		if value != "" {
+			r.b.WriteString("\n" + html.EscapeString(value)) // the first line break is ignored
+			break
+		}
+		fallthrough
+	default:
+		kids := n.kids
+		if n.tag == "select" && value != "" {
+			kids = selected(kids, value)
+		}
+		for _, kid := range kids {
+			r.write(kid)
+		}
+	}
+	r.b.WriteString("</" + n.tag + ">")
+}
+
+// selected returns the content of a select element with one option selected.
+func selected(nodes []Node, value string) []Node {
+	out := slices.Clone(nodes)
+	for i, n := range out {
+		if n.tag == "option" && slices.Contains(n.attrs, attr{"value", value}) {
+			out[i].attrs = append(slices.Clone(n.attrs), attr{"selected", ""})
+		} else if n.tag == "optgroup" || n.tag == "" {
+			out[i].kids = selected(n.kids, value)
+		}
+	}
+	return out
+}
+
+func validName(s string) bool {
+	return s != "" && !strings.ContainsAny(s, " \t\r\n\f\"'<>/=\x00")
+}
+
+func (r *renderer) component(n Node) {
+	in := &instance{children: Node{kids: n.kids}}
+	is := n.component.island
+	if is == nil || r.island {
+		n.component.start(in)
+		r.write(in.render())
+		return
+	}
+	var kids *slot
+	if len(n.kids) > 0 {
+		kids = &slot{kids: n.kids}
+		in.children = Node{slot: kids}
+	}
+	props, err := is.props()
+	if err != nil {
+		r.problem(fmt.Errorf("the props of island %s: %w", is.name, err))
+		return
+	}
+	src := ""
+	if f, ok := r.assets.islands[is.name]; ok {
+		src = AssetsPath + f.File
+		if is.when == WhenLoaded {
+			r.preload(f)
+		}
+	} else {
+		r.problem(fmt.Errorf("island %s has no browser code; build the app again, and check that its package is one of those in build.Config.Packages", is.name))
+	}
+	// JSON from Go has < and > escaped, so it cannot end the comment.
+	r.b.WriteString(strings.TrimSuffix(mark("i", string(is.when), src, is.name, n.key), "-->") + " " + string(props) + "-->")
+	r.island = true
+	n.component.start(in)
+	r.write(in.render())
+	r.island = false
+	if kids != nil && !kids.used {
+		// The island may show them later.
+		r.b.WriteString("<template data-kwy-slot>")
+		r.slot(kids)
+		r.b.WriteString("</template>")
+	}
+	r.b.WriteString(endMark)
+}
+
+func (r *renderer) preload(f assetFile) {
+	for _, path := range append([]string{f.File}, f.Imports...) {
+		if !slices.Contains(r.preloads, path) {
+			r.preloads = append(r.preloads, path)
+		}
+	}
+}
+
+func (r *renderer) slot(s *slot) {
+	if s.used {
+		r.problem(errors.New("an island rendered its Children more than once"))
+		return
+	}
+	s.used = true
+	was := r.island
+	r.island = false
+	r.b.WriteString(mark("s"))
+	for _, kid := range s.kids {
+		r.write(kid)
+	}
+	r.b.WriteString(endMark)
+	r.island = was
+}
+
+func (r *renderer) frame(f *frameSpec) {
+	if !strings.HasPrefix(f.src, "/") || strings.HasPrefix(f.src, "//") {
+		r.problem(fmt.Errorf("the source of a frame must be a path that starts with a slash, not %q", f.src))
+		return
+	}
+	state := "ok"
+	switch {
+	case f.load == Lazy:
+		state = "lazy"
+		r.lazy = append(r.lazy, f.src)
+	case f.load == InBrowser:
+		state = "load"
+	case f.fallback != nil && r.mode == partial:
+		state = "load"
+	case f.fallback != nil && r.mode == streaming:
+		state = "wait"
+	}
+	*r.ids++
+	id := strconv.Itoa(*r.ids)
+	r.b.WriteString(mark("f", state, id, f.name, f.src))
+	if state == "ok" {
+		r.content(r.sub(), f.src)
+	} else if f.fallback != nil {
+		r.write(*f.fallback)
+	}
+	r.b.WriteString(endMark)
+	if state != "wait" {
+		return
+	}
+	p := &pending{id: id, done: make(chan *renderer, 1)}
+	r.pending = append(r.pending, p)
+	sub := r.sub()
+	sub.ids = new(int)
+	*sub.ids = *r.ids * 1000 // it runs at the same time, so it needs its own IDs
+	go func() {
+		sub.contents(f.src)
+		p.done <- sub
+	}()
+}
+
+// sub returns a renderer for a frame inside r.
+func (r *renderer) sub() *renderer {
+	return &renderer{app: r.app, assets: r.assets, development: r.development, mode: r.mode, c: r.c, depth: r.depth + 1, ids: r.ids}
+}
+
+// content writes the content of a URL to r, using sub to render it.
+func (r *renderer) content(sub *renderer, src string) {
+	sub.contents(src)
+	r.b.WriteString(sub.b.String())
+	for _, path := range sub.preloads {
+		if !slices.Contains(r.preloads, path) {
+			r.preloads = append(r.preloads, path)
+		}
+	}
+	r.pending = append(r.pending, sub.pending...)
+	r.lazy = append(r.lazy, sub.lazy...)
+	if r.err == nil {
+		r.err = sub.err
+	}
+}
+
+// contents writes the content of a URL to r, which is new. A panic only affects
+// the frame. In a goroutine, it would otherwise stop the server.
+func (r *renderer) contents(src string) {
+	if r.depth > maxDepth {
+		r.problem(fmt.Errorf("too many frames are inside each other, at %s", src))
+		return
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			n := r.app.failed(r.c, fmt.Errorf("panic in frame %s: %v\n%s", src, v, debug.Stack()))
+			r.b.Reset()
+			r.island = false
+			r.pending = nil
+			r.write(n)
+		}
+		if r.mode == exporting && r.c.Status >= 400 && r.err == nil {
+			r.err = fmt.Errorf("the status of frame %s is %d", src, r.c.Status)
+		}
+	}()
+	r.write(r.load(src))
+}
+
+// load runs the action for a frame, and sets r.c.
+func (r *renderer) load(src string) Node {
+	native := r.c.native
+	ctx := r.c.ctx
+	for range 10 {
+		path, query := split(src)
+		r.c = &Context{Method: "GET", Path: path, Framed: true, ctx: ctx, query: parseQuery(query), native: native}
+		n := r.app.respond(r.c)
+		if r.c.redirect == "" {
+			return n
+		}
+		src = r.c.redirect
+	}
+	return r.app.failed(r.c, fmt.Errorf("too many redirects in frame %s", src))
+}
+
+// page returns the start of an HTML document, up to where pending frames go.
+func (r *renderer) page(state, src string, write func()) string {
+	*r.ids++
+	id := strconv.Itoa(*r.ids)
+	write()
+	body := r.b.String()
+	r.b.Reset()
+	lang := ""
+	if r.app.Lang != "" {
+		lang = ` lang="` + html.EscapeString(r.app.Lang) + `"`
+	}
+	title := r.c.Title
+	if title == "" {
+		title = r.app.Title
+	}
+	r.b.WriteString("<!doctype html>\n<html" + lang + `><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>` + html.EscapeString(title) + "</title>")
+	for _, n := range r.app.Head {
+		r.write(n)
+	}
+	// The runtime must be the same for all pages, or navigation loads the page fully.
+	r.preload(r.assets.runtime)
+	for _, path := range r.preloads {
+		if path != r.assets.runtime.File {
+			r.b.WriteString(`<link rel="modulepreload" href="` + html.EscapeString(AssetsPath+path) + `">`)
+		}
+	}
+	// With async, islands work before slow frames arrive.
+	r.b.WriteString(`<script type="module" async data-kwy src="` + html.EscapeString(AssetsPath+r.assets.runtime.File) + `"></script></head><body>`)
+	r.b.WriteString(mark("f", state, id, "", src) + body + endMark + "<template data-kwy-end></template>")
+	return r.b.String()
+}
+
+const pageEnd = "</body></html>\n"
+
+// Exported is an HTML page for a static file.
+type Exported struct {
+	HTML   string
+	Status int
+	// Redirect is set if the page only redirects to another.
+	Redirect string
+	// Lazy has the sources of frames that the browser loads once they are visible.
+	Lazy []string
+}
+
+// Export renders a page as a static file. Package build uses it.
+func (a *App) Export(assets *Assets, src string) (*Exported, error) {
+	path, query := split(src)
+	c := &Context{Method: "GET", Path: path, ctx: context.Background(), query: parseQuery(query), native: request{header: http.Header{}}}
+	r := &renderer{app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
+	page := a.respond(c)
+	if c.redirect != "" {
+		return &Exported{Redirect: c.redirect, Status: http.StatusSeeOther}, nil
+	}
+	text := r.page("ok", src, func() { r.write(a.layout(c, r.marked(page))) }) + pageEnd
+	return &Exported{HTML: text, Status: c.Status, Lazy: r.lazy}, r.err
+}
+
+// ExportShell renders a page without content, for an app that runs in the browser.
+// The browser shows loading until the route for the page's URL has responded.
+func (a *App) ExportShell(assets *Assets, loading Node) (string, error) {
+	c := &Context{ctx: context.Background()}
+	r := &renderer{app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
+	text := r.page("load", "", func() { r.write(loading) }) + pageEnd
+	return text, r.err
+}
+
+// marked returns the page's content with a mark around it, so that a frame can use
+// a whole page as its source.
+func (r *renderer) marked(page Node) Node {
+	return Node{component: &component{start: func(in *instance) {
+		in.render = func() Node { return Node{} }
+		r.b.WriteString(mark("c"))
+		r.write(page)
+		r.b.WriteString(endMark)
+	}}}
+}

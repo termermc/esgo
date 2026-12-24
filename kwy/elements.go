@@ -1,0 +1,166 @@
+package kwy
+
+// Group returns nodes without an element around them.
+//
+//js:readonly
+func Group(kids ...Node) Node { return Node{kids: kids} }
+
+// Text returns text. It is never treated as HTML.
+//
+//js:readonly
+func Text(s string) Node { return Node{tag: textTag, text: s} }
+
+// Attr returns an attribute.
+//
+//js:readonly
+func Attr(name, value string) Item { return attr{name, value} }
+
+// AttrIf returns an attribute without a value, such as disabled, if cond is true.
+//
+//js:readonly
+func AttrIf(name string, cond bool) Item {
+	if cond {
+		return attr{name, ""}
+	}
+	return noItem{}
+}
+
+//js:readonly
+func Class(names string) Item { return attr{"class", names} }
+
+//js:readonly
+func ID(id string) Item { return attr{"id", id} }
+
+//js:readonly
+func Href(url string) Item { return attr{"href", url} }
+
+// El returns an element.
+//
+//js:readonly
+func El(tag string, items ...Item) Node {
+	n := Node{tag: tag}
+	for _, item := range items {
+		item.add(&n)
+	}
+	return n
+}
+
+//js:readonly
+func A(items ...Item) Node { return El("a", items...) }
+
+//js:readonly
+func Article(items ...Item) Node { return El("article", items...) }
+
+//js:readonly
+func Aside(items ...Item) Node { return El("aside", items...) }
+
+//js:readonly
+func Button(items ...Item) Node { return El("button", items...) }
+
+//js:readonly
+func Code(items ...Item) Node { return El("code", items...) }
+
+//js:readonly
+func Details(items ...Item) Node { return El("details", items...) }
+
+//js:readonly
+func Div(items ...Item) Node { return El("div", items...) }
+
+//js:readonly
+func Em(items ...Item) Node { return El("em", items...) }
+
+//js:readonly
+func Fieldset(items ...Item) Node { return El("fieldset", items...) }
+
+//js:readonly
+func Figure(items ...Item) Node { return El("figure", items...) }
+
+//js:readonly
+func Footer(items ...Item) Node { return El("footer", items...) }
+
+//js:readonly
+func Form(items ...Item) Node { return El("form", items...) }
+
+//js:readonly
+func H1(items ...Item) Node { return El("h1", items...) }
+
+//js:readonly
+func H2(items ...Item) Node { return El("h2", items...) }
+
+//js:readonly
+func H3(items ...Item) Node { return El("h3", items...) }
+
+//js:readonly
+func Header(items ...Item) Node { return El("header", items...) }
+
+//js:readonly
+func Img(items ...Item) Node { return El("img", items...) }
+
+//js:readonly
+func Input(items ...Item) Node { return El("input", items...) }
+
+//js:readonly
+func Label(items ...Item) Node { return El("label", items...) }
+
+//js:readonly
+func Li(items ...Item) Node { return El("li", items...) }
+
+//js:readonly
+func Main(items ...Item) Node { return El("main", items...) }
+
+//js:readonly
+func Nav(items ...Item) Node { return El("nav", items...) }
+
+//js:readonly
+func Ol(items ...Item) Node { return El("ol", items...) }
+
+//js:readonly
+func Option(items ...Item) Node { return El("option", items...) }
+
+//js:readonly
+func P(items ...Item) Node { return El("p", items...) }
+
+//js:readonly
+func Pre(items ...Item) Node { return El("pre", items...) }
+
+//js:readonly
+func Section(items ...Item) Node { return El("section", items...) }
+
+//js:readonly
+func Select(items ...Item) Node { return El("select", items...) }
+
+//js:readonly
+func Small(items ...Item) Node { return El("small", items...) }
+
+//js:readonly
+func Span(items ...Item) Node { return El("span", items...) }
+
+//js:readonly
+func Strong(items ...Item) Node { return El("strong", items...) }
+
+//js:readonly
+func Summary(items ...Item) Node { return El("summary", items...) }
+
+//js:readonly
+func Table(items ...Item) Node { return El("table", items...) }
+
+//js:readonly
+func Tbody(items ...Item) Node { return El("tbody", items...) }
+
+//js:readonly
+func Td(items ...Item) Node { return El("td", items...) }
+
+//js:readonly
+func Textarea(items ...Item) Node { return El("textarea", items...) }
+
+//js:readonly
+func Th(items ...Item) Node { return El("th", items...) }
+
+//js:readonly
+func Thead(items ...Item) Node { return El("thead", items...) }
+
+//js:readonly
+func Tr(items ...Item) Node { return El("tr", items...) }
+
+//js:readonly
+func Ul(items ...Item) Node { return El("ul", items...) }

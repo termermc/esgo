@@ -1,0 +1,113 @@
+//go:build !js
+
+package kwy
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/url"
+	"reflect"
+	"runtime"
+
+	"pkg.termer.net/esgo/meta"
+)
+
+// instance is a component that is being rendered. There is nothing to update.
+type instance struct {
+	render   Render
+	children Node
+}
+
+func (in *instance) update() meta.Promise[struct{}] {
+	return meta.Async(func() struct{} { return struct{}{} })
+}
+func (in *instance) onMounted(f func())  {}
+func (in *instance) onCleanup(f func())  {}
+func (in *instance) frame() *FrameHandle { panic("kwy: Handle.Frame is only for the browser") }
+
+func keep[P any](in *instance, h *Handle[P]) {}
+func setProps[P any](in *instance, props *P) {}
+
+type slot struct {
+	kids []Node
+	used bool
+}
+
+type islandSpec struct {
+	name  string
+	when  When
+	props func() ([]byte, error)
+}
+
+func newIsland[P any](setup func(*Handle[P]) Render, props P) *islandSpec {
+	name := runtime.FuncForPC(reflect.ValueOf(setup).Pointer()).Name()
+	if s, err := url.PathUnescape(name); err == nil {
+		name = s // dots in the last part of a package path are escaped
+	}
+	return &islandSpec{name: name, when: WhenLoaded, props: func() ([]byte, error) { return json.Marshal(props) }}
+}
+
+// FrameHandle is a frame in the browser.
+type FrameHandle struct{}
+
+// Reload loads the frame's content again. Islands and components keep their
+// state.
+//
+//js:async
+func (f *FrameHandle) Reload() error { panic("kwy: frames are only for the browser") }
+
+// Load shows the content of another URL in the frame. The address bar does not
+// change.
+//
+//js:async
+func (f *FrameHandle) Load(src string) error { panic("kwy: frames are only for the browser") }
+
+// Source returns the URL that the frame shows.
+func (f *FrameHandle) Source() string { panic("kwy: frames are only for the browser") }
+
+// FrameNamed returns the frame with a name on the page, or nil. It is only for
+// the browser.
+func FrameNamed(name string) *FrameHandle { panic("kwy: FrameNamed is only for the browser") }
+
+// Page returns the frame that has the whole page. It is only for the browser.
+func Page() *FrameHandle { panic("kwy: Page is only for the browser") }
+
+// Navigate goes to another page, as a link does. It is only for the browser.
+func Navigate(url string) { panic("kwy: Navigate is only for the browser") }
+
+// ReplaceURL is like Navigate, but the back button skips the current page. It is only for
+// the browser.
+func ReplaceURL(url string) { panic("kwy: ReplaceURL is only for the browser") }
+
+type values struct{ v url.Values }
+
+func (v values) get(name string) string { return v.v.Get(name) }
+
+func parseQuery(query string) values {
+	v, _ := url.ParseQuery(query)
+	return values{v}
+}
+
+func unescape(s string) string {
+	if u, err := url.PathUnescape(s); err == nil {
+		return u
+	}
+	return s
+}
+
+func logError(err error) { log.Print("kwy: ", err) }
+
+type request struct {
+	r      *http.Request
+	header http.Header
+}
+
+// Request returns the HTTP request that the content is for. It is nil if a page
+// is being exported. It only exists on a server.
+func (c *Context) Request() *http.Request { return c.native.r }
+
+// Header returns the headers of the response, such as to set a cookie. Frames
+// inside a page share those of the page, so they must not change them. It only
+// exists on a server.
+func (c *Context) Header() http.Header { return c.native.header }

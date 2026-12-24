@@ -1,0 +1,175 @@
+const tests = {
+  async server() {
+    await fetch("/@hold")
+    await open("/albums/blue")
+    // The recommendations are still loading on the server.
+    await until("island works while a frame is loading", () => { button("Likes").click(); return text("header button") !== "Likes: 1" })
+    check("fallback", doc().body.textContent.includes("Loading recommendations…"))
+    await fetch("/@release")
+    await until("streamed frame arrives", () => $("#recommended"))
+    check("its template is gone", !$("template[data-kwy-frame]") && !doc().body.textContent.includes("Loading recommendations…"))
+    const likes = text("header button")
+
+    // Children of an island.
+    check("children are hidden at first", !$(".about"))
+    await until("disclosure is interactive", () => { if (!$(".about")) button("About").click(); return $(".about") })
+    await until("island in children starts", () => { button("Useful").click(); return text(".disclosure > button + p + button") !== "Useful: 0" })
+    const useful = button("Useful").textContent
+    button("About").click()
+    await until("children hide", () => !$(".about"))
+    button("About").click()
+    await until("children return", () => $(".about"))
+    check("their islands keep their state", button("Useful").textContent === useful)
+    button("Useful").click()
+    await until("and still work", () => button("Useful").textContent !== useful)
+    check("text is escaped", text(".about") === "Ten songs about travel.")
+
+    // Reloading a frame.
+    await until("island in the streamed frame starts", () => { button("Agree").click(); return button("Agree").textContent !== "Agree: 0" })
+    const agree = button("Agree").textContent
+    const loads = text(".loads")
+    button("Refresh").click()
+    await until("frame reloads", () => text(".loads") !== loads)
+    check("its island keeps its state", button("Agree").textContent === agree)
+    await until("the reload button is ready again", () => !button("Refresh").disabled)
+
+    // A form in a frame.
+    button("Add").click()
+    await until("invalid form shows a problem", () => text("[role=alert]") === "Write something first.")
+    const input = $("input[name=text]")
+    input.value = "Nice <b>& more"
+    button("Add").click()
+    await until("valid form adds a review", () => text("#reviews li") === "Nice <b>& more")
+    check("the problem is gone", !$("[role=alert]"))
+    await until("the form is empty again", () => $("input[name=text]").value === "")
+    check("the input is still the same element", $("input[name=text]") === input)
+    check("the address did not change", path() === "/albums/blue")
+    check("the rest of the page did not change", text("header button") === likes && $(".about"))
+
+    // Navigation.
+    all("#recommended a").find((a) => a.textContent === "Kind").click()
+    await until("link opens a page", () => text("h1") === "Kind" && path() === "/albums/kind")
+    check("without loading it fully", sameDocument())
+    check("title", doc().title === "Kind – Shop")
+    check("island in the layout keeps its state", text("header button") === likes)
+    check("footer", text("footer") === "You are at /albums/kind")
+    await until("frames of the new page load", () => $("#recommended a[href='/albums/blue']"))
+    check("reviews of the new page", $("#reviews form").getAttribute("action") === "/albums/kind/reviews" && !$("#reviews li"))
+    await until("children of the island changed", () => text(".about") === "It sold <many> copies & more.")
+    win().history.back()
+    await until("back", () => text("h1") === "Blue" && text("#reviews li") === "Nice <b>& more")
+    check("still the same document", sameDocument())
+    check("state after going back", text("header button") === likes)
+
+    // Loading when visible.
+    all("nav a")[0].click()
+    await until("home", () => text("h1") === "Albums")
+    await pause(200)
+    check("the frame below the screen did not load", !$("#time"))
+    const bottom = button("At the bottom")
+    bottom.click()
+    await pause(50)
+    check("the island below the screen did not start", bottom.textContent === "At the bottom: 0")
+    win().scrollTo(0, 100000)
+    await until("the frame loads once visible", () => $("#time"))
+    await until("the island starts once visible", () => { bottom.click(); return bottom.textContent !== "At the bottom: 0" })
+
+    // Pages of another kind.
+    const link = doc().createElement("a")
+    link.href = "/@plain"
+    doc().body.append(link)
+    link.click()
+    await until("other files open normally", () => path() === "/@plain" && !win().seen && doc().body.textContent === "plain")
+  },
+
+  async static() {
+    await open("/albums/blue/")
+    await until("frames are in the page", () => $("#recommended") && $("#reviews"))
+    await until("island works", () => { button("Likes").click(); return text("header button") !== "Likes: 1" })
+    const likes = text("header button")
+    all("#recommended a").find((a) => a.textContent === "Low").click()
+    await until("link opens a page", () => text("h1") === "Low")
+    check("without loading it fully", sameDocument())
+    check("state", text("header button") === likes)
+    all("nav a")[0].click()
+    await until("home", () => text("h1") === "Albums")
+    win().scrollTo(0, 100000)
+    await until("lazy frame loads from its own file", () => $("#time"))
+    check("without the layout of that file", all("header").length === 1)
+  },
+
+  async browser() {
+    await open("/server/a1")
+    await until("deep link", () => text("h1") === "Attic")
+    check("title", doc().title === "Attic")
+    check("loading text is gone", !doc().body.textContent.includes("Loading…"))
+    await until("frame has content from a route", () => all("#users li").length === 2)
+    check("current link", text("[aria-current]") === "● Attic")
+    $("details").open = false
+    const list = $("aside ul")
+
+    button("Disconnect").click()
+    await until("shared state changes the page and the sidebar", () => button("Connect") && text("[aria-current]") === "○ Attic")
+
+    all("aside a")[1].click()
+    await until("another server", () => text("h1") === "Basement" && all("#users li").length === 1)
+    check("address", path() === "/server/b2")
+    check("the sidebar stays", $("aside ul") === list && $("details").open === false)
+    $("#users a").click()
+    await until("parameters are decoded", () => text("#path") === "cy: music/a b.mp3")
+
+    all("header a").find((a) => a.textContent === "Search").click()
+    await until("mounted runs after the page is there", () => doc().activeElement === $("input[name=q]"))
+    $("input[name=q]").value = "b"
+    button("Search").click()
+    await until("GET form", () => path() === "/search?q=b" && text("#results") === "bo @ Attic")
+    $("input[name=q]").value = "n"
+    button("Search").click()
+    await until("another search", () => text("#results") === "ann @ Attic")
+    win().history.back()
+    await until("back changes the input", () => text("#results") === "bo @ Attic" && $("input[name=q]").value === "b")
+
+    all("header a").find((a) => a.textContent === "Add").click()
+    await until("form page", () => $("input[name=name]"))
+    button("Create").click()
+    await until("error of an action", () => text("[role=alert]") === "a server needs a name")
+    errors.length = 0 // it was reported
+    win().history.back()
+    await until("back to a page before the error", () => $("input[name=q]") || $("input[name=name]"))
+    all("header a").find((a) => a.textContent === "Add").click()
+    await until("form page again", () => $("input[name=name]"))
+    $("input[name=name]").value = "Garage"
+    button("Create").click()
+    await until("redirect after POST", () => text("h1") === "Garage" && path() === "/server/garage")
+    check("the sidebar has it", all("aside li").length === 3)
+    all("aside a")[0].click()
+    await until("navigation after a redirect", () => text("h1") === "Attic")
+
+    const link = doc().createElement("a")
+    link.href = "/nowhere"
+    $("main").append(link)
+    link.click()
+    await until("unknown path", () => text("h1") === "Not found")
+    check("nothing loaded fully", sameDocument())
+  },
+
+  async mixed() {
+    await open("/")
+    await until("static content", () => text("h1") === "Home")
+    await until("the frame gets its content from a route in the page", () => text("#visits") === "Visit 1")
+    all("header a")[1].click()
+    await until("page from a file", () => text("h1") === "About" && path() === "/about/")
+    await until("its island works", () => { button("Toggle").click(); return $("[aria-pressed=true]") })
+    all("header a")[2].click()
+    await until("page from a route", () => text("h1") === "Account" && path() === "/account")
+    button("Toggle").click()
+    await until("its component works", () => $("[aria-pressed=true]"))
+    check("one layout", all("header").length === 1)
+    all("header a")[0].click()
+    await until("back to a file", () => text("h1") === "Home" && text("#visits") === "Visit 2")
+    check("nothing loaded fully", sameDocument())
+    await fetch("/@deploy")
+    all("header a")[1].click()
+    await until("a new version of the site loads fully", () => text("h1") === "About" && path() === "/about/" && !sameDocument())
+  },
+}

@@ -677,6 +677,8 @@ Known limits:
 
 ## Framework requirements
 
+The framework is called Kwy. Its prototype is in `kwy`, and its design in `KWY_DESIGN.md`.
+
 **Decided.** The framework is a separate project, and its server design is out of scope here, including how it reloads server code. esgo only needs to work nicely with it, including supporting hot module replacement in the browser.
 
 **Proposed.** The framework needs these from esgo:

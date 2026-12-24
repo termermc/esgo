@@ -1,0 +1,223 @@
+//go:build !js
+
+package kwy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+
+	"pkg.termer.net/kwy/dom"
+)
+
+func testAssets(t *testing.T) *Assets {
+	t.Helper()
+	a, err := LoadAssets(fstest.MapFS{
+		ManifestName: {Data: []byte(`{"runtime":{"file":"run.js","imports":["shared.js"]},"islands":{"pkg.termer.net/kwy.box":{"file":"box.js","imports":["shared.js"]},"pkg.termer.net/kwy.twice":{"file":"twice.js"}}}`)},
+		"run.js":     {Data: []byte("run")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+type boxProps struct {
+	Text string `json:"text"`
+}
+
+func box(h *Handle[boxProps]) Render {
+	return func() Node {
+		return Div(On("click", func(context.Context, dom.Event) {}), Text(h.Props().Text), h.Children())
+	}
+}
+
+func unknown(h *Handle[boxProps]) Render { return func() Node { return Node{} } }
+
+func twice(h *Handle[boxProps]) Render {
+	return func() Node { return Group(h.Children(), h.Children()) }
+}
+
+func get(t *testing.T, h http.Handler, path string, change func(*http.Request)) *http.Response {
+	t.Helper()
+	r := httptest.NewRequest("GET", path, nil)
+	if change != nil {
+		change(r)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Result()
+}
+
+func body(r *http.Response) string {
+	data, _ := io.ReadAll(r.Body)
+	return string(data)
+}
+
+func TestRoutes(t *testing.T) {
+	a := &App{}
+	for _, p := range []string{"/", "/a", "/a/{id}", "/a/new", "/a/{id}/edit", "/a/{rest...}", "/files/{path...}"} {
+		a.Get(p, func(c *Context) (Node, error) {
+			return Text(p + " " + c.Param("id") + c.Param("path") + c.Param("rest") + " " + c.Query("q")), nil
+		})
+	}
+	h := a.Handler(Options{Assets: testAssets(t)})
+	for path, want := range map[string]string{
+		"/": "/  ", "/a/": "/a  ", "/a/new": "/a/new  ", "/a/7?q=x%20y": "/a/{id} 7 x y", "/a/b%2Fc": "/a/{id} b/c ",
+		"/a/7/edit": "/a/{id}/edit 7 ", "/a/7/other": "/a/{rest...} 7/other ", "/files/x/y%20z": "/files/{path...} x/y z ", "/files": "/files/{path...}  ",
+	} {
+		res := get(t, h, path, func(r *http.Request) { r.Header.Set(requestHeader, "frame") })
+		if got := body(res); got != want || res.StatusCode != 200 {
+			t.Errorf("%s: got %d %q, want %q", path, res.StatusCode, got, want)
+		}
+	}
+	if res := get(t, h, "/b", nil); res.StatusCode != 404 || !strings.Contains(body(res), "Not found") {
+		t.Errorf("unknown path: status %d", res.StatusCode)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("no panic for two equal patterns")
+			}
+		}()
+		a.Get("/a/{other}", nil)
+	}()
+}
+
+func TestMistakes(t *testing.T) {
+	for name, test := range map[string]struct {
+		page Node
+		want string
+	}{
+		"handler":    {Button(On("click", nil)), "not in an island"},
+		"ref":        {Button(Ref(func(dom.Element) {})), "not in an island"},
+		"slot":       {Island(box, boxProps{}, Button(On("click", nil))), "not in an island"},
+		"unknown":    {Island(unknown, boxProps{}), "no browser code"},
+		"twice":      {Island(twice, boxProps{}, Text("x")), "more than once"},
+		"frame":      {Frame("https://example.com/"), "must be a path"},
+		"other host": {Frame("//example.com/"), "must be a path"},
+		"loop":       {Frame("/"), "too many frames"},
+		"attribute":  {Div(Attr(`x onclick="y"`, "")), "not a valid attribute"},
+		"element":    {El("a b"), "not a valid element"},
+		"script":     {El("script", Text("'</script>'")), "end tag"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var reported []error
+			a := &App{OnError: func(err error) { reported = append(reported, err) }}
+			a.Get("/", func(c *Context) (Node, error) { return test.page, nil })
+			res := get(t, a.Handler(Options{Assets: testAssets(t), Development: true}), "/", nil)
+			if text := body(res); res.StatusCode != 500 || !strings.Contains(text, test.want) {
+				t.Errorf("development: got %d %s", res.StatusCode, text)
+			}
+			reported = nil
+			res = get(t, a.Handler(Options{Assets: testAssets(t)}), "/", nil)
+			if res.StatusCode != 200 || len(reported) == 0 || !strings.Contains(reported[0].Error(), test.want) {
+				t.Errorf("production: got %d, reported %v", res.StatusCode, reported)
+			}
+		})
+	}
+}
+
+func TestIslandHTML(t *testing.T) {
+	a := &App{Title: "<T>"}
+	a.Get("/", func(c *Context) (Node, error) {
+		return Island(box, boxProps{"--><script>"}, Key("a b"), Text("kid"), Island(box, boxProps{"in"}, WhenIdle)), nil
+	})
+	text := body(get(t, a.Handler(Options{Assets: testAssets(t), Development: true}), "/", nil))
+	for _, want := range []string{
+		`<title>&lt;T&gt;</title>`,
+		`<link rel="modulepreload" href="/_kwy/box.js"><link rel="modulepreload" href="/_kwy/shared.js"><script type="module" async data-kwy src="/_kwy/run.js">`,
+		`<!--kwy:i now /_kwy/box.js pkg.termer.net/kwy.box a%20b {"text":"--\u003e\u003cscript\u003e"}--><div>--&gt;&lt;script&gt;<!--kwy:s-->kid<!--kwy:i idle /_kwy/box.js pkg.termer.net/kwy.box  {"text":"in"}--><div>in</div><!--/kwy--><!--/kwy--></div><!--/kwy-->`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %s in\n%s", want, text)
+		}
+	}
+}
+
+func TestFrames(t *testing.T) {
+	var mu sync.Mutex
+	var reported []error
+	a := &App{OnError: func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reported = append(reported, err)
+	}}
+	a.Get("/", func(c *Context) (Node, error) {
+		return Group(Frame("/ok?n=1"), Frame("/slow", Fallback(Text("wait")))), nil
+	})
+	a.Get("/ok", func(c *Context) (Node, error) { return Text("ok" + c.Query("n")), nil })
+	a.Get("/slow", func(c *Context) (Node, error) {
+		return Group(Text("slow"), Frame("/broken", Fallback(Text("…"))), Frame("/panic", Fallback(Text("…"))), Frame("/moved")), nil
+	})
+	a.Get("/broken", func(c *Context) (Node, error) { return Node{}, errors.New("secret") })
+	a.Get("/panic", func(c *Context) (Node, error) {
+		return Component(func(h *Handle[boxProps]) Render { panic("secret") }, boxProps{}), nil
+	})
+	a.Get("/moved", func(c *Context) (Node, error) { c.Redirect("/ok?n=2"); return Node{}, nil })
+	h := a.Handler(Options{Assets: testAssets(t)})
+
+	text := body(get(t, h, "/", nil))
+	page, later, _ := strings.Cut(text, "<template data-kwy-end></template>")
+	if !strings.Contains(page, "ok1<!--/kwy-->") || !strings.Contains(page, "wait<!--/kwy-->") || strings.Contains(page, "slow<") {
+		t.Errorf("page: %s", page)
+	}
+	if strings.Count(later, "<template data-kwy-frame=") != 3 || strings.Count(later, "<p>Something went wrong.</p>") != 2 || !strings.Contains(later, "ok2") || !strings.HasSuffix(later, "</html>\n") {
+		t.Errorf("later: %s", later)
+	}
+	if strings.Contains(text, "secret") || len(reported) != 2 || !strings.Contains(reported[0].Error()+reported[1].Error(), "panic in frame /panic") {
+		t.Errorf("errors: %v", reported)
+	}
+
+	partial := body(get(t, h, "/", func(r *http.Request) { r.Header.Set(requestHeader, "page") }))
+	if strings.Contains(partial, "data-kwy-frame") || !strings.Contains(partial, "kwy:f load") {
+		t.Errorf("partial: %s", partial)
+	}
+	exported, err := a.Export(testAssets(t), "/")
+	if err == nil || !strings.Contains(err.Error(), "the status of frame /broken is 500") {
+		t.Errorf("exporting with a broken frame: %v", err)
+	}
+	if strings.Contains(exported.HTML, "wait<") || !strings.Contains(exported.HTML, "slow") {
+		t.Errorf("exported: %v %v", exported, err)
+	}
+}
+
+func TestRequests(t *testing.T) {
+	a := &App{}
+	posted := 0
+	a.Post("/", func(c *Context) (Node, error) {
+		posted++
+		if c.Form("a") != "1&2" {
+			t.Errorf("form: %q", c.Form("a"))
+		}
+		c.Redirect("/done")
+		return Node{}, nil
+	})
+	h := a.Handler(Options{Assets: testAssets(t)})
+	post := func(site string) int {
+		r := httptest.NewRequest("POST", "/", strings.NewReader("a=1%262"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Sec-Fetch-Site", site)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if got := post("same-origin"); got != 303 {
+		t.Errorf("own form: %d", got)
+	}
+	if got := post("cross-site"); got != 403 || posted != 1 {
+		t.Errorf("form of another site: %d, posted %d times", got, posted)
+	}
+	if res := get(t, h, "/", func(r *http.Request) { r.Method = "PUT" }); res.StatusCode != 405 {
+		t.Errorf("PUT: %d", res.StatusCode)
+	}
+	if res := get(t, h, "/_kwy/run.js", nil); body(res) != "run" || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+		t.Errorf("asset: %v", res.Header)
+	}
+}

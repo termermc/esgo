@@ -1,0 +1,433 @@
+//go:build js
+
+package kwy
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"syscall/js"
+
+	"pkg.termer.net/esgo/meta"
+)
+
+// FrameHandle is a frame on the page. Its content is either HTML, or nodes from a
+// route that ran in the browser.
+type FrameHandle struct {
+	region
+	name, src string
+	top       bool
+	state, id string   // from the mark
+	content   *mounted // nil if the content is HTML
+
+	latest  int // counts loads, so that only the last one has an effect
+	cancel  context.CancelFunc
+	unwatch func()
+	stopped bool
+}
+
+var (
+	page   *FrameHandle
+	frames []*FrameHandle
+	rescan bool // there may be new marks on the page
+
+	errReplaced = errors.New("kwy: another load of the frame started")
+)
+
+// Page returns the frame that has the whole page.
+func Page() *FrameHandle { return page }
+
+// FrameNamed returns the frame with a name on the page, or nil.
+func FrameNamed(name string) *FrameHandle {
+	for _, f := range frames {
+		if f.name == name && f.start.Get("isConnected").Bool() {
+			return f
+		}
+	}
+	return nil
+}
+
+// Source returns the URL that the frame shows.
+func (f *FrameHandle) Source() string { return f.src }
+
+// Reload loads the frame's content again. Islands and components keep their state.
+func (f *FrameHandle) Reload() error { return f.Load(f.src) }
+
+// Load shows the content of another URL in the frame. The address bar does not
+// change.
+func (f *FrameHandle) Load(src string) error {
+	_, err := f.load(&load{method: "GET", src: src})
+	return err
+}
+
+// loadSoon loads content without waiting for it.
+func (f *FrameHandle) loadSoon(src string) {
+	go func() {
+		if err := f.Load(src); err != nil && err != errReplaced {
+			logError(err)
+		}
+	}()
+}
+
+// load is a request for the content of a frame.
+type load struct {
+	method, src string
+	body        js.Value // FormData or undefined
+	multipart   bool
+}
+
+// result is the content for a frame, as either a node or HTML.
+type result struct {
+	src         string // after redirects
+	status      int
+	title       string
+	node        Node
+	html        bool
+	first, last js.Value // the HTML is between these, or up to the end if last is null
+}
+
+// router responds to a request in the browser. It returns nil if a server must do
+// it.
+//
+//js:async
+type router func(ctx context.Context, f *FrameHandle, l *load) *result
+
+// inPage is set by Run.
+var inPage router
+
+func (f *FrameHandle) load(l *load) (*result, error) {
+	f.latest++
+	this := f.latest
+	if f.cancel != nil {
+		f.cancel()
+	}
+	if f.unwatch != nil {
+		f.unwatch()
+		f.unwatch = nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancel = cancel
+	var res *result
+	var err error
+	if inPage != nil {
+		res = inPage(ctx, f, l)
+	}
+	if res == nil && f.latest == this {
+		res, err = fetch(ctx, f, l)
+	}
+	if f.latest != this || f.stopped {
+		return nil, errReplaced
+	}
+	f.cancel = nil
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	f.src = res.src
+	if f.top && res.title != "" {
+		document().Set("title", res.title)
+	}
+	if res.html {
+		f.showHTML(res.first, res.last)
+	} else {
+		f.showNode(res.node)
+	}
+	return res, nil
+}
+
+func (f *FrameHandle) showNode(n Node) {
+	if f.content == nil {
+		removeBetween(f.start, f.end)
+		f.content = &mounted{region: &f.region, el: js.Null(), last: js.Null()}
+	}
+	f.place(false).kids(f.content, []Node{n})
+	sweep()
+	start()
+}
+
+// showHTML shows the nodes from first up to last.
+func (f *FrameHandle) showHTML(first, last js.Value) {
+	if f.content != nil {
+		f.content.stop()
+		f.content = nil
+		removeBetween(f.start, f.end)
+	}
+	morph(f.parent(), f.start.Get("nextSibling"), f.end, first, last)
+	scan()
+}
+
+// receive takes the source and content from new HTML for the same frame.
+func (f *FrameHandle) receive(mark, end js.Value) {
+	src := f.src
+	f.start.Set("data", mark.Get("data"))
+	f.read()
+	switch f.state {
+	case "ok":
+		f.latest++ // what is loading now is older
+		if f.cancel != nil {
+			f.cancel()
+			f.cancel = nil
+		}
+		f.showHTML(mark.Get("nextSibling"), end)
+	case "load":
+		f.loadSoon(f.src) // the old content is better than a fallback
+	case "lazy":
+		if f.src != src {
+			f.loadSoon(f.src)
+		}
+	}
+}
+
+func (f *FrameHandle) read() {
+	parts := fields(f.start, 3)
+	f.state, f.id, f.name, f.src = parts[0], parts[1], parts[2], unescape(parts[3])
+	if f.src == "" {
+		location := js.Global().Get("location")
+		f.src = location.Get("pathname").String() + location.Get("search").String()
+	}
+}
+
+func (f *FrameHandle) stop() {
+	f.stopped = true
+	if f.cancel != nil {
+		f.cancel()
+	}
+	if f.unwatch != nil {
+		f.unwatch()
+	}
+	if f.content != nil {
+		f.content.stop()
+	}
+}
+
+func newFrame(start, end js.Value) *FrameHandle {
+	f := &FrameHandle{}
+	f.region = region{start: start, end: end, frame: f}
+	start.Set("kwy", js.ValueOf(f))
+	meta.Push(&frames, f)
+	return f
+}
+
+// begin starts loading the content if it is not there.
+func (f *FrameHandle) begin() {
+	switch f.state {
+	case "load":
+		f.loadSoon(f.src)
+	case "lazy":
+		f.unwatch = whenVisible(f.start, f.end, func() { f.loadSoon(f.src) })
+	case "wait":
+		if !receiving {
+			f.loadSoon(f.src) // the server stopped before sending it
+		}
+	}
+}
+
+// addFrame puts a frame of a component on the page.
+func (p *place) addFrame(m *mounted, spec *frameSpec) {
+	if p.hydrate && !p.next.Equal(p.end) && marked(p.next, "f") {
+		start := p.next
+		existing := start.Get("kwy")
+		if existing.IsUndefined() {
+			m.frame = newFrame(start, endOf(start))
+			m.frame.read()
+			m.frame.begin()
+		} else {
+			m.frame = asPointer[FrameHandle](existing)
+		}
+		m.el, m.last = start, m.frame.end
+		p.next = m.last.Get("nextSibling")
+		return
+	}
+	m.el, m.last = newComment("kwy:f"), newComment("/kwy")
+	p.put(m.el)
+	p.put(m.last)
+	f := newFrame(m.el, m.last)
+	m.frame = f
+	f.name, f.src, f.state = spec.name, spec.src, "load"
+	if spec.load == Lazy {
+		f.state = "lazy"
+	}
+	f.content = &mounted{region: &f.region, el: js.Null(), last: js.Null()}
+	if spec.fallback != nil {
+		f.place(false).kids(f.content, []Node{*spec.fallback})
+	}
+	meta.Push(&newFrames, f)
+	rescan = true
+}
+
+var newFrames []*FrameHandle // created by components, and not started
+
+// scan finds new frames and islands on the page.
+func scan() {
+	rescan = false
+	sweep()
+	var found []*IslandRoot
+	walker := document().Call("createTreeWalker", document(), 128) // comments
+	for n := walker.Call("nextNode"); !n.IsNull(); n = walker.Call("nextNode") {
+		if !n.Get("kwy").IsUndefined() {
+			continue
+		}
+		if marked(n, "f") {
+			f := newFrame(n, endOf(n))
+			f.read()
+			if page == nil {
+				page = f
+				f.top = true
+				whole = f.state == "load"
+			}
+			meta.Push(&newFrames, f)
+		} else if marked(n, "i") {
+			is := newIslandRoot(n)
+			is.frame = enclosing(n)
+			meta.Push(&islands, is)
+			meta.Push(&found, is)
+		}
+	}
+	list := newFrames
+	newFrames = nil
+	for _, f := range list {
+		if !f.stopped {
+			f.begin()
+		}
+	}
+	for _, is := range found {
+		if is.changed() {
+			reloadPage()
+			return
+		}
+		is.begin()
+	}
+}
+
+// enclosing returns the innermost frame that n is in.
+func enclosing(n js.Value) *FrameHandle {
+	for {
+		for prev := n.Get("previousSibling"); !prev.IsNull(); prev = prev.Get("previousSibling") {
+			if marked(prev, "f") && endOf(prev).Call("compareDocumentPosition", n).Int()&2 != 0 {
+				return asPointer[FrameHandle](prev.Get("kwy"))
+			}
+		}
+		n = n.Get("parentNode")
+		if n.IsNull() {
+			return page
+		}
+	}
+}
+
+// sweep stops the frames and islands that are not on the page any more.
+func sweep() {
+	// Islands are in the order that they were found, so the owner of a slot comes
+	// before the islands in it.
+	var alive []*IslandRoot
+	for _, is := range islands {
+		if is.alive() {
+			alive = append(alive, is)
+		} else {
+			is.stop()
+		}
+	}
+	islands = alive
+	var shown []*FrameHandle
+	for _, f := range frames {
+		if attached(f.start) {
+			shown = append(shown, f)
+		} else if !f.stopped {
+			f.stop()
+		}
+	}
+	frames = shown
+}
+
+// fetch gets content from a server, or from a static file.
+func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
+	kind := "frame"
+	if f.top {
+		kind = "page"
+	}
+	abort := js.Global().Get("AbortController").New()
+	go func() {
+		<-ctx.Done()
+		abort.Call("abort")
+	}()
+	options := map[string]any{
+		"method":  l.method,
+		"headers": meta.Object(map[string]string{requestHeader: kind}),
+		"signal":  abort.Get("signal"),
+	}
+	if l.method != "GET" {
+		options["body"] = l.body
+		if !l.multipart {
+			options["body"] = js.Global().Get("URLSearchParams").New(l.body)
+		}
+	}
+	res, err := meta.Await(meta.As[meta.Promise[js.Value]](js.Global().Call("fetch", l.src, meta.Object(options))))
+	if err != nil {
+		return nil, err
+	}
+	url := js.Global().Get("URL").New(res.Get("url"))
+	src := url.Get("pathname").String() + url.Get("search").String()
+	out := &result{src: src, status: res.Get("status").Int(), html: true}
+	kindOf := res.Get("headers").Call("get", "Content-Type")
+	if kindOf.IsNull() || !strings.HasPrefix(kindOf.String(), "text/html") {
+		if f.top && l.method == "GET" {
+			openPage(src)
+			return nil, errReplaced
+		}
+		return nil, errors.New("kwy: " + src + " is not HTML")
+	}
+	text, err := meta.Await(meta.As[meta.Promise[string]](res.Call("text")))
+	if err != nil {
+		return nil, err
+	}
+	version := res.Get("headers").Call("get", "X-Kwy-Runtime")
+	if !strings.HasPrefix(strings.ToLower(text[:min(len(text), 100)]), "<!doctype") {
+		template := document().Call("createElement", "template")
+		template.Set("innerHTML", text)
+		out.first, out.last = template.Get("content").Get("firstChild"), js.Null()
+	} else {
+		doc := js.Global().Get("DOMParser").New().Call("parseFromString", text, "text/html")
+		out.title = doc.Get("title").String()
+		script := doc.Call("querySelector", "script[data-kwy]")
+		mark := js.Null()
+		if !script.IsNull() {
+			version = script.Call("getAttribute", "src")
+			if f.top {
+				mark = findMark(doc, "f")
+			} else {
+				mark = findMark(doc, "c")
+			}
+		}
+		if mark.IsNull() {
+			if f.top && l.method == "GET" {
+				openPage(src) // it is not a page of this app
+				return nil, errReplaced
+			}
+			return nil, errors.New("kwy: " + src + " has no content for a frame")
+		}
+		out.first, out.last = mark.Get("nextSibling"), endOf(mark)
+	}
+	if exists(version) && version.String() != ownVersion() && l.method == "GET" && ctx.Err() == nil {
+		// The app was updated, and new code cannot work with this page's.
+		if f.top {
+			openPage(src)
+		} else {
+			reloadPage()
+		}
+		return nil, errReplaced
+	}
+	return out, nil
+}
+
+func ownVersion() string {
+	return document().Call("querySelector", "script[data-kwy]").Call("getAttribute", "src").String()
+}
+
+func findMark(doc js.Value, kind string) js.Value {
+	walker := doc.Call("createTreeWalker", doc, 128)
+	for n := walker.Call("nextNode"); !n.IsNull(); n = walker.Call("nextNode") {
+		if marked(n, kind) {
+			return n
+		}
+	}
+	return js.Null()
+}

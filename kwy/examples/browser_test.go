@@ -1,0 +1,177 @@
+// Package examples tests Kwy with its example apps, in Chrome.
+package examples
+
+import (
+	_ "embed"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"pkg.termer.net/kwy"
+	"pkg.termer.net/kwy/build"
+	mixed "pkg.termer.net/kwy/examples/mixed/app"
+	"pkg.termer.net/kwy/examples/shop/app"
+)
+
+var (
+	//go:embed driver_test.js
+	driver string
+	//go:embed tests_test.js
+	scenarios string
+)
+
+// csp is strict, because pages must not need inline scripts or eval.
+const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'"
+
+func buildAssets(t *testing.T, cfg build.Config) (string, *kwy.Assets) {
+	t.Helper()
+	cfg.Dir = ".."
+	cfg.Out = t.TempDir()
+	assets, err := build.Assets(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Out, assets
+}
+
+func modes(t *testing.T, f func(t *testing.T, development bool)) {
+	for _, development := range []bool{false, true} {
+		t.Run(fmt.Sprintf("development=%t", development), func(t *testing.T) {
+			t.Parallel()
+			f(t, development)
+		})
+	}
+}
+
+func TestServer(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Development: development})
+		a, shop := app.New()
+		var gate sync.RWMutex
+		shop.Delay = func() {
+			gate.RLock()
+			gate.RUnlock()
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/", a.Handler(kwy.Options{Assets: assets, Development: development}))
+		mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
+		mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
+		mux.HandleFunc("GET /@plain", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "plain") })
+		runChrome(t, "server", mux)
+	})
+}
+
+func TestStatic(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Development: development})
+		a, shop := app.New()
+		shop.Delay = func() {}
+		if err := build.Pages(out, a, assets, "/", "/albums/blue", "/albums/kind", "/albums/low"); err != nil {
+			t.Fatal(err)
+		}
+		runChrome(t, "static", http.FileServer(http.Dir(out)))
+	})
+}
+
+func TestBrowser(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Browser: "./examples/friends/browser", Development: development})
+		if err := build.Shell(filepath.Join(out, "index.html"), &kwy.App{}, assets, kwy.P(kwy.Text("Loading…"))); err != nil {
+			t.Fatal(err)
+		}
+		files := http.FileServer(http.Dir(out))
+		runChrome(t, "browser", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(r.URL.Path))); err != nil {
+				r.URL.Path = "/"
+			}
+			files.ServeHTTP(w, r)
+		}))
+	})
+}
+
+func TestMixed(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/mixed/..."}, Browser: "./examples/mixed/browser", Development: development})
+		if err := build.Pages(out, mixed.Pages(), assets, "/", "/about"); err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		files := http.FileServer(http.Dir(out))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			// Both versions can have the same modification time, in seconds.
+			w.Header().Set("Cache-Control", "no-store")
+			files.ServeHTTP(w, r)
+		})
+		mux.HandleFunc("GET /@deploy", func(w http.ResponseWriter, _ *http.Request) {
+			for _, name := range []string{"index.html", "about/index.html"} {
+				name = filepath.Join(out, name)
+				page, _ := os.ReadFile(name)
+				os.WriteFile(name, []byte(strings.Replace(string(page), `.js"></script>`, `.js?new"></script>`, 1)), 0o644)
+			}
+		})
+		runChrome(t, "mixed", mux)
+	})
+}
+
+// runChrome runs a scenario of tests_test.js on a site.
+func runChrome(t *testing.T, scenario string, site http.Handler) {
+	t.Helper()
+	chrome := ""
+	for _, name := range []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"} {
+		if path, err := exec.LookPath(name); err == nil {
+			chrome = path
+			break
+		}
+	}
+	if chrome == "" {
+		t.Skip("Chrome is not installed")
+	}
+	reports := make(chan string, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@test":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, "<!doctype html><body data-test=%q><script type=module>%s\n%s</script>", scenario, scenarios, driver)
+		case "/@report":
+			text, _ := io.ReadAll(r.Body)
+			reports <- string(text)
+		default:
+			w.Header().Set("Content-Security-Policy", csp)
+			site.ServeHTTP(w, r)
+		}
+	}))
+	defer server.CloseClientConnections()
+	cmd := exec.Command(chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+t.TempDir(), server.URL+"/@test")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+		time.Sleep(200 * time.Millisecond) // its other processes still write to the directory
+	}()
+	select {
+	case text := <-reports:
+		count := 0
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, "ok ") {
+				count++
+			}
+		}
+		if i := strings.Index(text, "FAIL"); i >= 0 {
+			t.Errorf("after %d checks: %s", count, text[i:])
+		} else {
+			t.Logf("%d checks passed", count)
+		}
+	case <-time.After(60 * time.Second):
+		t.Error("Chrome did not report anything")
+	}
+}
