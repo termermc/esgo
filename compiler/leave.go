@@ -162,7 +162,7 @@ func (l *lower) rangeFunc(s *ast.RangeStmt, key, value *types.Var, label string)
 // iterator, if JavaScript can loop over its argument directly.
 func (l *lower) nativeRange(s *ast.RangeStmt) *ast.RangeStmt {
 	call, ok := ast.Unparen(s.X).(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 {
+	if !ok || len(call.Args) == 0 {
 		return nil
 	}
 	fn := calledFunc(l.info, call)
@@ -179,8 +179,47 @@ func (l *lower) nativeRange(s *ast.RangeStmt) *ast.RangeStmt {
 			out.Key, out.Value = blank, s.Key
 		}
 	default:
-		return nil
+		list := listFuncs[fn.Pkg().Path()+"."+fn.Name()]
+		if list == "" {
+			return nil
+		}
+		out.X = l.listCall(call, fn, list)
+		if s.Key != nil {
+			out.Key, out.Value = blank, s.Key
+		}
 	}
+	return &out
+}
+
+// listFuncs holds functions of esgo's standard library that return a slice with the
+// values of an iterator.
+var listFuncs = map[string]string{
+	"strings.SplitSeq": "Split", "strings.SplitAfterSeq": "SplitAfter", "strings.FieldsSeq": "Fields",
+	"strings.FieldsFuncSeq": "FieldsFunc", "strings.Lines": "lines", "slices.Chunk": "chunk",
+}
+
+// listCall returns a call of the function in listFuncs with the arguments of call.
+func (l *lower) listCall(call *ast.CallExpr, fn *types.Func, name string) ast.Expr {
+	id := &ast.Ident{NamePos: call.Pos(), Name: name}
+	l.info.Uses[id] = l.sources[fn.Pkg().Path()].types.Scope().Lookup(name)
+	// Its parameters and type parameters are the same.
+	sig := l.info.TypeOf(call.Fun).(*types.Signature)
+	yield := core(sig.Results().At(0).Type()).(*types.Signature).Params().At(0).Type().Underlying().(*types.Signature)
+	result := types.NewSlice(yield.Params().At(0).Type())
+	l.info.Types[id] = types.TypeAndValue{Type: types.NewSignatureType(nil, nil, nil, sig.Params(), types.NewTuple(types.NewVar(call.Pos(), nil, "", result)), false)}
+	var from *ast.Ident
+	switch f := withoutTypeArgs(l.info, call.Fun).(type) {
+	case *ast.Ident:
+		from = f
+	case *ast.SelectorExpr:
+		from = f.Sel
+	}
+	if in, ok := l.info.Instances[from]; ok {
+		l.info.Instances[id] = in
+	}
+	out := *call
+	out.Fun = id
+	l.info.Types[&out] = types.TypeAndValue{Type: result}
 	return &out
 }
 

@@ -104,13 +104,56 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 // specialCall handles standard functions that need compile-time information.
 func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) {
 	switch fn.Pkg().Path() + "." + fn.Name() {
-	case "strings.Split", "strings.ReplaceAll":
-		// An empty separator means every character, which JavaScript splits
-		// differently.
-		v := l.info.Types[call.Args[1]].Value
-		if v == nil || v.Kind() != constant.String || constant.StringVal(v) == "" {
-			return l.unsupported(call, displayName(l.src, fn)+" with a separator that is empty or not constant"), true
+	case "strings.Split":
+		sep, ok := l.constString(call.Args[1])
+		if ok && sep == "" {
+			return &ir.Array{Elems: []ir.Expr{&ir.Spread{X: l.expr(call.Args[0])}}}, true
+		} else if ok {
+			return callMember(l.expr(call.Args[0]), "split", l.expr(call.Args[1])), true
 		}
+	case "strings.Replace", "strings.ReplaceAll":
+		n := int64(-1)
+		if len(call.Args) == 4 {
+			v := l.info.Types[call.Args[3]].Value
+			if v == nil {
+				break
+			}
+			n, _ = constant.Int64Val(constant.ToInt(v))
+		}
+		old, ok := l.constString(call.Args[1])
+		if !ok || old == "" || n >= 0 && n != 1 {
+			break
+		}
+		// JavaScript gives $ a special meaning in the new text.
+		by, isConst := l.constString(call.Args[2])
+		simple := isConst && !strings.Contains(by, "$")
+		if !simple && n == 1 {
+			break
+		}
+		x, from, to := l.expr(call.Args[0]), l.expr(call.Args[1]), l.expr(call.Args[2])
+		switch {
+		case !simple:
+			return callMember(callMember(x, "split", from), "join", to), true
+		case n == 1:
+			return callMember(x, "replace", from, to), true
+		}
+		return callMember(x, "replaceAll", from, to), true
+	case "slices.Replace":
+		s, ok := core(l.info.TypeOf(call)).(*types.Slice)
+		if !ok || l.copied(s.Elem()) || typeParam(s.Elem()) != nil || !l.stable(call.Args[1]) {
+			break
+		}
+		l.checkSubsliceArgs(call, fn, 0)
+		x, i, j := l.expr(call.Args[0]), l.expr(call.Args[1]), l.expr(call.Args[2])
+		args := []ir.Expr{i, simplify(&ir.Binary{Op: "-", X: j, Y: l.expr(call.Args[1])}).(ir.Expr)}
+		for k, a := range call.Args[3:] {
+			if call.Ellipsis.IsValid() && k == len(call.Args)-4 {
+				args = append(args, &ir.Spread{X: l.expr(a)})
+			} else {
+				args = append(args, l.store(a, s.Elem()))
+			}
+		}
+		return callMember(x, "toSpliced", args...), true
 	case "errors.AsType":
 		if x := l.errorsAsType(call); x != nil {
 			return x, true
@@ -147,6 +190,19 @@ func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) 
 		}
 	}
 	return nil, false
+}
+
+// constString returns the value of a constant string.
+func (l *lower) constString(e ast.Expr) (string, bool) {
+	v := l.info.Types[e].Value
+	if v == nil || v.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(v), true
+}
+
+func callMember(x ir.Expr, name string, args ...ir.Expr) ir.Expr {
+	return &ir.Call{Fun: &ir.Member{X: x, Name: name}, Args: args}
 }
 
 // copyElems copies a slice of structs or arrays.
@@ -454,7 +510,7 @@ func isTuple(t types.Type) bool {
 var stdWrites = map[string]bool{
 	"slices.Sort": true, "slices.SortFunc": true, "slices.SortStableFunc": true, "slices.Reverse": true,
 	"sort.Ints": true, "sort.Strings": true, "sort.Float64s": true, "sort.Slice": true, "sort.SliceStable": true,
-	"slices.Delete": true, "slices.Insert": true,
+	"slices.Delete": true, "slices.Insert": true, "slices.Replace": true,
 }
 
 // checkSubsliceArgs reports subslices that are passed to functions that write to

@@ -2,13 +2,75 @@
 package strings
 
 import (
+	"cmp"
+	"iter"
+	"slices"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
 )
 
+// The compiler writes simple calls of Split, Replace, and ReplaceAll as JavaScript.
+
+func Split(s, sep string) []string {
+	if sep == "" {
+		return meta.As[[]string](js.Global().Get("Array").Call("from", s)) // not in half characters
+	}
+	return meta.As[[]string](js.ValueOf(s).Call("split", sep))
+}
+
+// limit joins the last parts, so that at most n are left if n is positive.
+func limit(parts []string, n int, sep string) []string {
+	if n <= 0 || n >= len(parts) {
+		return parts
+	}
+	return append(parts[:n-1], Join(parts[n-1:], sep))
+}
+
+func SplitN(s, sep string, n int) []string {
+	if n == 0 {
+		return nil
+	}
+	return limit(Split(s, sep), n, sep)
+}
+
+func SplitAfterN(s, sep string, n int) []string {
+	parts := SplitN(s, sep, n)
+	for i := range len(parts) - 1 {
+		parts[i] += sep
+	}
+	return parts
+}
+
+func SplitAfter(s, sep string) []string { return SplitAfterN(s, sep, -1) }
+
+func lines(s string) []string {
+	m := js.ValueOf(s).Call("match", js.Global().Get("RegExp").New(`[^\n]*\n|[^\n]+`, "g"))
+	if m.IsNull() {
+		return nil
+	}
+	return meta.As[[]string](m)
+}
+
+// Loops use the function that returns a slice instead of these. See nativeRange.
+
+func SplitSeq(s, sep string) iter.Seq[string] { return slices.Values(Split(s, sep)) }
+
+func SplitAfterSeq(s, sep string) iter.Seq[string] { return slices.Values(SplitAfter(s, sep)) }
+
+func FieldsSeq(s string) iter.Seq[string] { return slices.Values(Fields(s)) }
+
+func FieldsFuncSeq(s string, f func(rune) bool) iter.Seq[string] {
+	return slices.Values(FieldsFunc(s, f))
+}
+
+func Lines(s string) iter.Seq[string] { return slices.Values(lines(s)) }
+
 //js:inline
-func Split(s, sep string) []string { return meta.As[[]string](js.ValueOf(s).Call("split", sep)) }
+func Clone(s string) string { return s }
+
+//js:inline
+func Compare(a, b string) int { return cmp.Compare(a, b) }
 
 //js:inline
 func Join(elems []string, sep string) string { return js.ValueOf(elems).Call("join", sep).String() }
@@ -40,9 +102,24 @@ func TrimSpace(s string) string { return js.ValueOf(s).Call("trim").String() }
 //js:inline
 func Repeat(s string, count int) string { return js.ValueOf(s).Call("repeat", count).String() }
 
+// ToTitle is wrong for a few letters, such as the single character for dž.
+//
 //js:inline
-func ReplaceAll(s, old, new string) string {
-	return js.ValueOf(s).Call("split", old).Call("join", new).String()
+func ToTitle(s string) string { return ToUpper(s) }
+
+func Replace(s, old, new string, n int) string {
+	parts := Split(s, old)
+	if old == "" {
+		parts = append(append([]string{""}, parts...), "") // also at both ends
+	}
+	return Join(limit(parts, n+1, old), new)
+}
+
+func ReplaceAll(s, old, new string) string { return Replace(s, old, new, -1) }
+
+func ToValidUTF8(s, replacement string) string {
+	half := js.Global().Get("RegExp").New(`[\ud800-\udfff]+`, "gu")
+	return js.ValueOf(s).Call("replace", half, func() string { return replacement }).String()
 }
 
 func TrimPrefix(s, prefix string) string {
@@ -80,6 +157,13 @@ func Cut(s, sep string) (before, after string, found bool) {
 	return s, "", false
 }
 
+func CutLast(s, sep string) (before, after string, found bool) {
+	if i := LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
+}
+
 func EqualFold(s, t string) bool { return ToLower(s) == ToLower(t) }
 
 func Count(s, substr string) int {
@@ -93,11 +177,18 @@ func Count(s, substr string) int {
 	return len(meta.As[[]string](js.ValueOf(s).Call("split", substr))) - 1
 }
 
-func Fields(s string) []string {
+func isSpace(r rune) bool {
+	return r == ' ' || r >= '\t' && r <= '\r' || r == 0x85 || r == 0xa0 ||
+		r >= 0x1680 && (r == 0x1680 || r >= 0x2000 && r <= 0x200a || r == 0x2028 || r == 0x2029 || r == 0x202f || r == 0x205f || r == 0x3000)
+}
+
+func Fields(s string) []string { return FieldsFunc(s, isSpace) }
+
+func FieldsFunc(s string, f func(rune) bool) []string {
 	var out []string
 	word := ""
 	for _, r := range s {
-		if r == ' ' || r >= '\t' && r <= '\r' || r == 0x85 || r == 0xa0 {
+		if f(r) {
 			if word != "" {
 				out = append(out, word)
 				word = ""
@@ -175,6 +266,23 @@ func IndexFunc(s string, f func(rune) bool) int {
 		}
 	}
 	return -1
+}
+
+//js:inline
+func ContainsFunc(s string, f func(rune) bool) bool { return IndexFunc(s, f) >= 0 }
+
+func LastIndexFunc(s string, f func(rune) bool) int {
+	last := -1
+	for i, r := range s {
+		if f(r) {
+			last = i
+		}
+	}
+	return last
+}
+
+func LastIndexAny(s, chars string) int {
+	return LastIndexFunc(s, func(r rune) bool { return ContainsRune(chars, r) })
 }
 
 func Map(mapping func(rune) rune, s string) string {

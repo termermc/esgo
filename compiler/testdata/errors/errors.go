@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,11 +40,8 @@ func waitsInLoop(seq func(func(int) bool), c chan int) {
 	}
 }
 
-func chars(s, sep string) {
-	strings.Split(s, "")            // want "strings.Split with a separator that is empty or not constant is not supported yet"
-	strings.Split(s, sep)           // want "strings.Split with a separator that is empty or not constant is not supported yet"
-	strings.ReplaceAll(s, sep, "x") // want "strings.ReplaceAll with a separator that is empty or not constant is not supported yet"
-	strings.Title(s)                // want "strings.Title is not supported by esgo"
+func chars(s string) {
+	strings.Title(s) // want "strings.Title is not supported by esgo"
 }
 
 func forms(p *Ptr, v Value) {
@@ -140,6 +138,11 @@ func subslices(s []int, f func([]int)) {
 	f(s[1:])              // want "cannot tell whether this call writes to subslice; use slices.Clone"
 	copy(s[1:], []int{1}) // want "copy writes to subslice; use slices.Clone"
 	s[1:][0] = 1          // want "write through subslice; use slices.Clone"
+	for part := range slices.Chunk(s, 2) {
+		part[0] = 1     // want "write through subslice part; use slices.Clone"
+		writesToo(part) // want "writesToo writes to subslice part; use slices.Clone"
+	}
+	writesToo(slices.Replace(s[1:], 0, 1, 2)) // want "slices.Replace writes to subslice; use slices.Clone"
 }
 
 //js:inline

@@ -226,8 +226,17 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 			}
 		}
 	case *ast.RangeStmt:
+		call, _ := ast.Unparen(n.X).(*ast.CallExpr)
+		chunks := false
+		if call != nil {
+			fn := calledFunc(a.info, call)
+			chunks = fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && fn.Name() == "Chunk"
+		}
 		for _, e := range []ast.Expr{n.Key, n.Value} {
 			if id, ok := e.(*ast.Ident); ok {
+				if v, ok := a.info.ObjectOf(id).(*types.Var); ok && chunks {
+					a.get(v).subslice = true
+				}
 				if v, ok := a.info.Defs[id].(*types.Var); ok {
 					a.stack = append(a.stack, n)
 					a.get(v).decl = a.here(id)

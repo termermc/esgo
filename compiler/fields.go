@@ -272,12 +272,17 @@ var usesArgOnce = map[string]bool{
 	"strings.Join": true, "slices.Clone": true, "slices.Contains": true, "slices.ContainsFunc": true, "slices.Index": true,
 	"slices.IndexFunc": true, "slices.Reverse": true, "slices.Sort": true, "slices.SortFunc": true, "slices.SortStableFunc": true,
 	"slices.Equal": true, "slices.Concat": true, "slices.Max": true, "slices.Min": true, "slices.Compact": true, "slices.DeleteFunc": true,
+	"slices.EqualFunc": true, "slices.Compare": true, "slices.CompareFunc": true, "slices.CompactFunc": true, "slices.MaxFunc": true,
+	"slices.MinFunc": true, "slices.IsSorted": true, "slices.IsSortedFunc": true, "slices.BinarySearch": true, "slices.BinarySearchFunc": true,
+	"slices.Repeat": true, "slices.AppendSeq": true,
 }
 
 // returnsNew holds functions that return a new slice.
 var returnsNew = map[string]bool{
 	"slices.Clone": true, "slices.Concat": true, "slices.Collect": true, "slices.Sorted": true, "slices.SortedFunc": true,
 	"slices.Compact": true, "slices.DeleteFunc": true, "strings.Split": true, "strings.Fields": true,
+	"slices.CompactFunc": true, "slices.Repeat": true, "slices.SortedStableFunc": true, "slices.AppendSeq": true,
+	"strings.SplitN": true, "strings.SplitAfter": true, "strings.SplitAfterN": true, "strings.FieldsFunc": true,
 }
 
 // borrows reports whether a function of the package only uses parameter i while

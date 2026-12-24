@@ -429,7 +429,9 @@ func Split(s, sep string) []string {
 **Proposed.**
 
 - User code is type-checked against the real standard library, then compiled against esgo's version of each package. Using something that esgo's version lacks is an error that names it.
-- `strings.Split` and `strings.ReplaceAll` need a separator that is constant and not empty.
+- Simple calls of `strings` functions become JavaScript methods, such as `s.split(",")` and `s.replaceAll("a", "b")`. This needs constant arguments, since an empty separator splits half characters in JavaScript, and `$` has a special meaning in replacements. Other calls use a function.
+- A loop over `strings.SplitSeq`, `strings.Lines`, `slices.Chunk`, and similar iterators creates a whole array first, and becomes `for…of`.
+- `strings.Reader`, `strings.Replacer`, `strings.Title`, and the functions for `unicode.SpecialCase` are not supported.
 - `json.Unmarshal` only accepts a pointer to a named struct, or to a type parameter that is one. The compiler generates a decoder for the type, and passes it to generic functions as a hidden argument. It does not check that JSON values have the right type, and it matches field names by exact case.
 - `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
 - Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, or `[]byte` yet.
