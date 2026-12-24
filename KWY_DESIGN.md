@@ -299,6 +299,12 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 - **Decided.** Navigation uses the [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) of the browser's Navigation API, and only falls back to something else without it.
 - **Decided.** The fallback is a separate file, which only browsers that need it load. Until it is there, or if it does not load, links and forms load pages fully.
 - The fallback handles `click`, `submit`, and `popstate` events, and changes the address with the History API. It restores scroll positions and focus itself, but cannot show the browser's loading indicator. It is also used if events have no `sourceElement`, since `Target` and `FullLoad` need it.
+- Links to files, such as images and PDFs, need `FullLoad()`, or the `download` attribute if the browser should save them. Otherwise the file is requested twice: only the response tells the runtime that it is not a page, and then the browser loads it again.
+
+```go
+A(Href("/files/report.pdf"), FullLoad(), Text("Report"))
+```
+
 - The handler rejects forms from other sites, using `http.CrossOriginProtection`. `Options.TrustedOrigins` has exceptions.
 - The handler rejects forms that are larger than `Options.MaxForm`, with the status 413. The default is 10 MB, including files.
 - A path that only has a route for another method gets the status 405 and an `Allow` header, and not `NotFound`.
@@ -630,8 +636,8 @@ Large, and each needs a design first:
 
 To document for apps:
 
-- [ ] Links to files need `FullLoad`. Otherwise the file is requested twice, since only the response tells that it is not a page.
-- [ ] An app that runs its own executable again, such as for a sandbox, must handle that in an `init` function with `kwy dev`, because the command generates `main`.
+- [x] Links to files need `FullLoad`, see [navigation](#navigation).
+- [x] Apps that run their own executable again need an `init` function with `kwy dev`, see [development](#development).
 
 ## Development
 
@@ -663,6 +669,7 @@ func (s *Server) Close() error                            // optional
 - Then open pages load their content again. Islands, inputs, and children of islands keep their state, as with `FrameHandle.Reload`. The head changes too, and style sheets that are files of the server load again. A page that is the response to a form stays, since loading it again would send the form again.
 - Errors from both compilers are on the page, and so is the output of a server that does not start.
 - State in the server's memory is lost when it restarts.
+- The command generates `main`, so the app's own does not run. An app that starts its own executable again, such as for a sandbox, must check for that in an `init` function, which does its work and then calls `os.Exit`. This also works in production. With `-yaegi`, it must be in a package that does not use Kwy, so that it is compiled.
 - The proxy adds `'unsafe-eval'` to the site's `Content-Security-Policy`.
 - It watches Go files, the files that they embed, and `go.mod`, in all modules that are not from the module cache. It does not notice other files, such as style sheets that the server reads from a directory.
 - New servers are ready after 0.3 s in `shop`. With twice the code of a large app (450,000 lines), it takes 1 s after an edit to a server package, 1.4 s for a typical package with components, and 13 s for one that all of them use. Code for the browser arrives after 90 to 190 ms meanwhile, or 60 to 70 ms if nothing else is compiling.

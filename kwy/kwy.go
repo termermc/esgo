@@ -270,7 +270,8 @@ func Unsent(items ...Item) Node {
 	return n
 }
 
-// FullLoad makes the browser follow a link or submit a form without Kwy.
+// FullLoad makes the browser follow a link or submit a form without Kwy. Links to files
+// need it, because the file is requested twice otherwise.
 //
 //js:readonly
 func FullLoad() Item { return attr{"data-full-load", ""} }
