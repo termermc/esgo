@@ -142,6 +142,46 @@ func TestIslandHTML(t *testing.T) {
 	}
 }
 
+func unsafe(h *Handle[boxProps]) Render {
+	return func() Node { return UnsafeHTML(h.Props().Text) }
+}
+
+func TestUnsafeHTML(t *testing.T) {
+	html := ""
+	a := &App{OnError: func(error) {}}
+	a.Get("/", func(c *Context) (Node, error) { return P(UnsafeHTML(html)), nil })
+	a.Get("/island", func(c *Context) (Node, error) {
+		return Island(box, boxProps{}, Component(unsafe, boxProps{Text: html})), nil
+	})
+	a.Get("/inside", func(c *Context) (Node, error) { return Island(unsafeBox, boxProps{Text: html}), nil })
+	assets := testAssets(t)
+	assets.islands["pkg.termer.net/kwy.unsafeBox"] = assetFile{File: "t.js", ID: "t_1"}
+	frame := func(r *http.Request) { r.Header.Set(requestHeader, "frame") }
+	for _, development := range []bool{false, true} {
+		h := a.Handler(Options{Assets: assets, Development: development})
+		html = "<b title='x'>a &amp; b</b><!-- c -->"
+		if got, want := body(get(t, h, "/", frame)), "<p>"+html+"</p>"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		if got := body(get(t, h, "/inside", frame)); !strings.Contains(got, "<div><!--[h-->"+html+"<!--]--></div>") {
+			t.Errorf("in an island: %q", got)
+		}
+		if got := body(get(t, h, "/island", frame)); !strings.Contains(got, "<!--[s-->"+html+"<!--]-->") {
+			t.Errorf("in children of an island: %q", got)
+		}
+		for _, html = range []string{"<i>x</i><!--]-->", "<i>x</i><!--[s-->"} {
+			res := get(t, h, "/", frame)
+			if got := body(res); strings.Contains(got, "<i>") || (res.StatusCode == 500) != development {
+				t.Errorf("%q: status %d, %q", html, res.StatusCode, got)
+			}
+		}
+	}
+}
+
+func unsafeBox(h *Handle[boxProps]) Render {
+	return func() Node { return Div(UnsafeHTML(h.Props().Text)) }
+}
+
 func TestFrames(t *testing.T) {
 	var mu sync.Mutex
 	var reported []error

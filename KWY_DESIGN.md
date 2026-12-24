@@ -26,7 +26,7 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 | `kwy/dom` | Typed browser APIs that shared components can mention. |
 | `kwy/build` | Compiles islands and browser programs, and writes static pages. Apps call it from a small Go program, so there is no configuration format. |
 
-`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), pages with different style sheets (`styles`), and `forms`.
+`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), pages with different style sheets (`styles`), HTML from elsewhere (`unsafe`), and `forms`.
 
 ## Components
 
@@ -127,6 +127,18 @@ Island(chart.Chart, props, WhenVisible)
 
 **Proposed.** Nodes given to an island after its props stay HTML. The island decides where they go with `Handle.Children`, and can show and hide them. The browser never gets the code or the data that made them, unlike in Remix, which sends such content a second time as JSON. They can contain other islands, which keep their state while hidden. An island can only show its children once at a time.
 
+## Unsafe HTML
+
+**Proposed.** `UnsafeHTML(html)` is a node for HTML that something else made, such as a renderer for Markdown or BBCode.
+
+- It is used as it is. The name says that whoever calls it is responsible for it: what users wrote must be escaped or sanitized before. The check for `javascript:` URLs does not apply either.
+- Elements in it must be closed. A missing or additional end tag breaks the page around it. This is not checked, because that would need an HTML parser on the server.
+- Comments that look like Kwy's marks are a mistake, and the HTML is left out.
+- It works in components in the browser too. If it changes there, it is compared with what is there, like new HTML for a frame. It is only parsed there if it changes or is new, and not when an island starts.
+- In an island, it has marks around it, since its number of nodes is not known. Outside of islands it has none.
+- Its classes do not load style sheets, because nothing looks for them. An element around it needs a class of the sheet.
+- Scripts in it only run on a page that loads fully, as with all HTML from Kwy.
+
 ## Mixins
 
 **Decided.** Kwy needs mixins, as in Remix: behavior that is attached to an element, whose HTML comes from the server and is not rendered again in the browser. Remix's tabs, menus, popovers, and tooltips are made of them. An island for such things has code for rendering HTML that is already there.
@@ -202,6 +214,7 @@ If the new HTML is from a version of the app with another runtime or island code
 <!--[i WHEN URL ID KEY PROPS-->…<!--]--> island
 <!--[s-->…<!--]-->                       children of an island
 <!--[c-->…<!--]-->                       content of a page, inside the layout
+<!--[h-->…<!--]-->                       unsafe HTML in an island
 ```
 
 `STATE` is `ok`, `wait`, `load`, or `lazy`, or the HTTP status of content that is not a success. Frames that follow the page are in templates:
@@ -549,6 +562,34 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 5. Links that load early, announcing pages, random tests, and the helper for testing components.
 6. Typed server functions, after their design.
 
+### Gaps for server-rendered sites
+
+**Proposed.** A comparison with a site that is mostly rendered on a server, with user-written posts, comments, uploads, and a rich text editor, found these. They are ordered by how large the change is, except that unsafe HTML came first, because such a site is not possible without it. The two bugs are next.
+
+Small:
+
+- [ ] An option for trusted origins, for `http.CrossOriginProtection`. A proxy can change the `Host`, and older browsers only send `Origin`.
+- [ ] **Bug:** the content of `<noscript>` becomes real elements after following a link, and in islands. Its frames load, and its inputs are sent with the form.
+- [ ] `form.Date`, with rules for the earliest and latest day. **Open:** the type of its value. A year, month, and day without a time zone would be enough.
+
+Medium:
+
+- [x] [Unsafe HTML](#unsafe-html). **Built.**
+- [ ] **Bug:** a redirect to a URL with a fragment, such as `/posts/1#comment-5`, loses the fragment, because `fetch` hides it. If it goes to the page that is open, that must still load again.
+- [ ] Elements for the `<head>` of one page, which also change during navigation.
+- [ ] A wider `dom` package: dialogs, timers, requests, progress of uploads, and custom events. Added when an island needs it.
+
+Large, and each needs a design first:
+
+- [ ] Islands that are a control of a form outside of them, such as an editor. They must know when the form is sent or emptied, be able to hold it back, and get a new value from the server.
+- [ ] Files in forms. See [open questions](#open-questions).
+- [ ] [Mixins](#mixins).
+
+To document for apps:
+
+- [ ] Links to files need `FullLoad`. Otherwise the file is requested twice, since only the response tells that it is not a page.
+- [ ] An app that runs its own executable again, such as for a sandbox, must handle that in an `init` function with `kwy dev`, because the command generates `main`.
+
 ## Development
 
 **Built:** code that runs in the browser changes on open pages, without loading them again.
@@ -630,7 +671,7 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,100 |
+| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,300 |
 | Fallback for browsers without the Navigation API, which only they load | 1,400 |
 | Each small island, besides code it shares with others | 200 |
 | All of `friends`, which has no server, without the fallback | 14,900 |

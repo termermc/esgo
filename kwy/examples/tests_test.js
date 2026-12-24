@@ -183,6 +183,36 @@ const tests = {
     await until("submit buttons work before the island starts", () => path().startsWith("/?q="))
   },
 
+  async unsafe() {
+    await open("/")
+    check("on the server", $("#post b").textContent === "Post 1" && $("#post").innerHTML === "<b>Post 1</b> &amp; <i>more</i>")
+    const old = $("#preview details")
+    old.open = true
+    await until("the island started", () => $("[data-started]"))
+    button("Late").click()
+    await until("a click on its button starts an island", () => text("#late") === "Late1")
+    button("Next").click()
+    await until("it changes in the browser", () => text("#preview b") === "Version 1")
+    check("in place", $("#preview details") === old && old.open)
+    check("next to other nodes", text("#preview") === "Before Version 1TextAfter")
+    check("in a table", text("#rows tr:nth-child(2) td") === "1" && all("#rows tr").length === 3)
+    check("in an image", $("svg circle").namespaceURI === "http://www.w3.org/2000/svg" && $("svg circle").getAttribute("r") === "1")
+    button("Next").click()
+    await until("again", () => text("#preview b") === "Version 2" && $("svg circle").getAttribute("r") === "2")
+    check("without copies", all("#preview details").length === 1 && all("#rows tr").length === 3 && all("circle").length === 1)
+    button("Hide").click()
+    await until("it goes away", () => text("#preview") === "Before After" && all("#rows tr").length === 2)
+    button("Hide").click()
+    await until("and comes back", () => text("#preview") === "Before Version 2TextAfter" && text("#rows tr:nth-child(2) td") === "2")
+    button("Bad").click()
+    await until("marks are reported", () => errors.some((e) => e.includes("unsafe HTML")))
+    check("and left out", text("#preview") === "Before After")
+    errors.length = 0
+    $("#next").click()
+    await until("a link changes it", () => text("#post b") === "Post 2" && path() === "/?id=2")
+    check("and the island stays", text("#preview") === "Before After")
+  },
+
   async failures() {
     const expect = async (name, message) => {
       await until("reported: " + name, () => errors.some((e) => e.includes(message)))

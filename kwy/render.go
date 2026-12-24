@@ -23,6 +23,7 @@ import (
 //	<!--[i WHEN URL ID KEY JSON-->   an island and its props
 //	<!--[s-->                        children of an island
 //	<!--[c-->                        a page's content, inside the layout
+//	<!--[h-->                        UnsafeHTML in an island
 //
 // STATE is ok if the content is there, wait if a template with the ID follows,
 // load if the browser must load it, and lazy if it must do so once visible. If the
@@ -128,6 +129,9 @@ func (r *renderer) write(n Node) {
 	case n.tag == textTag:
 		r.b.WriteString(html.EscapeString(n.text))
 		return
+	case n.tag == htmlTag:
+		r.unsafe(n.text)
+		return
 	case n.tag != "":
 		r.element(n)
 		return
@@ -135,6 +139,18 @@ func (r *renderer) write(n Node) {
 	for _, kid := range n.kids {
 		r.write(kid)
 	}
+}
+
+func (r *renderer) unsafe(html string) {
+	if hasMarks(html) {
+		r.problem(errMarks)
+		html = ""
+	}
+	if r.island {
+		// The component must know where it ends.
+		html = mark("h") + html + endMark
+	}
+	r.b.WriteString(html)
 }
 
 func (r *renderer) element(n Node) {

@@ -81,6 +81,7 @@ const (
 	textTag  = "#text"
 	frameTag = "#frame"
 	slotTag  = "#slot"
+	htmlTag  = "#html"
 )
 
 func (n Node) add(to *Node) { meta.Push(&to.kids, n) }

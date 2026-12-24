@@ -26,6 +26,7 @@ import (
 	"pkg.termer.net/kwy/examples/shop/app"
 	styles "pkg.termer.net/kwy/examples/styles/app"
 	"pkg.termer.net/kwy/examples/styles/client"
+	unsafe "pkg.termer.net/kwy/examples/unsafe/app"
 )
 
 var (
@@ -84,6 +85,14 @@ func TestEarly(t *testing.T) {
 		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/early/..."}, Development: development})
 		site := early.New().Handler(kwy.Options{Assets: assets, Development: development})
 		runChrome(t, "early", func(*testing.T) http.Handler { return site })
+	})
+}
+
+func TestUnsafe(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/unsafe/..."}, Development: development})
+		site := unsafe.New().Handler(kwy.Options{Assets: assets, Development: development})
+		runChrome(t, "unsafe", func(*testing.T) http.Handler { return site })
 	})
 }
 

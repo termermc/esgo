@@ -5,6 +5,7 @@ package kwy
 import (
 	"context"
 	"errors"
+	"strings"
 	"syscall/js"
 	"time"
 
@@ -265,6 +266,8 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 	case n.tag == textTag:
 		m.el = p.text(n.text)
 		p.put(m.el)
+	case n.tag == htmlTag:
+		p.addHTML(m)
 	default:
 		el := p.next
 		reuse := p.hydrate && !el.Equal(p.end) && el.Get("localName").Equal(js.ValueOf(n.tag))
@@ -290,6 +293,39 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 		}
 	}
 	return m
+}
+
+// addHTML puts UnsafeHTML on the page.
+func (p *place) addHTML(m *mounted) {
+	if p.hydrate && !p.next.Equal(p.end) && marked(p.next, "h") {
+		m.el, m.last = p.next, endOf(p.next)
+		p.next = m.last.Get("nextSibling")
+		return
+	}
+	m.el, m.last = newComment("[h"), newComment("]")
+	p.put(m.el)
+	p.put(m.last)
+	p.fillHTML(m)
+}
+
+// fillHTML changes the DOM nodes of UnsafeHTML to its current text.
+func (p *place) fillHTML(m *mounted) {
+	text := m.node.text
+	if hasMarks(text) {
+		logError(errMarks)
+		text = ""
+	}
+	// What HTML means depends on the element that it is in, such as for <tr>. An island
+	// can also be in a fragment, or in an element with its own code.
+	from := document().Call("createElement", "template")
+	if name := p.parent.Get("localName"); exists(name) && !strings.Contains(name.String(), "-") {
+		from = document().Call("createElementNS", p.parent.Get("namespaceURI"), name)
+	}
+	from.Set("innerHTML", text)
+	if content := from.Get("content"); exists(content) {
+		from = content
+	}
+	morph(p.parent, m.el.Get("nextSibling"), m.last, from.Get("firstChild"), js.Null())
 }
 
 func (p *place) create(tag string) js.Value {
@@ -363,6 +399,11 @@ func (p *place) change(m *mounted, n Node) {
 			m.el.Set("data", n.text)
 		}
 		p.put(m.el)
+	case n.tag == htmlTag:
+		p.putRange(m.el, m.last)
+		if n.text != old.text {
+			p.fillHTML(m)
+		}
 	default:
 		m.listen(n.events)
 		if n.tag != "textarea" || len(n.kids) > 0 {

@@ -1,5 +1,10 @@
 package kwy
 
+import (
+	"errors"
+	"strings"
+)
+
 // Group returns nodes without an element around them.
 //
 //js:readonly
@@ -9,6 +14,25 @@ func Group(kids ...Node) Node { return Node{kids: kids} }
 //
 //js:readonly
 func Text(s string) Node { return Node{tag: textTag, text: s} }
+
+// UnsafeHTML returns HTML that is used as it is, such as the output of a Markdown
+// renderer. Kwy does not check it, so it must never contain what a user wrote, unless
+// that was escaped or sanitized. This includes URLs that run scripts.
+//
+// All elements in it must be closed, or the page around it breaks. Style sheets of
+// package css only load for classes outside of it. Scripts in it only run if they are in
+// the HTML of a page that loads fully.
+//
+//js:readonly
+func UnsafeHTML(html string) Node { return Node{tag: htmlTag, text: html} }
+
+var errMarks = errors.New("unsafe HTML must not contain comments that start with [ or ], so it was left out")
+
+// hasMarks reports whether HTML has comments that could be mistaken for those that mark
+// the parts of a page.
+func hasMarks(html string) bool {
+	return strings.Contains(html, "<!--[") || strings.Contains(html, "<!--]")
+}
 
 // Attr returns an attribute.
 //

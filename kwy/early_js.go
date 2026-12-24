@@ -47,13 +47,13 @@ func islandAround(n js.Value) *IslandRoot {
 			if data == "]" {
 				depth++
 			} else if isMark(data) {
-				if depth == 0 {
+				if depth == 0 && !marked(s, "h") {
 					if is := s.Get("$part"); marked(s, "i") && !is.IsUndefined() {
 						return asIsland(is)
 					}
 					return nil // content of a frame or slot
 				}
-				depth--
+				depth = max(0, depth-1)
 			}
 		}
 	}
