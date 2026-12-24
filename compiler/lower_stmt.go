@@ -1,10 +1,12 @@
 package compiler
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -441,35 +443,42 @@ func (l *lower) checkWrite(e ast.Expr) {
 
 // recordParamWrite notes that a function writes to a slice parameter.
 func (l *lower) recordParamWrite(e ast.Expr) {
-	id, ok := ast.Unparen(e).(*ast.Ident)
-	if !ok {
-		return
+	if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+		v, _ := l.info.ObjectOf(id).(*types.Var)
+		for ctx := l.fn; ctx != nil && v != nil; ctx = ctx.parent {
+			if i, ok := ctx.params[v]; ok {
+				l.setInt(ctx.facts.WritesParam, i)
+				return
+			}
+		}
 	}
-	v, _ := l.info.ObjectOf(id).(*types.Var)
-	for ctx := l.fn; ctx != nil && v != nil; ctx = ctx.parent {
-		if i, ok := ctx.params[v]; ok {
+	// It could have the parameter's value.
+	ctx := l.fn
+	for ctx != nil && ctx.parent != nil {
+		ctx = ctx.parent
+	}
+	for i, same := 0, l.parts.value(e).same; ctx != nil && i < receiverBit; i++ {
+		if same&(1<<i) != 0 {
 			l.setInt(ctx.facts.WritesParam, i)
-			return
 		}
 	}
 }
 
-// subslice reports whether e shares its elements with a larger slice in Go, but
-// not in JavaScript. It also returns the variable's name, after a space.
+// subslice reports whether e could share its elements with another slice in Go,
+// but not in JavaScript. It also returns text for an error, after a space.
 func (l *lower) subslice(e ast.Expr) (string, bool) {
-	switch e := ast.Unparen(e).(type) {
-	case *ast.Ident:
-		if v, ok := l.info.ObjectOf(e).(*types.Var); ok {
-			if vi := l.vars[v]; vi != nil && vi.subslice {
-				return " " + v.Name(), true
-			}
-		}
-	case *ast.SliceExpr:
-		if t := l.info.TypeOf(e.X); t != nil && !isString(t) {
-			return "", true
-		}
+	v := l.parts.value(e)
+	if v.at&1 == 0 && v.of == 0 {
+		return "", false
 	}
-	return "", false
+	switch e := ast.Unparen(e).(type) {
+	case *ast.SliceExpr, *ast.CallExpr:
+		return "", true
+	case *ast.Ident:
+		return " " + e.Name, true
+	}
+	from := l.fset.Position(v.pos)
+	return fmt.Sprintf(" %s (from %s:%d)", types.ExprString(e), filepath.Base(from.Filename), from.Line), true
 }
 
 // foreignVar returns the name of the package whose variable e is part of, if it

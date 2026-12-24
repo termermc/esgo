@@ -31,6 +31,7 @@ type lower struct {
 	tasks     map[*types.Var]bool // parameters that can be async functions
 	byteElems map[*types.Var]bool // bytes that come from a slice or array
 	fields    *fieldInfo
+	parts     *partInfo
 	notNull   map[*types.Var]bool  // maps that are never nil
 	held      map[ast.Expr]ir.Expr // expressions that were already evaluated
 	fn        *funcCtx
@@ -100,6 +101,7 @@ func (l *lower) unsupported(n ast.Node, what string) ir.Expr {
 func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error) {
 	vars := analyzeVars(s.info, s.files)
 	fields := analyzeFields(s, vars)
+	parts := p.analyzeSubslices(s, fields)
 	a := &lower{program: p, src: s, info: s.info, vars: vars, fields: fields}
 	a.analyzeEffects()
 	a.analyzeTasks()
@@ -109,7 +111,7 @@ func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error
 		}
 		diags := len(p.diags)
 		l := &lower{
-			program: p, src: s, info: s.info, vars: vars, fields: fields, quiet: s.external != "",
+			program: p, src: s, info: s.info, vars: vars, fields: fields, parts: parts, quiet: s.external != "",
 			pkg:    &loweredPkg{source: s, origins: p.newOrigins(s)},
 			locals: map[*types.Var]*ir.Local{}, varOf: map[*ir.Local]*types.Var{}, subst: map[types.Object]ir.Expr{},
 			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*funcFacts{},

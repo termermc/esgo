@@ -41,6 +41,9 @@ The server runs shared code as native Go, and the browser runs it as esgo output
 
 - The way out is `slices.Clone(a[1:3])`, which is a separate copy in both Go and JavaScript, so it needs no esgo annotation. It compiles to a single `a.slice(1, 3)`.
 - The compiler infers which functions write to a slice parameter, as it does for async. Passing a subslice to one is an error. Where it cannot tell, such as calls through interfaces, it is also an error.
+- Subslices are also followed through fields, slices, maps, channels, and function results. The order of statements and single elements are not considered: if a subslice is stored in a field or in a list, every write through that field or through the list's elements is an error in that package.
+- A slice that nothing else refers to can be cut and then written to, as in `q = q[1:]`, or `return out[:n]` for a new `out`. Replacing a field with a part of itself, as in `h.items = h.items[:n]`, is always allowed, even if something else could refer to the old slice.
+- These writes are not noticed: those through fields that another package filled, or that were filled with a parameter (`box{s}`), and those through values that went through an interface method.
 - `f(s...)` is an error if `f` writes to that parameter, because a JavaScript rest parameter is always a new array.
 - `slices.Clone` copies struct elements, as in Go. `slices.Delete` returns a new slice and leaves the original unchanged.
 - `append` to an unexported field or package variable (`s.items = append(s.items, x)`) pushes if nothing in the package lets another variable hold the same slice, and the program does not copy the struct. Otherwise it copies. `meta.Push(&s.items, x)` always pushes.

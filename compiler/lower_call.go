@@ -546,7 +546,7 @@ func (l *lower) checkSubsliceArgs(call *ast.CallExpr, fn *types.Func, offset int
 		if fn != nil && fn.Signature().Recv() != nil {
 			dynamic = isInterface(fn.Signature().Recv().Type())
 		}
-		if dynamic {
+		if _, isSlice := core(l.info.TypeOf(arg)).(*types.Slice); dynamic && isSlice {
 			l.errorf(arg, "cannot tell whether this call writes to subslice%s; use slices.Clone", name)
 		}
 	}

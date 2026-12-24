@@ -25,7 +25,6 @@ type varInfo struct {
 	written   bool         // a field or element of v is assigned
 	captured  bool         // used in a nested function
 	stale     bool         // assigned something other than a new slice
-	subslice  bool         // assigned a subslice of a slice
 	lit       *ast.FuncLit // the function it is assigned
 	shares    []use
 	returns   []use
@@ -158,13 +157,6 @@ func (a *varAnalysis) assign(v *types.Var, rhs ast.Expr) {
 		if a.info.Types[e].IsNil() {
 			return
 		}
-		if from, ok := a.info.ObjectOf(e).(*types.Var); ok && a.get(from).subslice {
-			vi.subslice = true
-		}
-	case *ast.SliceExpr:
-		if t := a.info.TypeOf(e.X); t != nil && !isString(t) {
-			vi.subslice = true
-		}
 	case *ast.CallExpr:
 		if a.isBuiltin(e.Fun, "make") {
 			return
@@ -226,17 +218,8 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 			}
 		}
 	case *ast.RangeStmt:
-		call, _ := ast.Unparen(n.X).(*ast.CallExpr)
-		chunks := false
-		if call != nil {
-			fn := calledFunc(a.info, call)
-			chunks = fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && fn.Name() == "Chunk"
-		}
 		for _, e := range []ast.Expr{n.Key, n.Value} {
 			if id, ok := e.(*ast.Ident); ok {
-				if v, ok := a.info.ObjectOf(id).(*types.Var); ok && chunks {
-					a.get(v).subslice = true
-				}
 				if v, ok := a.info.Defs[id].(*types.Var); ok {
 					a.stack = append(a.stack, n)
 					a.get(v).decl = a.here(id)

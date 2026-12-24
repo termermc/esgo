@@ -180,6 +180,9 @@ func (p *program) factsSummary(s *source) string {
 			fmt.Fprintln(&b, slices.Sorted(maps.Keys(m)))
 		}
 		fmt.Fprintln(&b, slices.Sorted(maps.Keys(f.WritesTo)), f.Effects.any)
+		for _, r := range f.Parts {
+			fmt.Fprintln(&b, r.at, r.of, r.same)
+		}
 		var places []string
 		for _, pl := range f.Effects.places {
 			places = append(places, pl.key)

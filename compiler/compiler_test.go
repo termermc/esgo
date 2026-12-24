@@ -72,7 +72,7 @@ func TestRun(t *testing.T) {
 // TestErrors checks that esgo reports exactly the errors in the want comments of
 // testdata/errors and testdata/jserrors.
 func TestErrors(t *testing.T) {
-	for _, name := range []string{"errors", "jserrors"} {
+	for _, name := range []string{"errors", "jserrors", "subslices"} {
 		src, err := os.ReadFile("testdata/" + name + "/errors.go")
 		if err != nil {
 			t.Fatal(err)

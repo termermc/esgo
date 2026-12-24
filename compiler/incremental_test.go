@@ -395,3 +395,27 @@ func TestIncrementalClash(t *testing.T) {
 		})
 	}
 }
+
+// TestIncrementalSubslice changes whether a function returns a subslice, which
+// decides whether another package can write to it.
+func TestIncrementalSubslice(t *testing.T) {
+	const (
+		copies = "package a\n\nimport \"slices\"\n\nfunc Head(s []int) []int { return slices.Clone(s[:1]) }\n"
+		shares = "package a\n\nfunc Head(s []int) []int { return s[:1] }\n"
+	)
+	p := newProject(t)
+	p.write("a/a.go", copies)
+	p.write("main.go", "package main\n\nimport \"example.com/x/a\"\n\nfunc main() {\n\ts := []int{1, 2}\n\ta.Head(s)[0] = 3\n\tprintln(s[0])\n}\n")
+	c := New(p.config(false))
+	for i, step := range []struct{ a, err string }{
+		{copies, ""},
+		{shares, "main.go:7:2: write through subslice; use slices.Clone"},
+		{copies, ""},
+	} {
+		p.write("a/a.go", step.a)
+		_, err := p.same(c, false, ".")
+		if got := fmt.Sprint(err); err != nil && got != p.dir+"/"+step.err || err == nil && step.err != "" {
+			t.Fatalf("step %d: got error %v, want %q", i, err, step.err)
+		}
+	}
+}

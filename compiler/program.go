@@ -66,6 +66,8 @@ type funcFacts struct {
 	// Keeps holds parameters whose type is a type parameter, and that could be
 	// used after the call. Callers copy structs that they pass there.
 	Keeps map[int]bool
+	// Parts says which results could be subslices.
+	Parts []partValue
 	// Tasks holds parameters that can be async functions.
 	Tasks map[int]bool
 	// Inline is the body to use at calls, for //js:inline functions.
