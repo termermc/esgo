@@ -22,7 +22,39 @@ func panics(name string, f func()) {
 	f()
 }
 
+// callbacks prints the arguments of callbacks, which become ordinary parameters.
+func callbacks() {
+	call := func(f js.Func) { js.Global().Get("Reflect").Call("apply", f, nil, []any{"a", "b"}) }
+	call(js.FuncOf(func(_ js.Value, args []js.Value) any {
+		nested := func() { println("nested", args[0].String(), args[1].String()) }
+		nested()
+		nested()
+		func() { println("deeper", args[1].String()) }()
+		call(js.FuncOf(func(_ js.Value, inner []js.Value) any {
+			println("both", args[0].String(), inner[1].String())
+			return nil
+		}))
+		return nil
+	}))
+	call(js.FuncOf(func(_ js.Value, args []js.Value) any {
+		x := args[0]
+		y := args[0]
+		z := args[1]
+		println("copies", x.String(), y.String(), z.String())
+		z = js.ValueOf("c")
+		println("assigned", z.String(), args[1].String())
+		return nil
+	}))
+	call(js.FuncOf(func(_ js.Value, args []js.Value) any {
+		x := args[0]
+		args[0] = js.ValueOf("d")
+		println("written", x.String(), args[0].String())
+		return nil
+	}))
+}
+
 func main() {
+	callbacks()
 	key := "k"
 	var none map[string]any
 	m := map[string]any{"a": 1, "b": nil}

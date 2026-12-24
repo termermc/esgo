@@ -169,7 +169,14 @@ func BenchmarkCompile(b *testing.B) {
 // TestJSArgs checks how values are passed to JavaScript. Only development builds
 // find maps whose type is not known at compile time.
 func TestJSArgs(t *testing.T) {
-	const want = `literal {"method":"GET","a-b":true,"in":{"x":[1,{"y":2}]}}
+	const want = `nested a b
+nested a b
+deeper b
+both a b
+copies a a b
+assigned c b
+written a d
+literal {"method":"GET","a-b":true,"in":{"x":[1,{"y":2}]}}
 computed {"k":1}
 proto true
 variable {"a":1,"b":null}

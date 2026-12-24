@@ -855,10 +855,14 @@ func (l *lower) index(e *ast.IndexExpr) ir.Expr {
 	if ix, m := l.mapIndex(e); ix != nil {
 		return l.mapGet(ix, m)
 	}
-	if l.fn.jsArgs != nil {
-		if id, ok := ast.Unparen(e.X).(*ast.Ident); ok && l.info.ObjectOf(id) == l.fn.jsArgs.args {
-			if n, ok := constant.Int64Val(constant.ToInt(valueOr(l.info.Types[e.Index].Value))); ok && int(n) < len(l.fn.jsArgs.params) {
-				return &ir.LocalRef{Local: l.fn.jsArgs.params[n]}
+	if id, ok := ast.Unparen(e.X).(*ast.Ident); ok {
+		// Functions in a js.FuncOf callback can use its arguments too.
+		for ctx := l.fn; ctx != nil; ctx = ctx.parent {
+			if ctx.jsArgs == nil || l.info.ObjectOf(id) != ctx.jsArgs.args {
+				continue
+			}
+			if n, ok := constant.Int64Val(constant.ToInt(valueOr(l.info.Types[e.Index].Value))); ok && int(n) < len(ctx.jsArgs.params) {
+				return &ir.LocalRef{Local: ctx.jsArgs.params[n]}
 			}
 		}
 	}

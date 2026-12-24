@@ -1396,7 +1396,13 @@ func (l *lower) jsFunc(e ast.Expr) ir.Expr {
 		}
 		return ctx.jsArgs.params[i]
 	}
+	named := map[int]bool{} // arguments that cannot get the name of a variable, or have one
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok {
+			for _, x := range a.Lhs {
+				named[argIndex(x)] = true
+			}
+		}
 		if e, ok := n.(ast.Expr); ok {
 			if i := argIndex(e); i >= 0 {
 				param(i)
@@ -1413,9 +1419,11 @@ func (l *lower) jsFunc(e ast.Expr) ir.Expr {
 		if !ok || a.Tok != token.DEFINE || len(a.Lhs) != 1 || len(a.Rhs) != 1 {
 			continue
 		}
-		if i := argIndex(a.Rhs[0]); i >= 0 {
+		if i := argIndex(a.Rhs[0]); i >= 0 && !named[i] {
+			// The variable can be the parameter if both always have the same value.
 			v, _ := l.info.Defs[a.Lhs[0].(*ast.Ident)].(*types.Var)
-			if v != nil && !l.vars[v].addrTaken {
+			if v != nil && !l.vars[v].addrTaken && l.vars[v].assigns == 0 {
+				named[i] = true
 				alias[s] = v
 				local := l.declare(v)
 				ctx.jsArgs.params[i] = local
