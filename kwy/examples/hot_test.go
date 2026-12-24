@@ -1,11 +1,14 @@
 package examples
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,7 +65,10 @@ const evalCSP = csp + "; script-src 'self' 'unsafe-eval'"
 func editable(dir, policy string, site http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", policy)
+		w.Header().Del("Content-Security-Policy") // from runScenario
+		if policy != "" {
+			w.Header().Set("Content-Security-Policy", policy)
+		}
 		site.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("POST /@edit", func(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +111,8 @@ func TestHotIslands(t *testing.T) {
 	t.Parallel()
 	runChrome(t, "hotIslands", func(t *testing.T) http.Handler {
 		dir := copyModule(t)
-		a, shop := app.New()
+		shop, _ := app.Open()
+		a := shop.App()
 		shop.Delay = func() {}
 		return editable(dir, evalCSP, a.Handler(kwy.Options{Assets: develop(t, build.Config{Dir: dir, Packages: []string{"./examples/shop/..."}}), Development: true}))
 	})
@@ -116,6 +123,38 @@ func TestHotRoutes(t *testing.T) { testHotRoutes(t, "hotRoutes", "state") }
 func TestHotBroken(t *testing.T) { testHotRoutes(t, "hotBroken", "mistake") }
 
 func TestHotStrict(t *testing.T) { testHotRoutes(t, "hotStrict", "state") }
+
+// TestDev changes the server of an app. The policy of its pages does not allow eval, but
+// the command changes that.
+func TestDev(t *testing.T) {
+	t.Parallel()
+	runChrome(t, "dev", func(t *testing.T) http.Handler {
+		dir := copyModule(t)
+		name := filepath.Join(dir, "examples/shop/app/app.go")
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(string(data), "\treturn mux\n", "\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tw.Header().Set(\"Content-Security-Policy\", "+strconv.Quote(csp)+")\n\t\tmux.ServeHTTP(w, r)\n\t})\n", 1)
+		text = strings.Replace(text, "time.Sleep(time.Second)", "", 1)
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		site, err := build.NewDevServer(build.Config{Dir: dir}, "./examples/shop/app")
+		if err != nil {
+			t.Fatal(err)
+		}
+		site.Log = log.New(t.Output(), "", 0)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			site.Run(ctx)
+			close(done)
+		}()
+		t.Cleanup(func() { cancel(); <-done })
+		return editable(dir, "", site)
+	})
+}
 
 // testHotRoutes runs a scenario on friends, which gets its state from an expression.
 func testHotRoutes(t *testing.T, scenario, state string) {

@@ -1,14 +1,18 @@
 package build
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"pkg.termer.net/esgo/compiler"
 	"pkg.termer.net/esgo/hot"
@@ -24,6 +28,21 @@ import (
 // Content-Security-Policy must allow 'unsafe-eval' for scripts, or pages load again
 // instead.
 func Develop(cfg Config) (*kwy.Assets, error) {
+	d, err := newDeveloper(cfg)
+	if err != nil {
+		return nil, err
+	}
+	islands, err := findIslands(d.dir, cfg.Packages)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.setIslands(islands); err != nil {
+		return nil, err
+	}
+	return kwy.NewAssets(d, d.manifest())
+}
+
+func newDeveloper(cfg Config) (*developer, error) {
 	dir, err := filepath.Abs(cfg.Dir)
 	if err != nil {
 		return nil, err
@@ -32,36 +51,50 @@ func Develop(cfg Config) (*kwy.Assets, error) {
 	if err != nil {
 		return nil, err
 	}
-	islands, err := findIslands(dir, cfg.Packages)
+	return &developer{
+		dir: dir, urlPath: urlPath, browser: cfg.Browser,
+		// The packages must stay. Another program that uses the same directory writes the
+		// same ones, unless its islands are different.
+		gen: ".kwy/dev-" + shortHash(cfg.Browser+"\n"+strings.Join(cfg.Packages, "\n")),
+		hot: hot.NewServer(compiler.Config{Dir: dir, SourceMaps: true}),
+	}, nil
+}
+
+// setIslands changes which islands pages can have.
+func (d *developer) setIslands(islands []island) error {
+	patterns, ids, err := writeEntries(d.dir, d.gen, d.browser, islands)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// The packages must stay. Another program that uses the same directory writes the
-	// same ones, unless its islands are different.
-	gen := ".kwy/dev-" + shortHash(cfg.Browser+"\n"+strings.Join(cfg.Packages, "\n"))
-	patterns, ids, err := writeEntries(dir, gen, cfg.Browser, islands)
+	if err := removeOthers(filepath.Join(d.dir, d.gen), append(slices.Clone(ids), "runtime", "server")); err != nil {
+		return err
+	}
+	paths, err := importPaths(d.dir, patterns)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := removeOthers(filepath.Join(dir, gen), append(ids, "runtime")); err != nil {
-		return nil, err
-	}
-	paths, err := importPaths(dir, patterns)
-	if err != nil {
-		return nil, err
-	}
-	d := &developer{hot: hot.NewServer(compiler.Config{Dir: dir, SourceMaps: true}, patterns...), runtime: paths[0], islands: map[string]string{}}
-	m := manifest{Path: urlPath, Runtime: asset{File: startPath}, Islands: map[string]asset{}, Development: true}
+	m := manifest{Path: d.urlPath, Runtime: asset{File: startPath}, Islands: map[string]asset{}, Development: true}
+	files := map[string]string{}
 	for i, is := range islands {
 		m.Islands[is.name()] = asset{ID: ids[i]}
-		d.islands[ids[i]] = paths[i+1]
+		files[ids[i]] = paths[i+1]
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	d.mu.Lock()
+	d.runtime, d.islands, d.data = paths[0], files, data
+	d.mu.Unlock()
+	d.hot.SetPatterns(patterns...)
 	go d.hot.Latest() // so that the first page does not wait for all of it
-	return kwy.NewAssets(d, data)
+	return nil
+}
+
+func (d *developer) manifest() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.data
 }
 
 // removeOthers removes the directories in dir that are not in keep.
@@ -92,47 +125,59 @@ const startPath = "@hot/start.js"
 
 // developer serves the code for the browser during development.
 type developer struct {
-	hot     *hot.Server
+	dir, gen, urlPath, browser string
+
+	hot *hot.Server
+
+	mu      sync.Mutex
 	runtime string            // import path
 	islands map[string]string // import paths by ID
+	data    []byte            // the manifest
 }
 
+//go:embed develop.js
+var developJS string
+
 func (d *developer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if strings.TrimPrefix(req.URL.Path, "/") != startPath {
+	text := developJS
+	switch strings.TrimPrefix(req.URL.Path, "/") {
+	case startPath:
+		text = d.start()
+	case "@hot/develop.js":
+	default:
 		d.hot.ServeHTTP(w, req)
 		return
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprint(w, d.start())
+	io.WriteString(w, text)
 }
 
 // start returns the script that loads the latest version. All modules of a page have
 // the same version, including those of islands that load later, so URLs in HTML do not
 // have one.
 func (d *developer) start() string {
-	version, _ := d.hot.Latest()
-	if version == "" {
-		// This shows the errors, and loads the page again once they are fixed.
-		return "import { connect } from \"./client.js\"\nconnect({ version: \"\" })\n"
-	}
+	d.mu.Lock()
+	runtime, islands := d.runtime, d.islands
+	d.mu.Unlock()
+	version, errs := d.hot.Latest()
+	paths := map[string]string{} // by ID
 	files := map[string]string{} // by package
-	for _, f := range d.hot.Version(version).Files {
-		files[f.Package] = f.Path
+	if version != "" {
+		for _, f := range d.hot.Version(version).Files {
+			files[f.Package] = f.Path
+		}
+		for id, pkg := range islands {
+			if files[pkg] == "" && len(errs) > 0 {
+				version = "" // this version is from before there was this island
+				break
+			}
+			paths[id] = files[pkg]
+		}
 	}
-	islands := map[string]string{}
-	for id, pkg := range d.islands {
-		islands[id] = files[pkg]
-	}
-	return fmt.Sprintf(`import { connect } from "./client.js"
-const version = %s
-const islands = %s
-const base = new URL("../@" + version + "/", import.meta.url).href
-const kwy = await import(base + %s)
-kwy.Develop((id) => base + islands[id])
-connect({ version, updated: ({ latest, stale }) => kwy.Refresh(latest, stale) })
-await import(base + %s)
-`, quote(version), quote(islands), quote(files[kwyPath]), quote(files[d.runtime]))
+	return fmt.Sprintf("import { start } from \"./develop.js\"\nawait start(%s)\n", quote(map[string]any{
+		"version": version, "islands": paths, "kwy": files[kwyPath], "runtime": files[runtime],
+	}))
 }
 
 func quote(v any) string {

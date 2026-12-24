@@ -3,6 +3,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -34,15 +35,35 @@ type Shop struct {
 	loads   int
 }
 
-func New() (*App, *Shop) {
-	s := &Shop{reviews: map[string][]string{}, Delay: func() { time.Sleep(time.Second) }}
+// Open returns a shop without reviews.
+func Open() (*Shop, error) {
+	return &Shop{reviews: map[string][]string{}, Delay: func() { time.Sleep(time.Second) }}, nil
+}
+
+// App returns the pages.
+func (s *Shop) App() *App {
 	a := &App{Title: "Shop", Lang: "en", Layout: layout, Head: []Node{El("style", Text(style))}}
 	a.Get("/", s.home)
 	a.Get("/albums/{id}", s.album)
 	a.Get("/albums/{id}/recommended", s.recommended)
 	a.Form("/albums/{id}/reviews", s.reviewList, Inside("/albums/{id}"))
 	a.Get("/time", s.time)
-	return a, s
+	return a
+}
+
+// Handler adds an API to the pages.
+func (s *Shop) Handler(pages http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", pages)
+	mux.HandleFunc("GET /api/albums", func(w http.ResponseWriter, r *http.Request) {
+		names := []string{}
+		for _, a := range albums {
+			names = append(names, a.title)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(names)
+	})
+	return mux
 }
 
 const style = `body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }
@@ -59,7 +80,7 @@ func layout(c *Context, page Node) Node {
 
 func (s *Shop) home(c *Context) (Node, error) {
 	return Group(
-		H1(Text("Albums")),
+		H1(Text("Album...")),
 		Ul(Map(albums, func(a album) Node {
 			return Li(Key(a.id), A(Href("/albums/"+a.id), Text(a.title)))
 		})),

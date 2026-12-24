@@ -467,7 +467,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	url := js.Global().Get("URL").New(res.Get("url"))
 	src := url.Get("pathname").String() + url.Get("search").String()
 	header := func(name string) js.Value { return res.Get("headers").Call("get", name) }
-	out := &result{src: src, status: res.Get("status").Int(), html: true, whole: exists(header("X-App-Page"))}
+	out := &result{src: src, status: res.Get("status").Int(), html: true, whole: exists(header("X-App-Page")), sent: l.method != http.MethodGet && !res.Get("redirected").Bool()}
 	if to := header("X-App-Location"); exists(to) {
 		out.leave = resolve(to.String(), res.Get("url").String()).Get("href").String()
 		return out, nil
@@ -496,6 +496,9 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	} else {
 		doc := js.Global().Get("DOMParser").New().Call("parseFromString", text, "text/html")
 		out.title = doc.Get("title").String()
+		if gotPage != nil && top {
+			gotPage(doc)
+		}
 		script := doc.Call("querySelector", "script[data-app]")
 		mark := js.Null()
 		if !script.IsNull() {

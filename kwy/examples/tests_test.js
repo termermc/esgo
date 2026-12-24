@@ -653,13 +653,64 @@ const tests = {
     if (old) await until("the fallback starts", usesFallback)
   },
 
+  // The code of a server changes, with the command kwy dev.
+  async dev() {
+    const app = "examples/shop/app/app.go"
+    const islands = "examples/shop/islands/islands.go"
+    await open("/albums/blue")
+    await until("island works", () => { button("Likes").click(); return text("header button") !== "Likes: 1" })
+    const likes = text("header button")
+    await until("disclosure is interactive", () => { if (!$(".about")) button("About").click(); return $(".about") })
+    $("input[name=text]").value = "typed"
+
+    await edit([app, "H1(Text(a.title))", `H1(Text(a.title + "!"))`])
+    await until("the page changes", () => text("h1") === "Blue!")
+    check("islands keep their state", text("header button") === likes && $(".about"))
+    check("typed text stays", $("input[name=text]").value === "typed")
+    check("without loading the page", sameDocument())
+    await edit([app, "Ten songs about travel.", "Nine songs."], [app, "max-width: 40rem", "max-width: 41rem"], [app, `Title: "Shop"`, `Title: "Store"`])
+    await until("children of an island change", () => text(".about") === "Nine songs.")
+    check("so does the head", win().getComputedStyle(doc().body).maxWidth === "656px" && all("head style").length === 1)
+
+    await edit([app, "H1(Text(a.title", "H1(Text(b.title"])
+    await until("errors are shown", () => text("#esgo-errors")?.includes("undefined: b"))
+    check("the old server still answers", (await (await fetch("/albums/kind")).text()).includes("Kind!"))
+    await edit([app, "H1(Text(b.title", "H2(Text(a.title"])
+    await until("and removed", () => !$("#esgo-errors") && text("main h2") === "Blue!")
+
+    await edit([islands, `Label+": "`, `Label+" = "`])
+    await until("the browser's code changes", () => text("header button") === likes.replace(": ", " = "))
+    // The server renders islands too, so it follows.
+    await until("the server follows", () => win().fetch("/").then((r) => r.text()).then((t) => { win().found = t.includes("Likes = 1") }) && win().found)
+
+    const label = "func Shout(h *Handle[CounterProps]) Render {\n\tn := 0\n\treturn func() Node { return Button(ID(\"shout\"), On(\"click\", func(ctx context.Context, e dom.Event) { n++; h.Update() }), Text(\"Shout \"+strconv.Itoa(n))) }\n}\n\n"
+    await edit([islands, "type DisclosureProps", label + "type DisclosureProps"],
+      [app, "H1(Text(\"Albums\"))", "H1(Text(\"Albums\")), Island(islands.Shout, islands.CounterProps{})"],
+      [app, "H2(Text(a.title", "Island(islands.Shout, islands.CounterProps{}), H1(Text(a.title"])
+    await until("a new island works", () => { $("#shout").click(); return text("#shout") !== "Shout 0" })
+
+    // A server that does not start.
+    await edit([app, "(*Shop, error) {", "(*Shop, error) {\n\treturn nil, errors.New(\"no database\")"])
+    await until("the reason is shown", () => text("#esgo-errors")?.includes("no database"))
+    check("other pages show it too", (await (await fetch("/")).text()).includes("no database"))
+    frame.src = "about:blank"
+    await until("leave", () => win().location.href === "about:blank")
+    frame.src = "/albums/kind"
+    await until("a page that opens now shows it", () => text("#esgo-errors")?.includes("no database"))
+    await edit([app, "\treturn nil, errors.New(\"no database\")\n", ""])
+    await until("the page loads once it works", () => text("h1") === "Kind!" && !$("#esgo-errors"))
+    if (old) await until("the fallback starts", usesFallback)
+    const names = await (await fetch("/api/albums")).json()
+    check("other routes work", names.join() === "Blue,Kind,Low")
+  },
+
   // The Content-Security-Policy does not allow eval.
   async hotStrict() {
     await open("/server/a1")
     await until("page", () => text("h1") === "Attic")
     await edit(["examples/friends/app/app.go", `Text("Friends")`, `Text("Pals")`])
     await until("the page loads again", () => !sameDocument() && text("header a") === "Pals")
-    check("and the reason is logged", errors.length === 1 && errors[0].includes("unsafe-eval"))
+    check("and the reason is logged", errors.length === 1 && errors[0].includes("update failed"))
     errors.length = 0
     if (old) await until("the fallback starts", usesFallback)
   },

@@ -172,7 +172,9 @@ export const showErrors = (errors) => {
  *   once they are fixed.
  * - version is the version that the page loads. The default is that of the modules
  *   that it has. An empty string is for a program that never compiled, so that the
- *   page reloads once it does.
+ *   page reloads once it does. Null is for a page without the program.
+ * - state is what Server.Status returned when the page was made, and
+ *   changed(state) runs when it is different.
  */
 export const connect = ({
   updated = () => {},
@@ -182,6 +184,8 @@ export const connect = ({
   },
   errors = showErrors,
   version,
+  state = "",
+  changed = () => {},
 } = {}) => {
   // This module is at <prefix>/@hot/client.js, and the program's at
   // <prefix>/@<version>/<path>.
@@ -198,7 +202,7 @@ export const connect = ({
       if (version === undefined) return setTimeout(start, 100) // the page is still loading
     }
     const base = prefix + "@" + version + "/"
-    source = new EventSource(prefix + "@hot/events?loaded=" + version)
+    source = new EventSource(prefix + "@hot/events?" + (version === null ? "" : "loaded=" + version + "&") + "state=" + encodeURIComponent(state))
     let last = Promise.resolve()
     const failed = (e) => {
       source.close()
@@ -208,9 +212,9 @@ export const connect = ({
     source.onmessage = ({ data }) => {
       const message = JSON.parse(data)
       last = last.then(async () => {
-        errors(message.errors ?? [])
-        if (message.errors) return
+        if (message.errors) errors(message.errors)
         const { update } = message
+        if (message.state !== undefined && !update?.reload) changed(message.state)
         if (update?.reload) {
           source.close()
           return reload(update.reload)

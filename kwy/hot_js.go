@@ -3,6 +3,7 @@
 package kwy
 
 import (
+	"errors"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
@@ -17,6 +18,8 @@ var (
 	recreate  func() // creates the App again
 	// refreshing is set while everything renders again. Inputs then keep what was typed.
 	refreshing bool
+	// gotPage gets each new HTML document for the page.
+	gotPage func(doc js.Value)
 )
 
 // Develop prepares the page for changes to its code. url returns where the code of an
@@ -60,6 +63,39 @@ func Refresh(newest, outdated js.Value) {
 			f.loadSoon(f.src)
 		}
 	}
+}
+
+// ServerChanged loads what the server rendered again. Islands and components keep their
+// state. head gets the new HTML document of the page, since frames do not include its
+// head. Only package build uses it.
+func ServerChanged(head func(doc js.Value)) {
+	if page == nil || receiving {
+		reloadPage()
+		return
+	}
+	go func() {
+		if page.sent {
+			js.Global().Get("console").Call("info", "This page is the response to a form, so it still shows what the server sent before it changed.")
+		} else if page.cancel == nil {
+			gotPage = head
+			page.refresh = true
+			err := page.Load(address())
+			gotPage = nil
+			if err != nil {
+				if !errors.Is(err, errReplaced) {
+					logError(err)
+				}
+				return
+			}
+		}
+		// The page's HTML does not have the content of these.
+		for _, f := range frames {
+			if !f.top && f.state != "ok" && f.loaded && !f.sent && f.cancel == nil {
+				f.refresh = true
+				f.loadSoon(f.src)
+			}
+		}
+	}()
 }
 
 func newest[F any](f F) F {

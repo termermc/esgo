@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,10 @@ type Server struct {
 	// Interval is how often to look for changes while a page is connected. The
 	// default is 50 ms. If that takes long, it happens less often.
 	Interval time.Duration
+	// Status, if set, returns the state of anything else that a page depends on, and
+	// problems with it. It must be fast. Pages find out when the state is another than
+	// the one that they had. See the options of connect in client.js.
+	Status func() (state string, errs []string)
 
 	compiler *compiler.Compiler
 	patterns []string
@@ -81,6 +86,14 @@ func (s *Server) Latest() (version string, errs []string) {
 	return s.build()
 }
 
+// SetPatterns changes which packages the program has.
+func (s *Server) SetPatterns(patterns ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.patterns = patterns
+	s.next = time.Time{}
+}
+
 // poll is like Latest, but several pages that call it cause no more work than one.
 func (s *Server) poll() (version string, errs []string) {
 	s.mu.Lock()
@@ -106,6 +119,9 @@ func (s *Server) current() string {
 }
 
 func (s *Server) build() (version string, errs []string) {
+	if len(s.patterns) == 0 {
+		return "", nil // see SetPatterns
+	}
 	start := time.Now()
 	defer func() { s.next = time.Now().Add(max(s.interval()*9/10, time.Since(start))) }() // pages wait for the interval
 	latest := s.current()
@@ -207,10 +223,11 @@ func send(w http.ResponseWriter, contentType, text string) {
 	fmt.Fprint(w, text)
 }
 
-// message is what the server sends to a page.
+// message is what the server sends to a page. Only what changed is set.
 type message struct {
-	Errors []string `json:"errors,omitempty"`
-	Update *Update  `json:"update,omitempty"`
+	Errors *[]string `json:"errors,omitempty"`
+	Update *Update   `json:"update,omitempty"`
+	State  *string   `json:"state,omitempty"`
 }
 
 // events sends updates to a page for as long as it is open.
@@ -218,20 +235,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	flush := http.NewResponseController(w).Flush
-	// The ID of the last event is the version that the page was updated to, which
-	// browsers send when they connect again.
+	// The ID of the last event has the version that the page was updated to, and the
+	// last state. Browsers send it when they connect again.
 	loaded := r.FormValue("loaded")
-	applied := loaded
-	if last := r.Header.Get("Last-Event-ID"); last != "" {
-		applied = last
-	}
-	write := func(m message) error {
-		data, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "id: %s\ndata: %s\n\n", applied, data)
-		return flush()
+	runs := r.Form.Has("loaded") // the page has the program
+	applied, state := loaded, r.FormValue("state")
+	if version, last, ok := strings.Cut(r.Header.Get("Last-Event-ID"), " "); ok {
+		applied, state = version, last
 	}
 	if flush() != nil {
 		return
@@ -242,28 +252,43 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	shown := "" // the problems that the page knows about
 	for {
+		var m message
 		latest, errs := s.poll()
-		text := strings.Join(errs, "\n")
-		var m *message
-		switch {
-		case len(errs) > 0:
-			if text != shown {
-				m = &message{Errors: errs}
-			}
-		case latest != applied:
+		if runs && len(errs) == 0 && latest != applied {
 			base, from, to := s.Version(loaded), s.Version(applied), s.Version(latest)
-			u := Update{Reload: []string{"the page's version is not known anymore"}}
+			m.Update = &Update{Reload: []string{"the page's version is not known anymore"}}
 			if base != nil && from != nil && to != nil {
-				u = Plan(base, from, to, needsReload)
+				u := Plan(base, from, to, needsReload)
+				m.Update = &u
 			}
 			applied = latest
-			m = &message{Update: &u}
-		case shown != "":
-			m = &message{}
 		}
-		if m != nil {
+		if s.Status != nil {
+			now, more := s.Status()
+			for _, e := range more {
+				if !slices.Contains(errs, e) {
+					errs = append(slices.Clip(errs), e)
+				}
+			}
+			if now != state {
+				state = now
+				m.State = &now
+			}
+		}
+		if text := strings.Join(errs, "\n"); text != shown {
 			shown = text
-			if write(*m) != nil {
+			m.Errors = &errs
+			if errs == nil {
+				m.Errors = &[]string{}
+			}
+		}
+		if m != (message{}) {
+			data, err := json.Marshal(m)
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(w, "id: %s %s\ndata: %s\n\n", applied, state, data)
+			if flush() != nil {
 				return
 			}
 		}

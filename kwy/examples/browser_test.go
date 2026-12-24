@@ -59,7 +59,8 @@ func TestServer(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Development: development})
 		runChrome(t, "server", func(t *testing.T) http.Handler {
-			a, shop := app.New()
+			shop, _ := app.Open()
+			a := shop.App()
 			var gate sync.RWMutex
 			shop.Delay = func() {
 				gate.RLock()
@@ -154,7 +155,8 @@ func unreliable(site http.Handler) http.Handler {
 func TestStatic(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Development: development})
-		a, shop := app.New()
+		shop, _ := app.Open()
+		a := shop.App()
 		shop.Delay = func() {}
 		if err := build.Pages(out, a, assets, "/", "/albums/blue", "/albums/kind", "/albums/low"); err != nil {
 			t.Fatal(err)
@@ -222,7 +224,8 @@ func TestNoReferences(t *testing.T) {
 	t.Parallel()
 	manifest := filepath.Join(t.TempDir(), "manifest.json")
 	out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Path: "/static/js", Manifest: manifest})
-	a, shop := app.New()
+	shop, _ := app.Open()
+	a := shop.App()
 	shop.Delay = func() {}
 	if err := build.Pages(out, a, assets, "/", "/albums/blue"); err != nil {
 		t.Fatal(err)

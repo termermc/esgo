@@ -530,7 +530,30 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 - `hot` uses `eval`, so a `Content-Security-Policy` must allow `'unsafe-eval'` during development. Otherwise, pages load again instead.
 - Each page keeps a connection open, and browsers allow six to a server with HTTP/1.1. More tabs than that wait.
 
-**Open:** what a server renders, including new islands, needs a restart of the server.
+**Built:** `kwy dev ./app` also builds and runs the server, and builds it again when its code changes.
+
+```go
+package app
+
+func Open() (*Server, error)                              // opens the database, and has the state
+func (s *Server) App() *kwy.App                           // pages
+func (s *Server) Handler(pages http.Handler) http.Handler // optional: other routes and middleware
+func (s *Server) Close() error                            // optional
+```
+
+- `dev.Handler` combines these, so the program for production can use them in the same way.
+- The command compiles the code for the browser itself, and the server is another process behind a proxy. So islands and routes in the browser change right away, and the server follows.
+- The old server answers until the new one is built. It stops before the new one opens, because they could need the same database file or port. Only then do requests wait.
+- Then open pages load their content again. Islands, inputs, and children of islands keep their state, as with `FrameHandle.Reload`. The head changes too, and style sheets load again. A page that is the response to a form stays, since loading it again would send the form again.
+- Errors from both compilers are on the page, and so is the output of a server that does not start.
+- State in the server's memory is lost when it restarts.
+- The proxy adds `'unsafe-eval'` to the site's `Content-Security-Policy`.
+- It watches Go files, the files that they embed, and `go.mod`, in all modules that are not from the module cache. It does not notice other files, such as style sheets that the server reads from a directory.
+- New servers are ready after 0.3 s in `shop`. With twice the code of a large app (450,000 lines), it takes 1 s after an edit to a server package, 1.4 s for a typical package with components, and 13 s for one that all of them use. Code for the browser arrives after 90 to 190 ms meanwhile, or 60 to 70 ms if nothing else is compiling.
+
+**Open:** showing changes to components that only a server renders without waiting for the build. Either an interpreter runs them, or the browser renders them during development.
+
+**Open:** `Options.MaxForm` is always the default with `kwy dev`.
 
 ## Size
 
@@ -546,7 +569,7 @@ Compressed with gzip, in the examples:
 ## Known limits
 
 - esgo's bundler splits code by Go package. Islands in one package share a file with all of the package's components, so a large island should have its own package.
-- Only tested in Chrome.
+- The tests run in Chrome. Those for development also passed in Firefox.
 - After a new version is deployed, islands that were not loaded yet may be missing from pages that are still open, until those load again.
 - `Head` does not change during navigation, apart from the title.
 - A page that the browser renders replaces HTML from a file completely, including its layout. State in the layout is lost there.
@@ -559,6 +582,6 @@ Besides the [order of work](#order-of-work):
 - **Open.** Showing frames while a page from a link is still loading. The browser now requests each slow frame separately. One response would need fewer requests, but also a parser for incomplete HTML in the runtime.
 - **Open.** CSS, including styles that only apply to one component. Remix's way is preferred so far, but other options must be compared first.
 - **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
-- Hot reloading of what a server renders. See [Development](#development).
+- Faster hot reloading of what a server renders. See [Development](#development).
 - Setting query parameters without writing the whole URL.
 - A wider `dom` package.
