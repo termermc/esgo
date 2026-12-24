@@ -114,6 +114,24 @@ Island(chart.Chart, props, WhenVisible)
 - A handler or `Ref` outside of an island would never run. In development, this makes the page an error. In production, it is reported to `App.OnError`.
 - The code loads with `<script type="module">` elements, and not `import()`. This works with a Content-Security-Policy of `script-src 'self'`, and needs no feature that esgo lacks.
 
+### Browser APIs
+
+**Built.** Package `dom` has typed versions of what islands often need. Its functions panic on a server.
+
+```go
+res, err := dom.Fetch(ctx, &dom.Request{
+	Method:   "POST",
+	URL:      "/uploads",
+	Body:     input.Files()[0].Body(),
+	Progress: func(sent, total int) { percent = sent * 100 / total; h.Update() },
+})
+```
+
+- `Fetch` waits for the whole response. It stops when its context is done, so a new event of the same kind stops the request of the last one. As in `net/http`, a status such as 404 is not an error. It uses `XMLHttpRequest`, because `fetch` cannot tell the progress of an upload.
+- `Element.ShowModal`, `Close`, and `ReturnValue` are for `<dialog>`, which sends the events `close` and `cancel`.
+- `dom.Dispatch(el, "pick", detail)` sends an event to the elements around it, and `dom.Detail[T](e)` gets the detail, which must have the same type. JavaScript that is not compiled with the app can only use strings, numbers, and booleans, because the fields of structs have other names there.
+- For timers, islands use `time.AfterFunc` and `time.Sleep`. They must stop a timer themselves in `Cleanup`.
+
 ### Before an island has started
 
 **Proposed.** Until its code has loaded, an island is only HTML. What the user does with it then is not lost:
@@ -602,7 +620,7 @@ Medium:
 - [x] [Unsafe HTML](#unsafe-html). **Built.**
 - [x] **Bug:** a redirect to a URL with a fragment, such as `/posts/1#comment-5`, lost the fragment. **Fixed**, see [responses](#responses).
 - [x] `Context.Head`: elements for the `<head>` of one page, which also change during navigation. **Built**, see [the head](#the-head-of-a-page).
-- [ ] A wider `dom` package: dialogs, timers, requests, progress of uploads, and custom events. Added when an island needs it.
+- [x] A wider `dom` package: dialogs, requests, progress of uploads, and custom events. **Built**, see [browser APIs](#browser-apis). More is added when an island needs it.
 
 Large, and each needs a design first:
 
@@ -718,4 +736,3 @@ Besides the [order of work](#order-of-work):
 - **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
 - Faster hot reloading of what a server renders. See [Development](#development).
 - Setting query parameters without writing the whole URL.
-- A wider `dom` package.

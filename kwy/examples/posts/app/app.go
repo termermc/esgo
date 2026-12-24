@@ -74,6 +74,7 @@ func New() *App {
 		return Group(H1(Text("Upload")), fallback("page"), Frame("/upload/frame", InBrowser),
 			Form(ID("island"), Island(islands.Upload, islands.UploadProps{}, Div(ID("children"), islands.NoScript("children"))))), nil
 	})
+	a.Get("/tools", func(c *Context) (Node, error) { return Island(islands.Tools, islands.ToolsProps{}), nil })
 	a.Get("/upload/frame", func(c *Context) (Node, error) { return fallback("frame"), nil })
 	return a
 }

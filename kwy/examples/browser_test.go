@@ -3,6 +3,7 @@ package examples
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -105,6 +106,28 @@ func TestPosts(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.Handle("/", posts.New().Handler(kwy.Options{Assets: assets, Development: development}))
 			mux.HandleFunc("GET /@frame", func(http.ResponseWriter, *http.Request) { frames.Add(1) })
+			stored := func(w http.ResponseWriter, name string, r io.Reader) {
+				content, err := io.ReadAll(r)
+				if err != nil {
+					t.Error(err)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"name": name, "size": len(content)})
+			}
+			mux.HandleFunc("POST /@upload", func(w http.ResponseWriter, r *http.Request) {
+				file, _, err := r.FormFile("file")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				stored(w, r.FormValue("name"), file)
+			})
+			mux.HandleFunc("PUT /@raw", func(w http.ResponseWriter, r *http.Request) { stored(w, r.Header.Get("X-Name"), r.Body) })
+			mux.HandleFunc("GET /@missing", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Reason", "gone")
+				w.WriteHeader(404)
+			})
+			mux.HandleFunc("GET /@broken", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+			mux.HandleFunc("GET /@slow", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 			mux.HandleFunc("GET /@frames", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, frames.Load()) })
 			return mux
 		})

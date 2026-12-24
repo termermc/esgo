@@ -290,6 +290,32 @@ const tests = {
     await until("from one page to another", () => text("h1") === "Upload" && description() === "An upload" && !$("link[rel=canonical]"))
     await until("with its frame", () => $("#frame")) // or opening the next page would interrupt it
 
+    // Package dom.
+    await open("/tools")
+    const says = async (id, want) => {
+      $("#" + id).click()
+      await until(id + " says " + want, () => text("#log") === want)
+    }
+    await until("a modal dialog", () => $("#ask") && ($("#ask").click(), $("dialog:modal")))
+    await says("yes", "closed: yes")
+    await says("later", "later")
+    $("#ask").click()
+    await until("again", () => $("dialog:modal"))
+    await says("no", "closed: no")
+    await says("dispatch", "a1b2 true false")
+    const chosen = new (win().DataTransfer)()
+    chosen.items.add(new (win().File)(["x".repeat(300000)], "ü.txt", { type: "text/plain" }))
+    $("#files").files = chosen.files
+    await says("send", "ü.txt text/plain 300000 true")
+    await says("raw", "raw 300000 true")
+    await says("text", "text 2 true")
+    await says("missing", "status 404 gone")
+    await says("broken", "no network")
+    $("#slow").click()
+    await pause(50)
+    await says("stop", "canceled")
+    await says("timeout", "too late")
+
     // The content of <noscript> does nothing, however it got here.
     const files = (id) => new (win().FormData)($(id)).getAll("file").join()
     const quiet = async (name) => {
