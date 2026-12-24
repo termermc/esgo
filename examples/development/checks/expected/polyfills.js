@@ -230,7 +230,14 @@ export function clearStructs(s, zero) {
 
 export const encodeUTF8 = (s) => Array.from(new TextEncoder().encode(s))
 
-export const decodeUTF8 = (b) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(b))
+export function decodeUTF8(b) {
+  if (b?.length <= 32) { // b can be null
+    let s = ""
+    for (let i = 0; i < b.length && b[i] < 128; i++) s += String.fromCharCode(b[i])
+    if (s.length === b.length) return s
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(b))
+}
 
 // Decodes JSON into target. fromJSON is generated from the target's type.
 export function unmarshal(text, target, fromJSON) {

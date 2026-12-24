@@ -220,7 +220,15 @@ function clearStructs(s, zero) {
   for (const x of s) Object.assign(x, zero())
 }`},
 	{"encodeUTF8", nil, `const encodeUTF8 = (s) => Array.from(new TextEncoder().encode(s))`},
-	{"decodeUTF8", nil, `const decodeUTF8 = (b) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(b))`},
+	{"decodeUTF8", nil, `// Converts UTF-8 bytes to a string. Short ASCII skips the slower TextDecoder.
+function decodeUTF8(b) {
+  if (b?.length <= 32) { // b can be null
+    let s = ""
+    for (let i = 0; i < b.length && b[i] < 128; i++) s += String.fromCharCode(b[i])
+    if (s.length === b.length) return s
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(b))
+}`},
 	{"unmarshal", []string{"JSError"}, `// Decodes JSON into target. fromJSON is generated from the target's type.
 function unmarshal(text, target, fromJSON) {
   try {
