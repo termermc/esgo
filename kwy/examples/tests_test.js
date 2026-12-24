@@ -704,6 +704,35 @@ const tests = {
     check("other routes work", names.join() === "Blue,Kind,Low")
   },
 
+  // The same with the interpreter, and what only it can do.
+  async devYaegi() {
+    const app = "examples/shop/app/app.go"
+    await tests.dev()
+    const add = async (review) => {
+      $("#reviews input[name=text]").value = review
+      button("Add").click()
+      await until("the review is there", () => all("#reviews li").at(-1)?.textContent === review)
+    }
+    await until("reviews load", () => $("#reviews input[name=text]"))
+    await add("good")
+    win().kept = true
+    await until("the island works", () => { button("Likes").click(); return text("header button") !== "Likes = 1" })
+    const likes = text("header button")
+    await edit([app, `Text("Recommended")`, `Text("Similar"+dots())`], [app, "type review struct", `func dots() string { return strings.Repeat(".", 3) }\n\ntype review struct`])
+    await until("a new function works", () => text("#recommended h2") === "Similar...")
+    check("the server keeps its state", all("#reviews li").length === 1)
+    await edit([app, `a.Get("/time", s.time)`, `a.Get("/time", s.time)\n\ta.Get("/new", func(*Context) (Node, error) { return H1(Text("New")), nil })`])
+    await until("a new route works", () => win().fetch("/new").then((r) => r.text()).then((t) => { win().found = t.includes("<h1>New") }) && win().found)
+    check("and the server still has its state", (await (await fetch("/albums/kind/reviews")).text()).includes("good"))
+    // This needs another process, but not another program, and the next one does.
+    await edit([app, "loads   int", "loads   int\n\tvisits  int"], [app, "s.loads++", "s.visits += 5"], [app, "strconv.Itoa(s.loads)", "strconv.Itoa(s.visits)"])
+    await until("types can change", () => text(".loads") === "Loaded 5 times")
+    await until("which loses the state", () => $("#reviews") && all("#reviews li").length === 0)
+    await edit([app, `\t"net/http"\n`, `\t"net/http"\n\t"path"\n`], [app, "strconv.Itoa(s.visits)", `path.Join("a", strconv.Itoa(s.visits))`])
+    await until("imports can change", () => text(".loads") === "Loaded a/5 times")
+    check("islands kept their state", text("header button") === likes && win().kept)
+  },
+
   // The Content-Security-Policy does not allow eval.
   async hotStrict() {
     await open("/server/a1")

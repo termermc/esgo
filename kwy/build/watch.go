@@ -83,6 +83,7 @@ func (w *watcher) findRoots() {
 type changes struct {
 	any     bool
 	islands bool // islands may have been added or removed
+	files   []string
 }
 
 func (w *watcher) scan() changes {
@@ -101,6 +102,7 @@ func (w *watcher) scan() changes {
 		f := &watchedFile{modified: info.ModTime(), size: info.Size()}
 		files[name] = f
 		c.any = true
+		c.files = append(c.files, name)
 		switch filepath.Ext(name) {
 		case ".mod", ".sum", ".work":
 			modules = modules || old != nil
@@ -190,6 +192,7 @@ func (w *watcher) scan() changes {
 	for name, old := range w.files {
 		if files[name] == nil {
 			c.any = true
+			c.files = append(c.files, name)
 			c.islands = c.islands || old.islands != nil
 		}
 	}

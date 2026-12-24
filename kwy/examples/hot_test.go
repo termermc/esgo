@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"pkg.termer.net/kwy"
 	"pkg.termer.net/kwy/build"
@@ -126,9 +128,14 @@ func TestHotStrict(t *testing.T) { testHotRoutes(t, "hotStrict", "state") }
 
 // TestDev changes the server of an app. The policy of its pages does not allow eval, but
 // the command changes that.
-func TestDev(t *testing.T) {
+func TestDev(t *testing.T) { testDev(t, "dev", false) }
+
+// TestDevYaegi does the same with the interpreter.
+func TestDevYaegi(t *testing.T) { testDev(t, "devYaegi", true) }
+
+func testDev(t *testing.T, scenario string, interpret bool) {
 	t.Parallel()
-	runChrome(t, "dev", func(t *testing.T) http.Handler {
+	runChrome(t, scenario, func(t *testing.T) http.Handler {
 		dir := copyModule(t)
 		name := filepath.Join(dir, "examples/shop/app/app.go")
 		data, err := os.ReadFile(name)
@@ -145,6 +152,11 @@ func TestDev(t *testing.T) {
 			t.Fatal(err)
 		}
 		site.Log = log.New(t.Output(), "", 0)
+		if interpret {
+			if err := site.Interpret(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() {
@@ -152,6 +164,8 @@ func TestDev(t *testing.T) {
 			close(done)
 		}()
 		t.Cleanup(func() { cancel(); <-done })
+		// Pages wait for the first build, but the scenario does not wait for long.
+		site.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
 		return editable(dir, "", site)
 	})
 }
@@ -179,4 +193,53 @@ func testHotRoutes(t *testing.T, scenario, state string) {
 		}
 		return editable(dir, evalCSP, shell)
 	})
+}
+
+// TestDevFallback runs an app that the interpreter cannot load.
+func TestDevFallback(t *testing.T) {
+	t.Parallel()
+	dir := copyModule(t)
+	name := filepath.Join(dir, "examples/early/app/init.go")
+	write := func(code string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte("package app\n\n"+code), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("import . \"pkg.termer.net/kwy\"\n\nfunc Open() (site, error) { return site{}, nil }\n\ntype site struct{}\n\nfunc (site) App() *App { return New() }\n\nfunc init() { panic(\"too early\") }\n")
+	var logged strings.Builder
+	site, err := build.NewDevServer(build.Config{Dir: dir}, "./examples/early/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.Log = log.New(&logged, "", 0)
+	if err := site.Interpret(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		site.Run(ctx)
+		close(done)
+	}()
+	get := func() string {
+		w := httptest.NewRecorder()
+		site.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		return w.Body.String()
+	}
+	if page := get(); !strings.Contains(page, "too early") {
+		t.Errorf("the page does not have the error:\n%s", page)
+	}
+	write("import . \"pkg.termer.net/kwy\"\n\nfunc Open() (site, error) { return site{}, nil }\n\ntype site struct{}\n\nfunc (site) App() *App { return New() }\n")
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(get(), "data-app"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("the compiled server does not work")
+			break
+		}
+	}
+	cancel()
+	<-done
+	if !strings.Contains(logged.String(), "the interpreter cannot run it") {
+		t.Errorf("logged:\n%s", &logged)
+	}
 }

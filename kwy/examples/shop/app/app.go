@@ -80,7 +80,7 @@ func layout(c *Context, page Node) Node {
 
 func (s *Shop) home(c *Context) (Node, error) {
 	return Group(
-		H1(Text("Album...")),
+		H1(Text("Albums")),
 		Ul(Map(albums, func(a album) Node {
 			return Li(Key(a.id), A(Href("/albums/"+a.id), Text(a.title)))
 		})),

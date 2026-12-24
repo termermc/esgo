@@ -7,4 +7,5 @@ use (
 	./kwy
 	./meta
 	./weburl
+	./yaegi
 )

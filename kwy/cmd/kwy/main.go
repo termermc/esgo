@@ -32,6 +32,7 @@ func main() {
 	addr := flags.String("addr", "localhost:8080", "`address` to listen on")
 	browser := flags.String("browser", "", "main `package` for the browser, if it calls kwy.Run")
 	path := flags.String("path", "", "URL `path` of the files for the browser (default /_app/)")
+	yaegi := flags.Bool("yaegi", false, "interpret the packages that use Kwy, so that most changes need no build (experimental)")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "usage: kwy dev [flags] [package]")
 		flags.PrintDefaults()
@@ -52,6 +53,11 @@ func main() {
 	s, err := build.NewDevServer(build.Config{Browser: *browser, Path: *path}, pkg)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *yaegi {
+		if err := s.Interpret(); err != nil {
+			log.Fatal(err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

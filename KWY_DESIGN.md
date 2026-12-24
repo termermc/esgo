@@ -551,7 +551,34 @@ func (s *Server) Close() error                            // optional
 - It watches Go files, the files that they embed, and `go.mod`, in all modules that are not from the module cache. It does not notice other files, such as style sheets that the server reads from a directory.
 - New servers are ready after 0.3 s in `shop`. With twice the code of a large app (450,000 lines), it takes 1 s after an edit to a server package, 1.4 s for a typical package with components, and 13 s for one that all of them use. Code for the browser arrives after 90 to 190 ms meanwhile, or 60 to 70 ms if nothing else is compiling.
 
-**Open:** showing changes to components that only a server renders without waiting for the build. Either an interpreter runs them, or the browser renders them during development.
+**Built, as an experiment:** `kwy dev -yaegi ./app` runs the packages that use Kwy, and Kwy itself, with an interpreter ([Yaegi](https://github.com/traefik/yaegi) 2). All others, such as those for a database, are compiled as usual.
+
+- A change to the body of a function replaces it in the running server, so it takes as long for a package that everything uses as for others, and the server keeps its state. New functions, types, variables and files work too. `App` and `Handler` of the site are called again after each change, but `Open` is not.
+- Other changes start the server again: types, constants, variables, signatures, generic functions, `Open`, and everything in compiled packages. That is needed because only the changed function is checked, and not what uses it.
+- If the interpreter cannot load the app, the command says why and compiles the server from then on. Something that it does not support in a function only shows when that function runs.
+- The interpreter renders more slowly than compiled code, by about 13 times for a small page (0.4 ms).
+- `internal` packages that the generated program cannot import are interpreted too, along with everything that imports them.
+
+With 290,000 lines, of which 144,000 are for components, until the server is ready:
+
+| Change | Compiled | `-yaegi` |
+| --- | --- | --- |
+| Function in a package that all components use | 9.4 s | 4 ms |
+| Function in a page's package | 2.6 s | 10 ms |
+| Type in a package that all components use | 11.2 s | 0.7 s |
+| Package for the server | 0.7 s | 1.8 s |
+
+The command only sees changes every 100 ms.
+
+The interpreter can be replaced:
+
+- `build.DevServer` watches files, runs processes, and serves pages. It gets programs from a `runner` (`kwy/build/runner.go`). One compiles everything, and the other is in `kwy/build/yaegi.go`.
+- Programs talk to the command with package `kwy/dev/process`, which knows nothing about either.
+- The interpreter is in the module `yaegi`, which does not know Kwy. Kwy's `go.mod` does not have it, and the app's does not need it, because the command generates a `go.work` for it. So nothing of it can end up in production. For now this needs a copy of the esgo repository.
+- That module has a copy of one package of Yaegi with small changes. `yaegi/update.sh` applies them to other versions. A new version of Go needs one of Yaegi that supports it.
+- `TestDev` and `TestDevYaegi` run the same scenario.
+
+**Open:** constants and variables without a restart, which matters for styles in Go code.
 
 **Open:** `Options.MaxForm` is always the default with `kwy dev`.
 

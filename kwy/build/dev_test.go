@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -54,7 +55,12 @@ func TestWatcher(t *testing.T) {
 	w.scan()
 	step := func(name string, want changes) {
 		t.Helper()
-		if got := w.scan(); got != want {
+		got := w.scan()
+		if got.any != (len(got.files) > 0) {
+			t.Errorf("%s: changed files: %q", name, got.files)
+		}
+		got.files = nil
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, want %+v", name, got, want)
 		}
 	}

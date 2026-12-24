@@ -1,33 +1,13 @@
-// Package dev runs the server of an app for the command "kwy dev". Only the code that
-// the command generates uses it.
+// Package dev runs an app with the command "kwy dev". A program for production can use
+// Handler, and only code that the command generates uses the rest.
 package dev
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
-	"log"
-	"net"
 	"net/http"
-	"os"
-	"time"
 
 	"pkg.termer.net/kwy"
 )
-
-// Variable is the name of the environment variable that has the Settings, as JSON.
-const Variable = "KWY_DEV"
-
-// Settings is what the command tells the server.
-type Settings struct {
-	// Control is an address that the server connects to. It sends a line with Token and
-	// its own address once it is ready, and stops when the connection ends.
-	Control, Token string
-	// Manifest describes the assets, which the command serves itself.
-	Manifest []byte
-}
 
 // Site is what an app needs to run with "kwy dev". It can also have these methods:
 //
@@ -35,7 +15,8 @@ type Settings struct {
 //	Close() error
 //
 // Handler returns the handler for the whole site, given the one for App. Close is called
-// before the server stops.
+// before the server stops. App and Handler can be called again for the same site, when
+// their code or that of a component changes.
 type Site interface{ App() *kwy.App }
 
 // Handler returns the handler of a site. It is also useful for a program that serves it
@@ -50,65 +31,37 @@ func Handler(s Site, o kwy.Options) http.Handler {
 	return h
 }
 
-// Serve opens a site and serves it until the command stops it.
-func Serve[S Site](open func() (S, error)) {
-	if err := serve(open); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+// Program is an app for package process.
+type Program struct {
+	open func() (Site, error)
+	site Site
 }
 
-// stopTime is how long requests get to finish.
-const stopTime = 500 * time.Millisecond
+// New returns a program that opens a site.
+func New[S Site](open func() (S, error)) *Program {
+	return &Program{open: func() (Site, error) { return open() }}
+}
 
-func serve[S Site](open func() (S, error)) error {
-	var o Settings
-	if err := json.Unmarshal([]byte(os.Getenv(Variable)), &o); err != nil {
-		return errors.New("kwy: this program only works with the command kwy dev")
-	}
-	os.Unsetenv(Variable) // other programs must not get it
-	control, err := net.Dial("tcp", o.Control)
+// Open opens the site.
+func (p *Program) Open() (err error) {
+	p.site, err = p.open()
+	return err
+}
+
+// Handler returns the handler of the site. The manifest describes the assets, which the
+// command serves itself.
+func (p *Program) Handler(manifest []byte) (http.Handler, error) {
+	assets, err := kwy.NewAssets(http.NotFoundHandler(), manifest)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	stopped := make(chan struct{})
-	go func() {
-		io.Copy(io.Discard, control)
-		close(stopped)
-		// Open may still be running, or something may keep the server from stopping.
-		time.Sleep(4 * stopTime)
-		os.Exit(1)
-	}()
-	assets, err := kwy.NewAssets(http.NotFoundHandler(), o.Manifest)
-	if err != nil {
-		return err
-	}
-	site, err := open()
-	if err != nil {
-		return err
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	server := &http.Server{Handler: Handler(site, kwy.Options{Assets: assets, Development: true})}
-	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(listener) }()
-	if _, err := fmt.Fprintf(control, "%s %s\n", o.Token, listener.Addr()); err != nil {
-		return err
-	}
-	select {
-	case err := <-failed:
-		return err
-	case <-stopped:
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), stopTime)
-	defer cancel()
-	server.Shutdown(ctx)
-	if s, ok := any(site).(io.Closer); ok {
-		if err := s.Close(); err != nil {
-			log.Print(err)
-		}
+	return Handler(p.site, kwy.Options{Assets: assets, Development: true}), nil
+}
+
+// Close closes the site.
+func (p *Program) Close() error {
+	if s, ok := p.site.(io.Closer); ok {
+		return s.Close()
 	}
 	return nil
 }

@@ -66,7 +66,7 @@ func (d *developer) setIslands(islands []island) error {
 	if err != nil {
 		return err
 	}
-	if err := removeOthers(filepath.Join(d.dir, d.gen), append(slices.Clone(ids), "runtime", "server")); err != nil {
+	if err := removeOthers(filepath.Join(d.dir, d.gen), append(slices.Clone(ids), "runtime", "server", "yaegi")); err != nil {
 		return err
 	}
 	paths, err := importPaths(d.dir, patterns)
