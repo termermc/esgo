@@ -74,11 +74,52 @@ const tests = {
     await until("the frame loads once visible", () => $("#time"))
     await until("the island starts once visible", () => { bottom.click(); return bottom.textContent !== "At the bottom: 0" })
 
+    // Scroll positions.
+    const y = win().scrollY
+    check("scrolled down", y > 300)
+    all("main li a")[1].click()
+    await until("a new page starts at the top", () => text("h1") === "Kind" && win().scrollY === 0)
+    win().history.back()
+    await until("going back restores the scroll position", () => text("h1") === "Albums" && Math.abs(win().scrollY - y) < 100)
+    win().history.forward()
+    await until("forward", () => text("h1") === "Kind" && path() === "/albums/kind" && win().scrollY === 0)
+    check("still not loaded fully", sameDocument())
+
+    // Links within the page.
+    const add = (attributes) => {
+      const a = doc().createElement("a")
+      for (const [name, value] of Object.entries(attributes)) a.setAttribute(name, value)
+      doc().body.append(a)
+      return a
+    }
+    const heading = $("h1")
+    add({ href: "#reviews" }).click()
+    await until("link to an element", () => win().location.hash === "#reviews")
+    await pause(100)
+    check("does not load the page", $("h1") === heading && sameDocument())
+    win().history.back()
+    await until("and back", () => win().location.hash === "" && $("h1") === heading)
+
+    // Clicks that the browser must handle. The listener runs last, and stops them.
+    let prevented
+    win().addEventListener("click", (e) => { prevented = e.defaultPrevented; e.preventDefault() })
+    const stays = (name, attributes, init = {}) => {
+      prevented = undefined
+      add({ href: "/", ...attributes }).dispatchEvent(new (win().MouseEvent)("click", { bubbles: true, cancelable: true, ...init }))
+      check(name + " is left to the browser", prevented === false)
+    }
+    stays("ctrl+click", {}, { ctrlKey: true })
+    stays("a new tab", { target: "_blank" })
+    stays("a download", { download: "" })
+    stays("another site", { href: "https://example.com/" })
+    stays("a FullLoad link", { "data-kwy-document": "" })
+    await pause(50)
+    check("and the page stayed", path() === "/albums/kind" && sameDocument())
+
+    check("only loads the fallback if it needs it", usesFallback() === old)
+
     // Pages of another kind.
-    const link = doc().createElement("a")
-    link.href = "/@plain"
-    doc().body.append(link)
-    link.click()
+    win().location.href = "/@plain"
     await until("other files open normally", () => path() === "/@plain" && !win().seen && doc().body.textContent === "plain")
   },
 
@@ -171,5 +212,16 @@ const tests = {
     await fetch("/@deploy")
     all("header a")[1].click()
     await until("a new version of the site loads fully", () => text("h1") === "About" && path() === "/about/" && !sameDocument())
+  },
+
+  // The file with the fallback does not load.
+  async missing() {
+    await open("/albums/blue/")
+    await until("island works", () => { button("Likes").click(); return text("header button") !== "Likes: 1" })
+    await until("the problem is logged", () => errors.length > 0)
+    errors.length = 0
+    all("nav a")[0].click()
+    await until("links load pages fully", () => text("h1") === "Albums" && path() === "/" && !sameDocument())
+    await until("islands work there too", () => { button("Likes").click(); return text("header button") !== "Likes: 1" })
   },
 }

@@ -54,18 +54,20 @@ func modes(t *testing.T, f func(t *testing.T, development bool)) {
 func TestServer(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/shop/..."}, Development: development})
-		a, shop := app.New()
-		var gate sync.RWMutex
-		shop.Delay = func() {
-			gate.RLock()
-			gate.RUnlock()
-		}
-		mux := http.NewServeMux()
-		mux.Handle("/", a.Handler(kwy.Options{Assets: assets, Development: development}))
-		mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
-		mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
-		mux.HandleFunc("GET /@plain", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "plain") })
-		runChrome(t, "server", mux)
+		runChrome(t, "server", func(t *testing.T) http.Handler {
+			a, shop := app.New()
+			var gate sync.RWMutex
+			shop.Delay = func() {
+				gate.RLock()
+				gate.RUnlock()
+			}
+			mux := http.NewServeMux()
+			mux.Handle("/", a.Handler(kwy.Options{Assets: assets, Development: development}))
+			mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
+			mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
+			mux.HandleFunc("GET /@plain", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "plain") })
+			return mux
+		})
 	})
 }
 
@@ -77,7 +79,17 @@ func TestStatic(t *testing.T) {
 		if err := build.Pages(out, a, assets, "/", "/albums/blue", "/albums/kind", "/albums/low"); err != nil {
 			t.Fatal(err)
 		}
-		runChrome(t, "static", http.FileServer(http.Dir(out)))
+		site := http.FileServer(http.Dir(out))
+		runChrome(t, "static", func(*testing.T) http.Handler { return site })
+		t.Run("missing", func(t *testing.T) {
+			runScenario(t, "missing", true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "history") {
+					http.NotFound(w, r)
+					return
+				}
+				site.ServeHTTP(w, r)
+			}))
+		})
 	})
 }
 
@@ -88,41 +100,67 @@ func TestBrowser(t *testing.T) {
 			t.Fatal(err)
 		}
 		files := http.FileServer(http.Dir(out))
-		runChrome(t, "browser", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(r.URL.Path))); err != nil {
 				r.URL.Path = "/"
 			}
 			files.ServeHTTP(w, r)
-		}))
+		})
+		runChrome(t, "browser", func(*testing.T) http.Handler { return site })
 	})
 }
 
 func TestMixed(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/mixed/..."}, Browser: "./examples/mixed/browser", Development: development})
-		if err := build.Pages(out, mixed.Pages(), assets, "/", "/about"); err != nil {
-			t.Fatal(err)
-		}
-		mux := http.NewServeMux()
-		files := http.FileServer(http.Dir(out))
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			// Both versions can have the same modification time, in seconds.
-			w.Header().Set("Cache-Control", "no-store")
-			files.ServeHTTP(w, r)
-		})
-		mux.HandleFunc("GET /@deploy", func(w http.ResponseWriter, _ *http.Request) {
-			for _, name := range []string{"index.html", "about/index.html"} {
-				name = filepath.Join(out, name)
-				page, _ := os.ReadFile(name)
-				os.WriteFile(name, []byte(strings.Replace(string(page), `.js"></script>`, `.js?new"></script>`, 1)), 0o644)
+		runChrome(t, "mixed", func(t *testing.T) http.Handler {
+			if err := build.Pages(out, mixed.Pages(), assets, "/", "/about"); err != nil {
+				t.Fatal(err)
 			}
+			mux := http.NewServeMux()
+			files := http.FileServer(http.Dir(out))
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				// Both versions can have the same modification time, in seconds.
+				w.Header().Set("Cache-Control", "no-store")
+				files.ServeHTTP(w, r)
+			})
+			mux.HandleFunc("GET /@deploy", func(w http.ResponseWriter, _ *http.Request) {
+				for _, name := range []string{"index.html", "about/index.html"} {
+					name = filepath.Join(out, name)
+					page, _ := os.ReadFile(name)
+					os.WriteFile(name, []byte(strings.Replace(string(page), `.js"></script>`, `.js?new"></script>`, 1)), 0o644)
+				}
+			})
+			return mux
 		})
-		runChrome(t, "mixed", mux)
 	})
 }
 
-// runChrome runs a scenario of tests_test.js on a site.
-func runChrome(t *testing.T, scenario string, site http.Handler) {
+// runChrome runs a scenario of tests_test.js on a site, with the Navigation API and
+// without it.
+func runChrome(t *testing.T, scenario string, site func(t *testing.T) http.Handler) {
+	t.Helper()
+	// Each has its own site, because the scenarios change it.
+	t.Run("navigation", func(t *testing.T) { runScenario(t, scenario, false, site(t)) })
+	t.Run("history", func(t *testing.T) { runScenario(t, scenario, true, site(t)) })
+}
+
+// oldBrowser removes the Navigation API from the pages of a site.
+type oldBrowser struct{ http.ResponseWriter }
+
+func (w oldBrowser) WriteHeader(status int) {
+	w.Header().Del("Content-Length")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w oldBrowser) Write(b []byte) (int, error) {
+	_, err := io.WriteString(w.ResponseWriter, strings.Replace(string(b), "<head>", `<head><script src="/@old.js"></script>`, 1))
+	return len(b), err
+}
+
+func (w oldBrowser) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func runScenario(t *testing.T, scenario string, old bool, site http.Handler) {
 	t.Helper()
 	chrome := ""
 	for _, name := range []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"} {
@@ -139,12 +177,18 @@ func runChrome(t *testing.T, scenario string, site http.Handler) {
 		switch r.URL.Path {
 		case "/@test":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, "<!doctype html><body data-test=%q><script type=module>%s\n%s</script>", scenario, scenarios, driver)
+			fmt.Fprintf(w, "<!doctype html><body data-test=%q data-old=%t><script type=module>%s\n%s</script>", scenario, old, scenarios, driver)
 		case "/@report":
 			text, _ := io.ReadAll(r.Body)
 			reports <- string(text)
+		case "/@old.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			io.WriteString(w, `Object.defineProperty(window, "navigation", { value: undefined })`)
 		default:
 			w.Header().Set("Content-Security-Policy", csp)
+			if old {
+				w = oldBrowser{w}
+			}
 			site.ServeHTTP(w, r)
 		}
 	}))

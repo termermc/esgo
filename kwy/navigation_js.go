@@ -7,79 +7,155 @@ import (
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
+	//js:dynamic
+	"pkg.termer.net/kwy/internal/history"
 )
+
+var handling bool // package history has loaded and started
 
 var errRedirects = errors.New("kwy: too many redirects")
 
-func navigate(url, history string) {
-	if nav := js.Global().Get("navigation"); !nav.IsUndefined() {
-		result := nav.Call("navigate", url, meta.Object(map[string]string{"history": history}))
-		// A newer navigation makes these fail, which is not a problem.
-		ignore := js.FuncOf(func(js.Value, []js.Value) any { return nil })
-		result.Get("committed").Call("catch", ignore)
-		result.Get("finished").Call("catch", ignore)
-	} else {
-		openPage(url)
-	}
+// hasNavigation reports whether the browser has the Navigation API. The first
+// versions of it could not tell which link or form a navigation came from, so they
+// do not count.
+func hasNavigation() bool {
+	event := js.Global().Get("NavigateEvent")
+	return exists(js.Global().Get("navigation")) && exists(event) &&
+		js.Global().Get("Object").Call("hasOwn", event.Get("prototype"), "sourceElement").Bool()
 }
 
-// handleNavigation makes links and forms load pages without starting over. In
-// browsers without the Navigation API, they work as if Kwy was not there.
-func handleNavigation() {
-	nav := js.Global().Get("navigation")
-	if nav.IsUndefined() {
+func navigate(url string, replace bool) {
+	if !hasNavigation() {
+		go func() {
+			err := meta.Dyn(func() {
+				if handling { // otherwise the page did not start yet
+					history.GoTo(url, replace)
+				} else {
+					openPage(url)
+				}
+			})
+			if err != nil {
+				openPage(url)
+			}
+		}()
 		return
 	}
-	listen(nav, "navigate", func(e js.Value) {
+	mode := "auto"
+	if replace {
+		mode = "replace"
+	}
+	result := js.Global().Get("navigation").Call("navigate", url, meta.Object(map[string]string{"history": mode}))
+	// A newer navigation makes these fail, which is not a problem.
+	ignore := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+	result.Get("committed").Call("catch", ignore)
+	result.Get("finished").Call("catch", ignore)
+}
+
+// visit is a navigation that Kwy does instead of the browser.
+type visit struct {
+	f    *FrameHandle
+	l    *load
+	form js.Value // or null
+	// redirected changes the address, if the visit is still the latest one.
+	redirected func(src string)
+}
+
+// newVisit returns the visit for a navigation, or nil if the browser must do it.
+// source is a link, a form, or a button of a form, if there is one. data is a
+// FormData if the method is POST.
+func newVisit(url, source, data js.Value) *visit {
+	v := &visit{f: page, l: &load{method: "GET", src: pathOf(url)}, form: js.Null()}
+	if exists(source) {
+		if owner := source.Get("form"); exists(owner) {
+			v.form = owner
+		} else if source.Get("localName").String() == "form" {
+			v.form = source
+		}
+		el := source
+		if exists(v.form) {
+			el = v.form
+		}
+		if el.Call("hasAttribute", "data-kwy-document").Bool() {
+			return nil
+		}
+		if name := el.Call("getAttribute", "data-kwy-target"); !name.IsNull() {
+			v.f = FrameNamed(name.String())
+			if v.f == nil {
+				return nil
+			}
+			if src := el.Call("getAttribute", "data-kwy-src"); !src.IsNull() {
+				v.l.src = src.String()
+			}
+		}
+	}
+	if exists(data) {
+		v.l.method = "POST"
+		v.l.body = data
+		v.l.multipart = exists(v.form) && v.form.Get("enctype").String() == "multipart/form-data"
+	}
+	return v
+}
+
+// keepsAddress reports whether the visit is not a navigation for the user, because
+// it only changes a part of the page.
+func (v *visit) keepsAddress() bool { return !v.f.top && v.l.method == "POST" }
+
+func pathOf(url js.Value) string {
+	return url.Get("pathname").String() + url.Get("search").String()
+}
+
+// handleNavigation makes links and forms load pages without starting over.
+func handleNavigation() {
+	if !hasNavigation() {
+		// Until this has loaded, or if it does not, the browser loads pages fully.
+		go func() {
+			err := meta.Dyn(func() {
+				history.Handle(&history.Options{Open: openPage, NewVisit: func(url, source, data js.Value) *history.Visit {
+					v := newVisit(url, source, data)
+					if v == nil {
+						return nil
+					}
+					return &history.Visit{WholePage: v.f.top, KeepsAddress: v.keepsAddress(), Follow: func(redirected func(string)) bool {
+						v.redirected = redirected
+						return v.follow()
+					}}
+				}})
+				handling = true
+			})
+			if err != nil {
+				logError(err)
+			}
+		}()
+		return
+	}
+	listen(js.Global().Get("navigation"), "navigate", func(e js.Value) {
 		if leaving || !e.Get("canIntercept").Bool() || e.Get("hashChange").Bool() || !e.Get("downloadRequest").IsNull() || e.Get("navigationType").String() == "reload" {
 			return
 		}
-		url := js.Global().Get("URL").New(e.Get("destination").Get("url"))
-		l := &load{method: "GET", src: url.Get("pathname").String() + url.Get("search").String()}
-		f := page
-		// The element is a link, form, or submit button.
-		el := e.Get("sourceElement")
-		form := js.Null()
-		if exists(el) {
-			if owner := el.Get("form"); exists(owner) {
-				form = owner
-			} else if el.Get("localName").String() == "form" {
-				form = el
-			}
-			if exists(form) {
-				el = form
-			}
-			if el.Call("hasAttribute", "data-kwy-document").Bool() {
-				return
-			}
-			if name := el.Call("getAttribute", "data-kwy-target"); !name.IsNull() {
-				f = FrameNamed(name.String())
-				if f == nil {
-					return
-				}
-				if src := el.Call("getAttribute", "data-kwy-src"); !src.IsNull() {
-					l.src = src.String()
-				}
-			}
-		}
-		if data := e.Get("formData"); exists(data) {
-			l.method = "POST"
-			l.body = data
-			l.multipart = exists(form) && form.Get("enctype").String() == "multipart/form-data"
-		}
-		if !f.top && l.method == "POST" {
-			// The page stays the same, so this must not change the address bar.
-			e.Call("preventDefault")
-			go follow(f, l, e, form)
+		v := newVisit(js.Global().Get("URL").New(e.Get("destination").Get("url")), e.Get("sourceElement"), e.Get("formData"))
+		if v == nil {
 			return
+		}
+		if v.keepsAddress() {
+			e.Call("preventDefault")
+			go v.follow()
+			return
+		}
+		v.redirected = func(src string) {
+			if !e.Get("signal").Get("aborted").Bool() {
+				e.Call("scroll")
+				leaving = true
+				js.Global().Get("history").Call("replaceState", js.Null(), "", src)
+				leaving = false
+			}
 		}
 		options := map[string]any{"handler": js.FuncOf(func(js.Value, []js.Value) any {
 			return js.ValueOf(meta.Async(func() struct{} {
-				follow(f, l, e, form)
+				v.follow()
 				return struct{}{}
 			}))
 		})}
-		if !f.top {
+		if !v.f.top {
 			options["scroll"] = "manual"
 			options["focusReset"] = "manual"
 		}
@@ -87,38 +163,36 @@ func handleNavigation() {
 	})
 }
 
-// follow loads the content for a navigation.
-func follow(f *FrameHandle, l *load, e, form js.Value) {
+// follow loads the content for a visit. It reports whether it is on the page.
+func (v *visit) follow() (ok bool) {
 	defer func() {
 		// The browser would only cancel the navigation, without saying why.
-		if v := recover(); v != nil {
-			err, ok := v.(error)
-			if !ok {
+		if p := recover(); p != nil {
+			err, isError := p.(error)
+			if !isError {
 				err = errors.New("kwy: panic during navigation")
 			}
 			logError(err)
 		}
 	}()
-	res, err := f.load(l)
+	res, err := v.f.load(v.l)
 	if err == errReplaced {
-		return
+		return false
 	}
 	if err != nil {
 		logError(err)
-		if f.top && l.method == "GET" {
-			openPage(l.src) // the browser explains the problem
+		if v.f.top && v.l.method == "GET" {
+			openPage(v.l.src) // the browser explains the problem
 		}
-		return
+		return false
 	}
-	if l.method != "GET" && res.status < 400 && exists(form) && form.Get("isConnected").Bool() {
-		form.Call("reset")
+	if v.l.method != "GET" && res.status < 400 && exists(v.form) && v.form.Get("isConnected").Bool() {
+		v.form.Call("reset")
 	}
-	if f.top && res.src != l.src && !e.Get("signal").Get("aborted").Bool() {
-		e.Call("scroll")
-		leaving = true
-		js.Global().Get("history").Call("replaceState", js.Null(), "", res.src)
-		leaving = false
+	if v.f.top && res.src != v.l.src {
+		v.redirected(res.src)
 	}
+	return true
 }
 
 func exists(v js.Value) bool { return !v.IsUndefined() && !v.IsNull() }

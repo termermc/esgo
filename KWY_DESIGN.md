@@ -110,7 +110,9 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 | Browser | `kwy.Run(app)` and `build.Shell` | `index.html` and scripts |
 | Mix | `kwy.Run(app)` and `build.Pages` | static pages. Paths with a route in the browser use it, and others load a file. |
 
-- Navigation uses the browser's Navigation API. Without it, links and forms load pages normally.
+- **Decided.** Navigation uses the [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) of the browser's Navigation API, and only falls back to something else without it.
+- **Decided.** The fallback is a separate file, which only browsers that need it load. Until it is there, or if it does not load, links and forms load pages fully.
+- The fallback handles `click`, `submit`, and `popstate` events, and changes the address with the History API. It restores scroll positions and focus itself, but cannot show the browser's loading indicator. It is also used if events have no `sourceElement`, since `Target` and `FullLoad` need it.
 - The handler rejects forms from other sites, using `http.CrossOriginProtection`.
 - A page that has a mistake or a failed frame cannot be exported.
 
@@ -120,9 +122,10 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation | 8,300 |
+| Runtime: islands, frames, HTML diffing, navigation | 8,500 |
+| Fallback for browsers without the Navigation API, which only they load | 1,300 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server | 10,600 |
+| All of `friends`, which has no server, without the fallback | 10,900 |
 
 ## Known limits
 

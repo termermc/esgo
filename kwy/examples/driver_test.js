@@ -5,6 +5,7 @@ const frame = document.createElement("iframe")
 frame.style = "width: 800px; height: 600px"
 document.body.append(frame)
 const errors = []
+const old = document.body.dataset.old === "true"
 const win = () => frame.contentWindow
 const doc = () => frame.contentDocument
 const $ = (selector) => doc().querySelector(selector)
@@ -35,13 +36,17 @@ async function open(url) {
   win().seen = true
   win().addEventListener("error", (e) => errors.push(e.message))
   win().addEventListener("unhandledrejection", (e) => errors.push("rejection: " + (e.reason?.stack ?? e.reason)))
+  // The fallback loads later, and until then the browser handles links.
+  if (old && document.body.dataset.test !== "missing") await until("fallback starts", () => usesFallback() && win().history.scrollRestoration === "manual")
   const log = win().console.error
   win().console.error = (...args) => { errors.push(args.map((a) => a?.stack ?? a?.error?.stack ?? String(a)).join(" ")); log(...args) }
 }
+const usesFallback = () => win().performance.getEntriesByType("resource").some((r) => r.name.includes("history"))
 const sameDocument = () => win().seen === true
 
 try {
   await tests[document.body.dataset.test]()
+  if (path() !== "/@plain") await until("only loads the fallback if it needs it", () => (win().navigation === undefined) === old && usesFallback() === old)
   check("no errors: " + errors.join("\n"), errors.length === 0)
 } catch (e) {
   lines.push("FAIL " + e.message + "\nerrors: " + errors.join("\n"))

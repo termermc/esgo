@@ -114,7 +114,7 @@ func reloadPage() {
 }
 
 // Navigate goes to another page, as a link does.
-func Navigate(url string) { navigate(url, "auto") }
+func Navigate(url string) { navigate(url, false) }
 
 // ReplaceURL is like Navigate, but the back button skips the current page.
-func ReplaceURL(url string) { navigate(url, "replace") }
+func ReplaceURL(url string) { navigate(url, true) }
