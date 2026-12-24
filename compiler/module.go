@@ -885,6 +885,9 @@ func (g *gen) typeDecls(ti *ir.TypeInfo, exportName func(*ir.Sym) bool) []js.Stm
 			if f.Keep {
 				m := g.function(f.Name, f.Func, false)
 				c.Methods = append(c.Methods, m)
+				for _, sig := range g.pruner.markers(f) {
+					c.Methods = append(c.Methods, js.Func{Name: sig, OneLine: true})
+				}
 			}
 		}
 		out = append(out, c)

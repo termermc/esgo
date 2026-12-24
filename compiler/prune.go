@@ -1,8 +1,11 @@
 package compiler
 
-import "pkg.termer.net/esgo/compiler/internal/ir"
+import (
+	"go/token"
+	"slices"
 
-import "slices"
+	"pkg.termer.net/esgo/compiler/internal/ir"
+)
 
 // prune finds what the program needs. In production, everything else is left out.
 // Development builds keep everything, so that a package's output does not depend
@@ -10,7 +13,7 @@ import "slices"
 func (p *program) prune(roots []*source) {
 	pr := &pruner{
 		program: p, decls: map[*ir.Sym]*ir.Decl{}, classes: map[*ir.Sym]*ir.TypeInfo{}, live: map[any]bool{}, methods: map[string]bool{},
-		converted: map[*ir.TypeInfo]bool{}, crossRef: map[*ir.Sym]bool{}, polyfills: map[string]map[string]bool{},
+		converted: map[*ir.TypeInfo]bool{}, crossRef: map[*ir.Sym]bool{}, polyfills: map[string]map[string]bool{}, asked: map[string]map[ir.Method]token.Pos{},
 	}
 	p.pruner = pr
 	for _, ti := range p.types {
@@ -74,7 +77,7 @@ func (p *program) prune(roots []*source) {
 					pr.keepClass(ti)
 				}
 				for _, f := range ti.Forwarders {
-					if pr.methods[f.Key] && !f.Keep {
+					if pr.methods[f.Name] && !f.Keep {
 						pr.keepClass(ti)
 						pr.forwarder(ti, f)
 						changed = true
@@ -83,6 +86,7 @@ func (p *program) prune(roots []*source) {
 			}
 		}
 	}
+	pr.findClashes()
 	pr.helpers()
 }
 
@@ -94,6 +98,9 @@ type pruner struct {
 	methods   map[string]bool
 	converted map[*ir.TypeInfo]bool
 	crossRef  map[*ir.Sym]bool
+	asked     map[string]map[ir.Method]token.Pos // what checks for interfaces look for, by name
+	clashes   map[string][]string                // signatures that need a marker, by name
+	marked    map[string]bool                    // those that a type has
 	copies    []*ir.Copy
 	equals    []*ir.Equal
 	polyfills map[string]map[string]bool
@@ -151,10 +158,16 @@ func (pr *pruner) visit(refs []any) {
 				pr.keepClass(n.Type)
 			}
 			for _, m := range n.Methods {
-				pr.methods[m] = true
+				pr.methods[m.Name] = true
+				if pr.asked[m.Name] == nil {
+					pr.asked[m.Name] = map[ir.Method]token.Pos{}
+				}
+				if pr.asked[m.Name][m] == token.NoPos {
+					pr.asked[m.Name][m] = n.Pos
+				}
 			}
 		case *ir.IfaceCall:
-			pr.methods[n.Method] = true
+			pr.methods[n.Name] = true
 		case *ir.JSON:
 			if c := n.Codec(); !pr.live[c] && c.Decl != nil {
 				pr.live[c] = true

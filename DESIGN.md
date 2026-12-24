@@ -147,7 +147,7 @@ Structs without methods are plain objects in every build. The exception to both 
 
 - Named non-struct types such as `type ID int` are wrapped when converted to an interface, but only if they have methods or have opted into type checks. Type assertions unwrap them. Comparing two interface values uses a helper, since Go compares wrapped values by value. The wrapper's field is `$v`, which cannot conflict with Go names.
 - Pointers to such types (`*ID`) cannot be stored in an interface yet if `ID` has methods.
-- Unused forwarders are found by method name only, matching how interface checks work.
+- Unused forwarders are found by method name only.
 - Unlike in Go, a nil pointer stored in an interface equals `nil`, structs stored in interfaces are compared by identity, and comparing uncomparable values does not panic.
 
 ### Pointers
@@ -164,7 +164,21 @@ Structs without methods are plain objects in every build. The exception to both 
 
 - Types that implement `error` are opted in automatically. They almost always end up as classes anyway, because they are used through the `error` interface. `errors.As` and type checks on errors therefore work without annotations.
 - Checks for `string` and `bool` are allowed and use `typeof`. Checks for numeric types are a compile error, because `int` and `float64` are both JavaScript numbers.
-- Checks for interface types, such as `x.(fmt.Stringer)`, are allowed. They test whether the methods exist by name, but not their signatures.
+- Checks for interface types, such as `x.(fmt.Stringer)`, are allowed. They test whether the methods exist by name. If the program also has a type whose method has that name but another signature, checking the name is not enough. The types then get an empty method that is named after the signature, and the check looks for that:
+
+```js
+class Joined {
+  Unwrap() { return Joined_Unwrap(this) }
+  "Unwrap() []error"() {}
+}
+
+typeof err?.["Unwrap() []error"] === "function"
+```
+
+  - Calls do not change, because a type cannot have two methods with the same name. Without such a clash, neither does anything else.
+  - A method whose signature depends on a type parameter of its type matches any signature, because all instances share a class. Unnamed structs and interfaces in signatures are not told apart.
+  - `Error() string` and the methods of external packages are only checked by name, since errors from JavaScript and code that is compiled elsewhere have no such markers.
+  - If a check would find an async method where the interface expects a sync one, it is a compile error. The caller would otherwise use a promise as if it were the result.
 - `User` and `*User` are the same JavaScript object, so each type can be checked in only one of those forms. Using the other is a compile error.
 
 **Proposed.** The opt-in is a `//js:typed` comment on the type. Unknown `//js:` comments are a compile error, so a misspelling cannot be silently ignored.
@@ -410,7 +424,7 @@ func Split(s, sep string) []string {
 - `json.Unmarshal` only accepts a pointer to a named struct, or to a type parameter that is one. The compiler generates a decoder for the type, and passes it to generic functions as a hidden argument. It does not check that JSON values have the right type, and it matches field names by exact case.
 - `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
 - Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, or `[]byte` yet.
-- `errors.AsType` returns nil when it finds nothing, even if the type is a struct.
+- `errors.AsType` returns nil when it finds nothing, even if the type is a struct. `errors.As` is not supported.
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
 - `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.
@@ -589,7 +603,7 @@ Facts about exported functions and types form the package summary used for incre
 - Listing always runs for patterns with `...`, since only the `go` command knows which packages they match.
 - Files are checked for changes on every build, so a dev server does not need to say what changed. `esgo -watch` works this way.
 - User packages are type-checked by esgo itself. The `go` command only compiles the standard library, whose types come from its build cache.
-- Whole-program analysis may only remove code, such as unused functions. It never changes how the remaining code is generated, so a package's output does not depend on its importers, and production does not behave differently from development. There are two deliberate exceptions: runtime checks, and structs becoming plain objects when none of their methods remain. The program cannot observe the second.
+- Whole-program analysis may only remove code, such as unused functions. It never changes how the remaining code is generated, so a package's output does not depend on its importers, and production does not behave differently from development. There are three deliberate exceptions: runtime checks, structs becoming plain objects when none of their methods remain, and the markers for [interface checks](#runtime-type-information) whose methods clash. The program cannot observe the second. The third depends on packages that may not import each other, so an edit can change a module elsewhere, but only one that has such a type or check. Finding clashes takes less than half a millisecond in a program with 1,500 types that are checked for.
 
 ### Source maps
 

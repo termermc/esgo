@@ -24,15 +24,35 @@ export function Is(err, target) {
     if (typeof err?.Is === "function" && err.Is(target)) {
       return true
     }
+    if (typeof err?.Unwrap === "function") {
+      for (const err$1 of err.Unwrap()) {
+        if (Is(err$1, target)) {
+          return true
+        }
+      }
+      return false
+    }
     err = Unwrap(err)
+    if (err == null) {
+      return false
+    }
   }
-  return false
+  return target == null
 }
 
 export function AsType(err, E_type) {
   while (err != null) {
     if (err instanceof E_type) {
       return [err, true]
+    }
+    if (typeof err?.Unwrap === "function") {
+      for (const err$1 of err.Unwrap()) {
+        const [e, ok] = AsType(err$1, E_type)
+        if (ok) {
+          return [e, true]
+        }
+      }
+      break
     }
     err = Unwrap(err)
   }

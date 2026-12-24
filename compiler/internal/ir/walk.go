@@ -386,7 +386,7 @@ func children(n any, f func(any) bool) {
 		if n.X != nil {
 			Walk(n.X, f)
 		}
-	case *Blank, *Branch, *Global, *JSON, *Layout, *Lit, *Local, *LocalRef, *Null, *Polyfill, *StrLit, *Sym, *SymRef, *TypeInfo, *Undefined:
+	case *Blank, *Branch, *Global, *JSON, *Layout, *Lit, *Local, *LocalRef, *Method, *Null, *Polyfill, *StrLit, *Sym, *SymRef, *TypeInfo, *Undefined:
 	default:
 		panic(fmt.Sprintf("ir: Walk does not know %T", n))
 	}

@@ -272,3 +272,27 @@ func urls(u *url.URL, v url.Values) {
 	var zero url.URL        // want "type url.URL is not supported by esgo; use pkg.termer.net/esgo/weburl"
 	_ = zero.Path
 }
+
+type loader struct{ c chan int }
+
+func (l *loader) Load() string {
+	<-l.c
+	return ""
+}
+
+func (l *loader) Load2() string {
+	<-l.c
+	return ""
+}
+
+type load2 interface {
+	//js:async
+	Load2() string
+}
+
+func loads() bool {
+	var v any = &loader{}
+	_, async := v.(load2)
+	_, other := v.(interface{ Load() int })
+	return async && other
+}

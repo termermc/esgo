@@ -505,7 +505,11 @@ func (g *gen) typeTest(e *ir.TypeTest) js.Expr {
 		return js.Binary{Op: "instanceof", X: x, Y: g.ident(e.Type.Sym)}
 	}
 	var out js.Expr
-	for _, name := range e.Methods {
+	for _, m := range e.Methods {
+		name := m.Name
+		if g.pruner.clash(m) {
+			name = m.Sig
+		}
 		test := js.Binary{Op: "===", X: js.Unary{Op: "typeof", X: js.Member{X: x, Name: name, Optional: true}}, Y: js.Str{Value: "function"}}
 		if out == nil {
 			out = test
@@ -613,6 +617,9 @@ func (g *gen) stmtFrom(s ir.Stmt) []js.Stmt {
 		}
 		return []js.Stmt{js.Assign{Op: "=", X: g.expr(s.Target), Y: js.Array{List: js.Args(append([]js.Expr{js.Spread{X: g.expr(s.Slice)}}, elems...)...)}}}
 	case *ir.If:
+		if len(s.Else) == 0 && g.never(s.Cond) {
+			return nil
+		}
 		return []js.Stmt{js.If{Cond: g.expr(s.Cond), Then: g.stmts(s.Then), Else: g.stmts(s.Else)}}
 	case *ir.For:
 		if s.Init == nil && s.Post == nil && s.Cond != nil {

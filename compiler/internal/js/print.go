@@ -955,7 +955,7 @@ func (p *printer) inline(s Stmt) {
 			if m.Async {
 				p.ws("async ")
 			}
-			p.ws(m.Name)
+			p.ws(p.methodName(m.Name))
 			p.params(m.Params)
 			p.ws(" ")
 			p.body(m.Body, true)
@@ -1032,11 +1032,19 @@ func (p *printer) classMin(s Class) {
 		if m.Async {
 			p.kw("async")
 		}
-		p.ws(m.Name)
+		p.ws(p.methodName(m.Name))
 		p.params(m.Params)
 		p.body(m.Body, true)
 	}
 	p.ws("}")
+}
+
+// methodName returns the name of a method in a class.
+func (p *printer) methodName(name string) string {
+	if IsIdent(name) {
+		return name
+	}
+	return p.quote(name)
 }
 
 // quote returns a string literal, with the quotes that need fewer escapes.

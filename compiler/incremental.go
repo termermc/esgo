@@ -301,7 +301,11 @@ func (c *Compiler) compile(l *listing, order []string) (*Result, error) {
 	if len(errs) > 0 {
 		return nil, sortDiags(errs)
 	}
+	p.diags = nil
 	p.prune(roots)
+	if len(p.diags) > 0 {
+		return nil, sortDiags(p.diags)
+	}
 	res, generated, err := p.generate(roots)
 	c.stats.generated = generated
 	return res, err

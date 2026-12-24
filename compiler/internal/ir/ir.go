@@ -139,7 +139,6 @@ type (
 	// IfaceCall calls a method through an interface.
 	IfaceCall struct {
 		X      Expr
-		Method string // for finding unused methods
 		Name   string
 		Args   []Expr
 		Layout Layout
@@ -191,8 +190,9 @@ type (
 		// One of these is set.
 		Type    *TypeInfo
 		Typeof  string
-		Methods []string // names and signatures
-		Class   Expr     // for a type parameter
+		Methods []Method
+		Class   Expr // for a type parameter
+		Pos     token.Pos
 	}
 	// TypeAssert checks a single-value type assertion in development builds.
 	TypeAssert struct {

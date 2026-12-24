@@ -59,11 +59,26 @@ func (n *JSON) Codec() *Codec {
 
 // Forwarder is a class method that calls a freestanding function.
 type Forwarder struct {
-	Name string
-	Key  string // name and signature
+	Method
 	Func *Func
 	refs []any
 	Keep bool
+}
+
+// Method identifies a method. A type cannot have two with the same name, so calls
+// only need the name, but checks for interface types also depend on the signature.
+type Method struct {
+	Name string
+	// Sig is the name and signature as text. It is the same for all identical
+	// signatures, but sometimes also for others. It is empty if the signature
+	// depends on a type parameter.
+	Sig   string
+	Async bool
+}
+
+// Same reports whether two methods with the same name could have the same signature.
+func (m Method) Same(other Method) bool {
+	return m.Sig == "" || other.Sig == "" || m.Sig == other.Sig
 }
 
 // FindRefs returns the nodes in n that matter to whole-program analysis.

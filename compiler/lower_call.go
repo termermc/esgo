@@ -177,7 +177,7 @@ func (l *lower) methodCall(n ast.Node, x ir.Expr, sel *types.Selection, fn *type
 	if isInterface(t) {
 		async := l.methodDirective(fn, "async")
 		l.calleeAsync = async
-		x := &ir.IfaceCall{X: x, Name: fn.Name(), Method: methodKey(fn), Args: args, Layout: layout}
+		x := &ir.IfaceCall{X: x, Name: fn.Name(), Args: args, Layout: layout}
 		if !async || l.noAwait {
 			return x
 		}

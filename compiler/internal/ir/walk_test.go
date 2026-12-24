@@ -78,7 +78,7 @@ func TestWalk(t *testing.T) {
 		&Bounded{}, &Box{}, &Branch{}, &Call{}, &Codec{}, &Cond{}, &Construct{}, &Copy{}, &Decl{}, &Declare{},
 		&DeferScope{}, &Deref{}, &Destructure{}, &Dyn{}, &Equal{}, &ExprStmt{}, &FieldPtr{}, &Fits32{}, &For{},
 		&ForOf{}, &Forwarder{}, &Func{}, &Global{}, &If{}, &IfaceCall{}, &IncDec{}, &Index{}, &IntDiv{}, &IntRem{},
-		&JSArg{}, &JSON{}, &Labeled{}, &Layout{}, &Lit{}, &Local{}, &LocalRef{}, &Member{}, &NewExpr{}, &Null{},
+		&JSArg{}, &JSON{}, &Labeled{}, &Layout{}, &Lit{}, &Local{}, &LocalRef{}, &Member{}, &Method{}, &NewExpr{}, &Null{},
 		&Object{}, &Panic{}, &Polyfill{}, &Prop{}, &Replace{}, &Return{}, &SetPtr{}, &Shift{}, &Spread{},
 		&StoredByte{}, &StrLit{}, &Switch{}, &Sym{}, &SymRef{}, &ToIface{}, &ToPtr{}, &TryFinally{}, &TypeAssert{},
 		&TypeInfo{}, &TypeTest{}, &Unary{}, &Undefined{},

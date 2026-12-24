@@ -117,6 +117,12 @@ func (g *gen) outputKey() string {
 	if g.pkg.typeRefs == nil {
 		g.pkg.typeRefs = g.findTypes()
 	}
+	for _, t := range g.pkg.tests {
+		for _, m := range t.Methods {
+			b.WriteByte(bit(g.pruner.clash(m)))
+			b.WriteByte(bit(g.pruner.marked[m.Sig]))
+		}
+	}
 	for _, ti := range slices.Concat(g.pkg.types, g.pkg.typeRefs) {
 		b.WriteString(g.typeState(ti))
 	}
@@ -145,7 +151,8 @@ func bit(b bool) byte {
 	return '0'
 }
 
-// findTypes returns the types that a package's code refers to.
+// findTypes returns the types that a package's code refers to, and notes its checks
+// for interfaces.
 func (g *gen) findTypes() []*ir.TypeInfo {
 	refs := slices.Clone(g.pkg.initRefs)
 	for _, d := range g.pkg.decls {
@@ -154,6 +161,11 @@ func (g *gen) findTypes() []*ir.TypeInfo {
 	for _, ti := range g.pkg.types {
 		for _, f := range ti.Forwarders {
 			refs = append(refs, f.FindRefs()...)
+		}
+	}
+	for _, n := range refs {
+		if t, ok := n.(*ir.TypeTest); ok && len(t.Methods) > 0 {
+			g.pkg.tests = append(g.pkg.tests, t)
 		}
 	}
 	return g.typesIn(refs)
@@ -218,6 +230,9 @@ func (g *gen) typeState(ti *ir.TypeInfo) string {
 	}
 	for _, f := range ti.Forwarders {
 		b.WriteByte(bit(f.Keep))
+		if f.Keep {
+			b.WriteString(strings.Join(g.pruner.markers(f), " "))
+		}
 	}
 	if ti.Struct != nil {
 		for f := range ti.Struct.Fields() {

@@ -56,6 +56,8 @@ var variants = map[string][]string{
 		"package a\n\nfunc Ptr[T any](v T) *T { return &v }\n",
 		"package a\n\nfunc Ptr[T any](v T) *T { p := &v; return p }\n",
 		"package a\n\nfunc Ptr[T any](v T) *T { return new(T) }\n",
+		// The method clashes with Shower.
+		"package a\n\nfunc Ptr[T any](v T) *T { return &v }\n\ntype alt struct{ X int }\n\nfunc (a *alt) Show() string { return \"alt\" }\n\nvar Alt any = &alt{}\n",
 	},
 	"b/b.go": {
 		"package b\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/x/a\"\n)\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box {\n\tvar b Box\n\tif err := json.Unmarshal([]byte(s), &b); err != nil {\n\t\treturn Box{}\n\t}\n\treturn b\n}\n\nfunc (b Box) Both() int { return a.Touch(&global) + b.P.X }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
@@ -323,5 +325,49 @@ func TestIncrementalUnusedPackage(t *testing.T) {
 		if _, err := p.same(c, false, "."); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestIncrementalClash adds a type whose method has the same name as one that
+// another package checks for, but another signature. Only the modules that are
+// involved change.
+func TestIncrementalClash(t *testing.T) {
+	const (
+		number = "package a\n\ntype N struct{ X int }\n\nfunc (n *N) Get() int { return n.X }\n\nfunc New() any { return &N{1} }\n"
+		text   = "package b\n\ntype T struct{ X string }\n\nfunc New() any { return &T{\"b\"} }\n"
+		clash  = text + "\nfunc (t *T) Get() string { return t.X }\n"
+		waits  = text + "\nvar c = make(chan int, 1)\n\nfunc (t *T) Get() int { return <-c }\n"
+	)
+	for _, dev := range []bool{false, true} {
+		t.Run(fmt.Sprint(dev), func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t)
+			p.write("a/a.go", number)
+			p.write("b/b.go", text)
+			p.write("check/check.go", "package check\n\nfunc Int(v any) bool {\n\t_, ok := v.(interface{ Get() int })\n\treturn ok\n}\n")
+			p.write("other/other.go", "package other\n\nfunc F(v any) bool {\n\t_, ok := v.(interface{ Set() })\n\treturn ok\n}\n")
+			p.write("main.go", "package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n\t\"example.com/x/check\"\n\t\"example.com/x/other\"\n)\n\nfunc main() { println(check.Int(a.New()), check.Int(b.New()), other.F(1)) }\n")
+			c := New(p.config(dev))
+			for i, step := range []struct {
+				b    string
+				want stats
+				err  string
+			}{
+				{text, stats{1, 5, 5, 5}, ""},
+				{clash, stats{0, 2, 2, 4}, ""}, // a, b, check, and main, which imports b
+				{clash + "\n// A comment.\n", stats{0, 1, 1, 1}, ""},
+				{waits, stats{0, 2, 2, 0}, "check/check.go:4:14: async method b.T.Get could be called after this check, which expects it to be sync; add //js:async to the interface's method"},
+				{text, stats{0, 2, 2, 2}, ""}, // a and check have been like this before,
+			} {
+				p.write("b/b.go", step.b)
+				_, err := p.same(c, dev, ".")
+				if got := fmt.Sprint(err); err != nil && got != p.dir+"/"+step.err || err == nil && step.err != "" {
+					t.Fatalf("step %d: got error %v, want %q", i, err, step.err)
+				}
+				if c.stats != step.want {
+					t.Errorf("step %d: did %+v, want %+v", i, c.stats, step.want)
+				}
+			}
+		})
 	}
 }

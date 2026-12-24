@@ -1207,14 +1207,14 @@ func (l *lower) typeTest(x ir.Expr, t types.Type, n ast.Node) ir.Expr {
 		return &ir.TypeTest{X: x, Class: l.hiddenLocal(tp, "type", "")}
 	}
 	if isInterface(t) {
-		var methods []string
+		var methods []ir.Method
 		for m := range t.Underlying().(*types.Interface).Methods() {
-			methods = append(methods, methodKey(m))
+			methods = append(methods, ir.Method{Name: m.Name(), Sig: methodSig(m, m.Signature()), Async: l.methodDirective(m, "async")})
 		}
 		if len(methods) == 0 {
 			return &ir.Binary{Op: "!=", X: x, Y: &ir.Null{}}
 		}
-		return &ir.TypeTest{X: x, Methods: methods}
+		return &ir.TypeTest{X: x, Methods: methods, Pos: n.Pos()}
 	}
 	elem, isPtr := deref(t)
 	n2 := namedType(elem)
@@ -1297,7 +1297,8 @@ func (l *lower) useType(t types.Type) {
 		} else if ret, ok := f.Body[n-1].(*ir.Return); ok && sig.Results().Len() == 0 && !l.calleeAsync {
 			f.Body[len(f.Body)-1] = &ir.ExprStmt{X: ret.X}
 		}
-		ti.Forwarders = append(ti.Forwarders, &ir.Forwarder{Name: fn.Name(), Key: methodKey(fn), Func: f})
+		m := ir.Method{Name: fn.Name(), Sig: methodSig(fn, sig), Async: l.calleeAsync}
+		ti.Forwarders = append(ti.Forwarders, &ir.Forwarder{Method: m, Func: f})
 	}
 	l.quiet = quiet
 	l.fn = outer

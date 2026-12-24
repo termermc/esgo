@@ -44,7 +44,8 @@ type loweredPkg struct {
 	id       int   // different each time a package is lowered
 	initRefs []any // what inits refer to
 	typeRefs []*ir.TypeInfo
-	outputs  []*output // generated modules, latest first
+	tests    []*ir.TypeTest // for interfaces, set with typeRefs
+	outputs  []*output      // generated modules, latest first
 }
 
 // funcFacts is what callers need to know about a function.
@@ -165,10 +166,6 @@ func (p *program) funcSym(fn *types.Func) *ir.Sym {
 	fn = fn.Origin()
 	return p.sym(fn.Pkg().Path(), funcName(fn), ir.SymFunc, fn.Exported())
 }
-
-// methodKey identifies a method when looking for unused ones. Checks for
-// interface types look at names only, so this does too.
-func methodKey(fn *types.Func) string { return fn.Name() }
 
 func (p *program) hasDirective(key, name string) bool { return p.directives[key][name] }
 
