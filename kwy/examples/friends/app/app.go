@@ -67,7 +67,7 @@ type SidebarProps struct {
 }
 
 func Sidebar(h *Handle[SidebarProps]) Render {
-	Watch(h, h.Props().State)
+	h.Props().State.Watch(h)
 	return func() Node {
 		p := h.Props()
 		return Aside(Details(AttrIf("open", true),
@@ -89,7 +89,7 @@ type ServerPageProps struct {
 }
 
 func ServerPage(h *Handle[ServerPageProps]) Render {
-	Watch(h, h.Props().State)
+	h.Props().State.Watch(h)
 	return func() Node {
 		p := h.Props()
 		label := "Connect"

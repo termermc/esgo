@@ -241,6 +241,7 @@ SayName(user, User_Name)
 - This needs no class or wrapper, including for types like `type ID int`. Using an interface only as a constraint does not keep class methods in production builds.
 - If the type argument is itself an interface, the caller passes `(n) => n.Name()`.
 - Generic functions that call each other forward their hidden arguments.
+- **Proposed.** Generic methods work like generic functions, since methods are freestanding functions. The hidden arguments for the type parameters of the receiver come first, then those of the method. Go does not let interfaces have generic methods, so they are never class methods, and do not stop a type from being stored in an interface.
 - With `//js:inline`, the call becomes a direct `User_Name(user)`.
 - esgo does not emit a copy of the function per type. That would duplicate code, and make a package's output depend on its importers.
 

@@ -50,20 +50,21 @@ func (c *Cart) Add(item Item) {
 	c.Changed() // everyone who watches the cart renders again
 }
 
-var CartProvider = NewProvider[*Cart]()
+var CartProvider = NewProvider[*Cart]() // a key with a type
 
 func Shop(h *Handle[ShopProps]) Render {
-	CartProvider.Provide(h, &Cart{})
+	h.Provide(CartProvider, &Cart{})
 	return func() Node { … }
 }
 
 func CartCount(h *Handle[CartCountProps]) Render {
-	cart := CartProvider.Get(h)
+	cart := h.Get(CartProvider)
 	h.Watch(cart) // until this component is removed
 	return func() Node { return Span(Text(strconv.Itoa(len(cart.items)))) }
 }
 ```
 
+- `Provide`, `Get`, and `Lookup` are generic methods of `Handle`, so everything that a component can do is in one place.
 - `Get` returns the value from the nearest component outside that provides one. It panics if there is none, and `Lookup` reports it instead.
 - The key is a variable with a type. In Remix it is the component that provides the value, which in Go would need a type assertion.
 - It is not called a context, because `kwy.Context` is a request and Go has `context.Context`.
@@ -246,7 +247,7 @@ func NewReview() *Review {
 
 - The Go compiler finds misspelled fields and wrong types.
 - It needs no reflection, struct tags, or generated code. Esgo has no `reflect`, and the same definition must work in a browser. A prototype of this shape gave the same results in Go and in JavaScript from esgo.
-- There are `Text`, `Password`, `Int`, `Float`, and `Bool`. `form.OneOf(f, "size", sizes)` is a choice between values of a string type, shown with `Select` or `Radio`. `form.Custom` has its own functions to decode and format a type. These two are functions because esgo has no generic methods.
+- There are `Text`, `Password`, `Int`, `Float`, and `Bool`. `f.OneOf("size", sizes)` is a choice between values of a string type, shown with `Select` or `Radio`. `f.Custom` has its own functions to decode and format a type.
 - `Value` is the zero value for an optional field that is empty. `Empty` tells the difference.
 - `Check` adds a rule in Go, such as `f.Text("name").Check(func(s string) error { … })`. It does not run for an empty field. Rules for several fields belong in the action. So do rules that need a database, because an island that uses the form has the code of `Check` too.
 
@@ -376,14 +377,14 @@ A form gets a `sent` event once there is a response, and `unsent` if there is no
 
 ### In islands
 
-Rules of the browser are enough for many forms. For more, an island uses the same definition. `f.Watch(h.Update)` then checks a field once the user leaves it. The browser checks the rules that HTML has, and rules from `Check` run as Go in the browser. The server checks everything again.
+Rules of the browser are enough for many forms. For more, an island uses the same definition. `f.Watch(h)` then checks a field once the user leaves it. The browser checks the rules that HTML has, and rules from `Check` run as Go in the browser. The server checks everything again.
 
 What the server found must also get to the island. `f.State()` is for its props, and has the values and problems, without secrets. The island gives them to its own form:
 
 ```go
 func Live(h *Handle[LiveProps]) Render {
 	f := NewContact()
-	f.Watch(h.Update)
+	f.Watch(h)
 	return func() Node {
 		f.Restore(h.Props().Form)
 		return f.Render(…, If(f.Sending(), P(Text("Adding "+f.Name.Value()+"…"))))

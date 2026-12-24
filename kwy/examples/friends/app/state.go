@@ -37,7 +37,7 @@ func (s *State) Find(id string) *Server {
 }
 
 // Watch renders a component again whenever the state changes.
-func Watch[P any](h *Handle[P], s *State) {
+func (s *State) Watch[P any](h *Handle[P]) {
 	id := s.next
 	s.next++
 	h.Mounted(func() { s.listeners[id] = func() { h.Update() } })

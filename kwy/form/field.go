@@ -36,11 +36,11 @@ func (f *Field[T]) Check(rule func(T) error) *Field[T] {
 
 // Custom adds a field with its own type. parse decodes a text that is not empty. The
 // message of its error is for the user.
-func Custom[T any](f *Form, name string, parse func(string) (T, error), format func(T) string, rules ...Rule) *Field[T] {
-	return add(f, name, "text", parse, format, rules)
+func (f *Form) Custom[T any](name string, parse func(string) (T, error), format func(T) string, rules ...Rule) *Field[T] {
+	return f.add(name, "text", parse, format, rules)
 }
 
-func add[T any](f *Form, name, kind string, parse func(string) (T, error), format func(T) string, rules []Rule) *Field[T] {
+func (f *Form) add[T any](name, kind string, parse func(string) (T, error), format func(T) string, rules []Rule) *Field[T] {
 	id := "field-" + name
 	if f.name != "" {
 		id = f.name + "-" + name
@@ -82,12 +82,12 @@ func formatText(s string) string         { return s }
 
 // Text adds a field for text. Lines are separated by "\n".
 func (f *Form) Text(name string, rules ...Rule) *Field[string] {
-	return add(f, name, "text", parseText, formatText, rules)
+	return f.add(name, "text", parseText, formatText, rules)
 }
 
 // Password adds a field for a password, which is never sent back to the browser.
 func (f *Form) Password(name string, rules ...Rule) *Field[string] {
-	return add(f, name, "password", parseText, formatText, append(rules, Secret))
+	return f.add(name, "password", parseText, formatText, append(rules, Secret))
 }
 
 var (
@@ -112,7 +112,7 @@ func parseNumber(s string) (float64, error) {
 
 // Int adds a field for a whole number.
 func (f *Form) Int(name string, rules ...Rule) *Field[int] {
-	return add(f, name, "number", func(s string) (int, error) {
+	return f.add(name, "number", func(s string) (int, error) {
 		if n, err := strconv.Atoi(s); err == nil {
 			return n, nil
 		}
@@ -126,7 +126,7 @@ func (f *Form) Int(name string, rules ...Rule) *Field[int] {
 
 // Float adds a field for a number.
 func (f *Form) Float(name string, rules ...Rule) *Field[float64] {
-	return add(f, name, "number", parseNumber, formatNumber, append(rules, anyStep))
+	return f.add(name, "number", parseNumber, formatNumber, append(rules, anyStep))
 }
 
 func anyStep(c *control) { c.attrs = append(c.attrs, kwy.Attr("step", "any")) }
@@ -135,7 +135,7 @@ func formatNumber(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64)
 
 // Bool adds a checkbox.
 func (f *Form) Bool(name string, rules ...Rule) *Field[bool] {
-	return add(f, name, "checkbox", func(string) (bool, error) { return true, nil }, func(v bool) string {
+	return f.add(name, "checkbox", func(string) (bool, error) { return true, nil }, func(v bool) string {
 		if v {
 			return "on"
 		}
@@ -150,8 +150,8 @@ type Choice[T ~string] struct {
 }
 
 // OneOf adds a field that has one of several values. Other values are not valid.
-func OneOf[T ~string](f *Form, name string, options []T, rules ...Rule) *Choice[T] {
-	return &Choice[T]{add(f, name, "text", func(s string) (T, error) {
+func (f *Form) OneOf[T ~string](name string, options []T, rules ...Rule) *Choice[T] {
+	return &Choice[T]{f.add(name, "text", func(s string) (T, error) {
 		for _, o := range options {
 			if string(o) == s {
 				return o, nil

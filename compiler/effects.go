@@ -223,7 +223,7 @@ func (l *lower) recordWrites(fn ast.Node, facts *funcFacts, c change) bool {
 	if recv := callee.Signature().Recv(); recv != nil && isInterface(recv.Type()) {
 		return changed
 	}
-	sel, _ := ast.Unparen(c.call.Fun).(*ast.SelectorExpr)
+	sel, _ := withoutTypeArgs(l.info, c.call.Fun).(*ast.SelectorExpr)
 	if sel != nil {
 		if s := l.info.Selections[sel]; s != nil && s.Kind() == types.MethodExpr {
 			return changed
@@ -346,7 +346,7 @@ func (l *lower) checkReadonlyFunc(e ast.Expr, t types.Type) {
 		return
 	}
 	var facts *funcFacts
-	switch x := ast.Unparen(e).(type) {
+	switch x := withoutTypeArgs(l.info, e).(type) {
 	case *ast.FuncLit:
 		facts = l.litFacts(x)
 	case *ast.Ident:
@@ -406,7 +406,7 @@ func (l *lower) effectOf(fn ast.Node, c change) effects {
 		}
 		return e
 	}
-	if sel, ok := ast.Unparen(c.call.Fun).(*ast.SelectorExpr); ok {
+	if sel, ok := withoutTypeArgs(l.info, c.call.Fun).(*ast.SelectorExpr); ok {
 		if s := l.info.Selections[sel]; s != nil && s.Kind() == types.MethodExpr {
 			return effects{any: true}
 		}
@@ -671,8 +671,8 @@ func (l *lower) useEnd(id *ast.Ident, path []ast.Node) token.Pos {
 			continue
 		case *ast.SelectorExpr:
 			if sel := l.info.Selections[p]; sel != nil && sel.Kind() == types.MethodVal {
-				if i > 0 {
-					if call, ok := path[i-1].(*ast.CallExpr); ok && call.Fun == p {
+				for j := i - 1; j >= 0 && j >= i-2; j-- {
+					if call, ok := path[j].(*ast.CallExpr); ok && withoutTypeArgs(l.info, call.Fun) == p {
 						return call.End()
 					}
 				}

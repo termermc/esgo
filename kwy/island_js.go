@@ -161,9 +161,9 @@ func Register(name string, setup func(*IslandRoot)) {
 	}
 }
 
-// StartIsland connects a component to an island's HTML. Only generated code calls
+// Start connects a component to an island's HTML. Only generated code calls
 // it.
-func StartIsland[P any](is *IslandRoot, setup func(*Handle[P]) Render) {
+func (is *IslandRoot) Start[P any](setup func(*Handle[P]) Render) {
 	is.update = func() {
 		props := new(P)
 		if err := json.Unmarshal([]byte(is.props), props); err != nil {

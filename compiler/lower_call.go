@@ -57,13 +57,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 		}
 	}
 	var targs *types.TypeList
-	id := fun
-	switch f := id.(type) {
-	case *ast.IndexExpr:
-		id = ast.Unparen(f.X)
-	case *ast.IndexListExpr:
-		id = ast.Unparen(f.X)
-	}
+	id := withoutTypeArgs(l.info, fun)
 	sel, isSel := id.(*ast.SelectorExpr)
 	switch f := id.(type) {
 	case *ast.Ident:
@@ -77,10 +71,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 		if s.Kind() == types.MethodExpr {
 			async := l.asyncValue(sel)
 			l.calleeAsync = async
-			return l.awaitIf(&ir.Call{Fun: l.selector(sel), Args: l.args(call, sig, async, nil), Layout: layout}, async, call)
-		}
-		if targs.Len() > 0 {
-			return l.unsupported(call, "generic methods")
+			return l.awaitIf(&ir.Call{Fun: l.expr(fun), Args: l.args(call, sig, async, nil), Layout: layout}, async, call)
 		}
 		if typeParam(s.Recv()) == nil && !l.checkStd(call, fn) {
 			return &ir.Undefined{}
@@ -90,7 +81,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 		}
 		l.checkSubsliceArgs(call, fn, 0)
 		facts := l.factsFor(funcKey(fn))
-		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, l.args(call, sig, facts.Async, facts.Keeps), layout)
+		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, typeArgs(targs), l.args(call, sig, facts.Async, facts.Keeps), layout)
 	}
 
 	if !l.checkStd(call, fn) {
@@ -101,7 +92,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 	}
 	l.checkSubsliceArgs(call, fn, 0)
 	facts := l.factsFor(funcKey(fn))
-	return l.staticCall(call, fn, l.args(call, sig, facts.Async, facts.Keeps), targs, layout)
+	return l.staticCall(call, fn, l.args(call, sig, facts.Async, facts.Keeps), typeArgs(targs), layout)
 }
 
 // specialCall handles standard functions that need compile-time information.
@@ -164,8 +155,18 @@ func (l *lower) recvExpr(sel *ast.SelectorExpr, s *types.Selection, fn *types.Fu
 	return l.base(sel.X)
 }
 
-// methodCall calls a method, given its receiver expression and lowered arguments.
-func (l *lower) methodCall(n ast.Node, x ir.Expr, sel *types.Selection, fn *types.Func, args []ir.Expr, layout ir.Layout) ir.Expr {
+// typeArgs returns the types in a list, which may be nil.
+func typeArgs(list *types.TypeList) []types.Type {
+	var out []types.Type
+	for t := range list.Types() {
+		out = append(out, t)
+	}
+	return out
+}
+
+// methodCall calls a method, given its receiver expression, its own type arguments,
+// and lowered arguments.
+func (l *lower) methodCall(n ast.Node, x ir.Expr, sel *types.Selection, fn *types.Func, targs []types.Type, args []ir.Expr, layout ir.Layout) ir.Expr {
 	index := sel.Index()
 	x, t := l.path(x, sel.Recv(), index[:len(index)-1])
 
@@ -190,13 +191,10 @@ func (l *lower) methodCall(n ast.Node, x ir.Expr, sel *types.Selection, fn *type
 	if c, ok := x.(*ir.Copy); ok {
 		x = c.X
 	}
-	var targs *types.TypeList
+	// The type parameters of the receiver come first, as in lowerFuncDecl. A forwarder
+	// is inside the generic type itself, which has no type arguments.
 	if named := namedType(elem); named != nil {
-		targs = named.TypeArgs()
-		if targs == nil && named.TypeParams().Len() > 0 {
-			// Inside the generic type itself, as in a forwarder.
-			targs = nil
-		}
+		targs = append(typeArgs(named.TypeArgs()), targs...)
 	}
 	return l.staticCall(n, fn, append([]ir.Expr{x}, args...), targs, shift(layout))
 }
@@ -216,8 +214,9 @@ func shift(l ir.Layout) ir.Layout {
 	return ir.Layout{NL: append([]bool{false}, l.NL...), Close: l.Close}
 }
 
-// staticCall calls a known function. args includes the receiver.
-func (l *lower) staticCall(n ast.Node, fn *types.Func, args []ir.Expr, targs *types.TypeList, layout ir.Layout) ir.Expr {
+// staticCall calls a known function. args includes the receiver, and targs its type
+// arguments.
+func (l *lower) staticCall(n ast.Node, fn *types.Func, args []ir.Expr, targs []types.Type, layout ir.Layout) ir.Expr {
 	fn = fn.Origin()
 	facts := l.factsFor(funcKey(fn))
 	hidden := l.hiddenArgs(n, fn, facts, targs)
@@ -252,13 +251,14 @@ func (l *lower) staticCall(n ast.Node, fn *types.Func, args []ir.Expr, targs *ty
 }
 
 // hiddenArgs returns the hidden arguments for calling a generic function.
-func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs *types.TypeList) []ir.Expr {
-	if targs.Len() == 0 {
+func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs []types.Type) []ir.Expr {
+	if len(targs) == 0 {
 		return nil
 	}
 	at := nodeOr(n, l.fn.node)
-	for i := range targs.Len() {
-		t := targs.At(i)
+	sig := fn.Origin().Signature()
+	tparams := slices.AppendSeq(slices.Collect(sig.RecvTypeParams().TypeParams()), sig.TypeParams().TypeParams())
+	for i, t := range targs {
 		if tp := typeParam(t); tp != nil {
 			if f, j := l.tparamIndex(tp); f != nil {
 				for _, m := range [][2]map[int]bool{{facts.Stores, f.Stores}, {facts.Compares, f.Compares}, {facts.Boxes, f.Boxes}} {
@@ -269,8 +269,8 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs *
 			}
 			continue
 		}
-		if tparams := fn.Origin().Signature().TypeParams(); i < tparams.Len() {
-			l.checkReadonlyMethods(at, t, tparams.At(i).Constraint())
+		if i < len(tparams) {
+			l.checkReadonlyMethods(at, t, tparams[i].Constraint())
 		}
 		name := displayName(l.src, fn)
 		if facts.Stores[i] && l.copied(t) {
@@ -288,10 +288,10 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs *
 	}
 	var out []ir.Expr
 	for _, h := range sortedHidden(facts.Hidden) {
-		if h.param >= targs.Len() {
+		if h.param >= len(targs) {
 			continue
 		}
-		t := targs.At(h.param)
+		t := targs[h.param]
 		if tp := typeParam(t); tp != nil {
 			out = append(out, l.hiddenLocal(tp, h.kind, h.name))
 			continue
@@ -370,7 +370,7 @@ func (l *lower) methodArg(t types.Type, name string, callee *types.Func, param i
 		return l.unsupported(n, "method "+name)
 	}
 	f := l.wrapFunc(sel.Type().(*types.Signature), func(args []ir.Expr) ir.Expr {
-		return l.methodCall(n, &ir.LocalRef{Local: recv}, sel, fn, args, ir.Layout{})
+		return l.methodCall(n, &ir.LocalRef{Local: recv}, sel, fn, nil, args, ir.Layout{})
 	})
 	f.Params = append([]*ir.Local{recv}, f.Params...)
 	return f

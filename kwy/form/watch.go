@@ -3,7 +3,6 @@ package form
 import (
 	"context"
 
-	"pkg.termer.net/esgo/meta"
 	"pkg.termer.net/kwy"
 	"pkg.termer.net/kwy/dom"
 )
@@ -19,9 +18,9 @@ type watch struct {
 
 // Watch makes a form in an island show problems in the page as soon as the user
 // leaves a field, instead of the browser's own popups. Call it when the component
-// starts, with the Update method of its Handle.
-func (f *Form) Watch(update func() meta.Promise[struct{}]) {
-	w := &watch{form: f, update: func() { update() }}
+// starts.
+func (f *Form) Watch[P any](h *kwy.Handle[P]) {
+	w := &watch{form: f, update: func() { h.Update() }}
 	f.watch = w
 	for _, c := range f.controls {
 		c.watchItems = w.items(c)

@@ -303,7 +303,7 @@ func (l *lower) checkForwarders(n ast.Node, t types.Type) {
 		return
 	}
 	for m := range named.Origin().Methods() {
-		if len(l.factsFor(funcKey(m)).Hidden) > 0 {
+		if m.Signature().TypeParams().Len() == 0 && len(l.factsFor(funcKey(m)).Hidden) > 0 {
 			l.errorf(n, "storing %s in an interface is not supported yet, because its method %s depends on a type argument", l.typeName(t), m.Name())
 			return
 		}
@@ -371,7 +371,7 @@ func (l *lower) funcValue(n ast.Node, fn *types.Func, targs *types.TypeList) ir.
 		return l.funcRef(fn)
 	}
 	return l.wrapFunc(fn.Signature(), func(args []ir.Expr) ir.Expr {
-		return l.staticCall(n, fn, args, targs, ir.Layout{})
+		return l.staticCall(n, fn, args, typeArgs(targs), ir.Layout{})
 	})
 }
 
@@ -419,6 +419,9 @@ func (l *lower) genericFuncValue(e ast.Expr, x ast.Expr) ir.Expr {
 	case *ast.Ident:
 		id = x
 	case *ast.SelectorExpr:
+		if l.info.Selections[x] != nil {
+			return l.selector(x)
+		}
 		id = x.Sel
 	}
 	if fn, ok := l.info.ObjectOf(id).(*types.Func); ok && id != nil {
@@ -474,6 +477,17 @@ func (l *lower) selector(e *ast.SelectorExpr) ir.Expr {
 		}
 		return l.unsupported(e, "this selector")
 	}
+	// A generic method has its type arguments here.
+	sig, _ := sel.Type().(*types.Signature)
+	inst := l.info.Instances[e.Sel]
+	targs := typeArgs(inst.TypeArgs)
+	if inst.Type != nil {
+		sig = inst.Type.(*types.Signature)
+		if sel.Kind() == types.MethodExpr {
+			params := append([]*types.Var{types.NewParam(token.NoPos, nil, "", sel.Recv())}, slices.Collect(sig.Params().Variables())...)
+			sig = types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), sig.Results(), sig.Variadic())
+		}
+	}
 	switch sel.Kind() {
 	case types.FieldVal:
 		x, _ := l.path(l.base(e.X), sel.Recv(), sel.Index())
@@ -483,10 +497,9 @@ func (l *lower) selector(e *ast.SelectorExpr) ir.Expr {
 		if !isInterface(sel.Recv()) && !l.checkStd(e, fn) {
 			return &ir.Undefined{}
 		}
-		sig := sel.Type().(*types.Signature)
 		if l.stable(e.X) || l.isJSValue(l.info.TypeOf(e.X)) {
 			return l.wrapFunc(sig, func(args []ir.Expr) ir.Expr {
-				return l.methodCall(e, l.recvExpr(e, sel, fn), sel, fn, args, ir.Layout{})
+				return l.methodCall(e, l.recvExpr(e, sel, fn), sel, fn, targs, args, ir.Layout{})
 			})
 		}
 		// The receiver is evaluated now: ((x) => (args) => T_M(x, args))(recv)
@@ -498,7 +511,7 @@ func (l *lower) selector(e *ast.SelectorExpr) ir.Expr {
 		}
 		x := &ir.Local{Name: "x"}
 		f := l.wrapFunc(sig, func(args []ir.Expr) ir.Expr {
-			return l.methodCall(e, &ir.LocalRef{Local: x}, sel, fn, args, ir.Layout{})
+			return l.methodCall(e, &ir.LocalRef{Local: x}, sel, fn, targs, args, ir.Layout{})
 		})
 		return &ir.Call{Fun: &ir.Func{Params: []*ir.Local{x}, Body: []ir.Stmt{&ir.Return{X: f}}, OneLine: true}, Args: []ir.Expr{recv}}
 	case types.MethodExpr:
@@ -512,8 +525,8 @@ func (l *lower) selector(e *ast.SelectorExpr) ir.Expr {
 				return &ir.SymRef{Sym: l.funcSym(fn)}
 			}
 		}
-		return l.wrapFunc(l.info.TypeOf(e).(*types.Signature), func(args []ir.Expr) ir.Expr {
-			return l.methodCall(e, args[0], sel, fn, args[1:], ir.Layout{})
+		return l.wrapFunc(sig, func(args []ir.Expr) ir.Expr {
+			return l.methodCall(e, args[0], sel, fn, targs, args[1:], ir.Layout{})
 		})
 	}
 	return l.unsupported(e, "this method expression")
@@ -1246,8 +1259,11 @@ func (l *lower) useType(t types.Type) {
 	for sel := range types.NewMethodSet(recv).Methods() {
 		fn := sel.Obj().(*types.Func)
 		sig := sel.Type().(*types.Signature)
+		if sig.TypeParams().Len() > 0 {
+			continue // interfaces cannot have generic methods
+		}
 		changed := l.changed
-		f := l.wrapFunc(sig, func(args []ir.Expr) ir.Expr { return l.methodCall(nil, this, sel, fn, args, ir.Layout{}) })
+		f := l.wrapFunc(sig, func(args []ir.Expr) ir.Expr { return l.methodCall(nil, this, sel, fn, nil, args, ir.Layout{}) })
 		l.changed = changed
 		// Only return if there is something to return.
 		if n := len(f.Body); n == 0 {

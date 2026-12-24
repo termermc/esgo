@@ -39,9 +39,9 @@ func NewOrder() *Order {
 		Note:     f.Text("note", form.MinLength(3)),
 		Count:    f.Int("count", form.Required, form.Min(1), form.Max(5)),
 		Weight:   f.Float("weight", form.Min(0.5)),
-		Size:     form.OneOf(f, "size", sizes, form.Required),
-		Color:    form.OneOf(f, "color", sizes),
-		Code:     form.Custom(f, "code", parseCode, func(s []string) string { return strings.Join(s, "-") }),
+		Size:     f.OneOf("size", sizes, form.Required),
+		Color:    f.OneOf("color", sizes),
+		Code:     f.Custom("code", parseCode, func(s []string) string { return strings.Join(s, "-") }),
 		Password: f.Password("password"),
 		Agree:    f.Bool("agree", form.Required),
 	}
@@ -108,7 +108,7 @@ type LiveProps struct {
 
 func Live(h *Handle[LiveProps]) Render {
 	f := NewContact()
-	f.Watch(h.Update)
+	f.Watch(h)
 	f.SendTo("/live/form")
 	return func() Node {
 		f.Restore(h.Props().Form)

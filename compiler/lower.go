@@ -772,7 +772,7 @@ func (l *lower) holdArgs(call *ast.CallExpr) bool {
 		if !l.stable(fun) && l.builtinName(call) == "" {
 			hold(fun)
 		}
-	} else if fun, ok := fun.(*ast.SelectorExpr); ok {
+	} else if fun, ok := withoutTypeArgs(l.info, fun).(*ast.SelectorExpr); ok {
 		sel := l.info.Selections[fun]
 		if sel != nil && sel.Kind() == types.MethodVal && !l.stable(fun.X) && !l.holdRecv(fun, sel, hold) {
 			return false

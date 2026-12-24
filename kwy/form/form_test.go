@@ -58,7 +58,7 @@ func TestRules(t *testing.T) {
 		{"message", func(f *form.Form) form.Any {
 			return f.Text("x", form.Message(form.Required, "Who?"), form.MaxLength(1))
 		}, []string{"a"}, map[string]string{"": "Who?", "ab": "Use at most 1 characters."}},
-		{"choice", func(f *form.Form) form.Any { return form.OneOf(f, "x", []size{"s", "l"}) }, []string{"", "s"}, map[string]string{"xl": "Choose one of the options."}},
+		{"choice", func(f *form.Form) form.Any { return f.OneOf("x", []size{"s", "l"}) }, []string{"", "s"}, map[string]string{"xl": "Choose one of the options."}},
 		{"checkbox", func(f *form.Form) form.Any { return f.Bool("x", form.Required) }, []string{"on"}, map[string]string{"": "Fill in this field."}},
 		{"check", func(f *form.Form) form.Any {
 			return f.Text("x").Check(func(s string) error { return errors.New("no " + s) })

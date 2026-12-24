@@ -417,15 +417,9 @@ func (vi *varInfo) lastUse(pos token.Pos) bool {
 	return !commonLoop(*at, *at, vi.decl)
 }
 
+// calledFunc returns the named function or method that a call calls, or nil.
 func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
-	fun := ast.Unparen(call.Fun)
-	switch f := fun.(type) {
-	case *ast.IndexExpr:
-		fun = ast.Unparen(f.X)
-	case *ast.IndexListExpr:
-		fun = ast.Unparen(f.X)
-	}
-	switch f := fun.(type) {
+	switch f := withoutTypeArgs(info, call.Fun).(type) {
 	case *ast.Ident:
 		fn, _ := info.Uses[f].(*types.Func)
 		return fn
@@ -434,4 +428,25 @@ func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
 		return fn
 	}
 	return nil
+}
+
+// withoutTypeArgs returns f for f[int], if f is a generic function or method.
+// Otherwise, it returns e without parentheses.
+func withoutTypeArgs(info *types.Info, e ast.Expr) ast.Expr {
+	e = ast.Unparen(e)
+	x := e
+	switch f := e.(type) {
+	case *ast.IndexExpr:
+		x = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		x = ast.Unparen(f.X)
+	}
+	id, _ := x.(*ast.Ident)
+	if sel, ok := x.(*ast.SelectorExpr); ok {
+		id = sel.Sel
+	}
+	if _, ok := info.Uses[id].(*types.Func); ok {
+		return x
+	}
+	return e
 }

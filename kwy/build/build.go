@@ -118,7 +118,7 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 		if slices.Contains(patterns, "./"+gen+"/"+name) {
 			name += "_" + is.fn // the names only differ by case
 		}
-		pattern, err := write(name, fmt.Sprintf("package %s\n\nimport (\n\t%q\n\tisland %q\n)\n\nfunc init() {\n\tkwy.Register(%q, func(root *kwy.IslandRoot) { kwy.StartIsland(root, island.%s) })\n}\n",
+		pattern, err := write(name, fmt.Sprintf("package %s\n\nimport (\n\t%q\n\tisland %q\n)\n\nfunc init() {\n\tkwy.Register(%q, func(root *kwy.IslandRoot) { root.Start(island.%s) })\n}\n",
 			name, kwyPath, is.pkg, name, is.fn))
 		if err != nil {
 			return nil, err
