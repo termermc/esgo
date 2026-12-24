@@ -37,6 +37,10 @@ func New() *App {
 		}
 		frame := Target("box")
 		return Group(H1(Text("Leaving")), Frame("/box", Named("box")),
+			If(c.Query("slow") != "", Group(
+				Island(islands.Leaving, islands.LeavingProps{To: "/other"}, Key("page")),
+				Island(islands.Leaving, islands.LeavingProps{To: "http://" + strings.Replace(c.Request().Host, "127.0.0.1", "localhost", 1) + "/@plain"}, Key("site")),
+				Frame("/slow", Fallback(Text("…"))))),
 			send("kept", "kept", frame), send("emptied", "emptied", frame), send("kept-page", "kept"),
 			send("sign-in", "sign-in", frame), send("shown", "shown", frame),
 			send("elsewhere", "elsewhere", frame), send("elsewhere-page", "elsewhere"),
@@ -44,6 +48,13 @@ func New() *App {
 			A(ID("link-kept"), Href("/nothing"), Text("Nothing"))), nil
 	})
 	a.Get("/box", func(c *Context) (Node, error) { return P(ID("box"), Text("Box")), nil })
+	a.Get("/slow", func(c *Context) (Node, error) {
+		select { // the page is still loading until then
+		case <-c.Request().Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+		return Node{}, nil
+	})
 	a.Get("/nothing", func(c *Context) (Node, error) { c.Status = 204; return Node{}, nil })
 	a.Post("/leave", func(c *Context) (Node, error) {
 		sent++

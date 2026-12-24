@@ -166,9 +166,10 @@ func Run(create func() *App) {
 // whole is set if the page came without content, so the app has all routes.
 var whole bool
 
-func openPage(url string) {
+// openPage loads a page fully.
+func openPage(url string, replace bool) {
 	leaving = true
-	js.Global().Get("location").Call("assign", url)
+	goTo(url, replace)
 }
 
 // loadPage is like openPage, but also loads a page that is already open if the URL has a
@@ -176,7 +177,7 @@ func openPage(url string) {
 func loadPage(url string) {
 	location := js.Global().Get("location")
 	same := strings.Contains(url, "#") && pathOf(resolve(url, location.Get("href").String())) == pathOf(location)
-	openPage(url)
+	openPage(url, false)
 	if same {
 		reloadPage()
 	}

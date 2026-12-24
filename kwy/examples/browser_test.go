@@ -156,6 +156,18 @@ func TestLeaving(t *testing.T) {
 	})
 }
 
+func TestStillLoading(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/failures/..."}, Development: development})
+		runChrome(t, "stillLoading", func(*testing.T) http.Handler {
+			mux := http.NewServeMux()
+			mux.Handle("/", failures.New().Handler(kwy.Options{Assets: assets, Development: development}))
+			mux.HandleFunc("GET /@plain", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "plain") })
+			return mux
+		})
+	})
+}
+
 func TestForms(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/forms/..."}, Development: development})
@@ -488,7 +500,7 @@ func runScenario(t *testing.T, scenario string, old bool, site http.Handler) {
 		}
 	}))
 	defer server.CloseClientConnections()
-	cmd := exec.Command(chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+t.TempDir(), server.URL+"/@test")
+	cmd := exec.Command(chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-popup-blocking", "--disable-background-timer-throttling", "--user-data-dir="+t.TempDir(), server.URL+"/@test")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

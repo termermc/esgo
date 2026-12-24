@@ -26,6 +26,33 @@ func hasNavigation() bool {
 		js.Global().Get("Object").Call("hasOwn", event.Get("prototype"), "sourceElement").Bool()
 }
 
+// goTo makes the browser go to a URL, with a new history entry or instead of the current
+// one. Everything that goes to a URL uses it, because it has to say which. Otherwise,
+// browsers replace the entry if the page is still loading and the user's last click was
+// a few seconds ago, so the back button would skip the page.
+func goTo(url string, replace bool) {
+	location := js.Global().Get("location")
+	navigation := js.Global().Get("navigation")
+	if !exists(navigation) {
+		how := "assign" // these browsers have no way to say it
+		if replace {
+			how = "replace"
+		}
+		location.Call(how, url)
+		return
+	}
+	mode := "push"
+	if replace || resolve(url, document().Get("baseURI").String()).Get("href").Equal(location.Get("href")) {
+		mode = "replace" // as links to the same address do
+	}
+	result := navigation.Call("navigate", url, meta.Object(map[string]string{"history": mode}))
+	// A newer navigation makes these fail, which is not a problem.
+	ignore := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+	result.Get("committed").Call("catch", ignore)
+	result.Get("finished").Call("catch", ignore)
+}
+
+// navigate goes to a URL like a link does. If it is a page of the site, Kwy loads it.
 func navigate(url string, replace bool) {
 	if isScript(url) {
 		logError(errScript)
@@ -37,24 +64,16 @@ func navigate(url string, replace bool) {
 				if handling { // otherwise the page did not start yet
 					history.GoTo(url, replace)
 				} else {
-					openPage(url)
+					openPage(url, replace)
 				}
 			})
 			if err != nil {
-				openPage(url)
+				openPage(url, replace)
 			}
 		}()
 		return
 	}
-	mode := "auto"
-	if replace {
-		mode = "replace"
-	}
-	result := js.Global().Get("navigation").Call("navigate", url, meta.Object(map[string]string{"history": mode}))
-	// A newer navigation makes these fail, which is not a problem.
-	ignore := js.FuncOf(func(js.Value, []js.Value) any { return nil })
-	result.Get("committed").Call("catch", ignore)
-	result.Get("finished").Call("catch", ignore)
+	goTo(url, replace)
 }
 
 // showAddress changes the address to that of a page that is already shown.
@@ -149,7 +168,7 @@ func handleNavigation() {
 		// Until this has loaded, or if it does not, the browser loads pages fully.
 		go func() {
 			err := meta.Dyn(func() {
-				history.Handle(&history.Options{Open: openPage, NewVisit: func(src string, source, data js.Value) *history.Visit {
+				history.Handle(&history.Options{Open: openPage, GoTo: goTo, NewVisit: func(src string, source, data js.Value) *history.Visit {
 					v := newVisit(src, source, data)
 					if v == nil {
 						return nil

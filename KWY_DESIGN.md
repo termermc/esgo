@@ -234,6 +234,7 @@ A frame is a part of a page with its own URL. The whole page is a frame too. A f
 - A form that was redirected counts as sent. Before, one that was redirected to another site, such as to pay, seemed not to have been sent, so users could send it twice.
 - This only works for redirects from actions. If middleware or a proxy redirects a request to another site by itself, the form still seems not to have been sent.
 - A frame that loads by itself and leaves the page replaces the history entry, so that the back button does not lead there again. After a form in a frame, there is a new entry.
+- One function in the runtime (`goTo`) goes to URLs, and it always says whether to add a history entry. By default, browsers replace the current one if the page is still loading and the user has not clicked for some seconds. The back button would then skip that page, such as after a slow response, or if a component calls `Navigate`. Browsers without the Navigation API still do this for other sites.
 - If a frame leaves for the page that it is in, it would never end, so that is an error.
 - Frames in a page share its HTTP status. The status of one that failed, or has no content, is therefore in its mark, or in `data-status` if it follows the page. `data-location` is the same for `WholePage`. HTTP trailers would fit, but browsers do not give them to scripts.
 - `FrameHandle.Status` returns the status of what a frame shows.

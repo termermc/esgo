@@ -31,7 +31,9 @@ type Options struct {
 	// src is a path with its query.
 	NewVisit func(src string, source, data js.Value) *Visit
 	// Open loads a page fully.
-	Open func(url string)
+	Open func(url string, replace bool)
+	// GoTo makes the browser go to a URL.
+	GoTo func(url string, replace bool)
 }
 
 var kwy *Options
@@ -201,16 +203,12 @@ func Shown(src string, push bool) {
 func GoTo(to string, replace bool) {
 	url, ok := resolve(js.ValueOf(to))
 	if !ok {
-		kwy.Open(to)
+		kwy.Open(to, replace)
 		return
 	}
 	if url.Hash() != "" && pathOf(url) == address {
 		savePosition()
-		if replace {
-			js.Global().Get("location").Call("replace", to)
-		} else {
-			js.Global().Get("location").Call("assign", to)
-		}
+		kwy.GoTo(to, replace)
 		return
 	}
 	begin(kwy.NewVisit(pathOf(url), js.Null(), js.Null()), url, replace)

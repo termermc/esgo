@@ -656,16 +656,7 @@ func leave(url string, l *load) error {
 	if isScript(url) {
 		return errScript
 	}
-	if external(url) {
-		// This keeps no history entry for an address that was never shown.
-		how := "replace"
-		if l.push {
-			how = "assign"
-		}
-		js.Global().Get("location").Call(how, url)
-		return nil
-	}
-	if pathOf(resolve(url, url)) == pathOf(js.Global().Get("location")) {
+	if !external(url) && pathOf(resolve(url, url)) == pathOf(js.Global().Get("location")) {
 		if !l.visit {
 			return errors.New("the frame " + l.src + " goes to the page that it is in") // it would never end
 		}
@@ -674,7 +665,7 @@ func leave(url string, l *load) error {
 			return nil
 		}
 	}
-	navigate(url, !l.push)
+	navigate(url, !l.push) // without an entry for an address that was never shown
 	return nil
 }
 

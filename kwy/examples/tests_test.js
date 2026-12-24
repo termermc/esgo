@@ -436,7 +436,9 @@ const tests = {
     const quiet = (id) => check(id + " counts as sent", $(id + " [data-unsent]").hidden)
 
     // Until then, the browser follows links and sends forms itself.
-    const running = () => until("the runtime started", () => {
+    // In an iframe that is still loading, going to another page adds no history entry.
+    const running = () => until("the page loaded, and the runtime started", () => {
+      if (doc().readyState !== "complete") return false
       const walker = doc().createTreeWalker(doc().body, 128)
       return walker.nextNode().$part
     })
@@ -514,6 +516,38 @@ const tests = {
       history.back()
       await until("and back to the form", () => path() === "/leaving" && text("h1") === "Leaving")
       await leave()
+    }
+    await open("/other")
+  },
+
+  // Pages stay in the history, also if they were still loading and the user did not click
+  // just now. This needs a tab, because browsers treat iframes differently.
+  // Forms for the whole page are missing here: the browser adds their entry when they are
+  // sent, and only if a user does it.
+  async stillLoading() {
+    // Browsers without the Navigation API replace the entry when going to another site.
+    const here = ["#sign-in button", ".leave[data-to='/other']"], elsewhere = ["#elsewhere button", ".leave[data-to^=http]"]
+    for (const button of old ? here : [...here, ...elsewhere]) {
+      const tab = window.open("/leaving?slow=" + encodeURIComponent(button)) // or it would wait for the last one
+      const find = (selector) => tab.document.querySelector(selector)
+      await until("the runtime started", () => {
+        const walker = tab.document.createTreeWalker(tab.document.body, 128)
+        return walker.nextNode().$part && find(button) && (!old || tab.history.scrollRestoration === "manual")
+      })
+      await pause(200) // the islands start
+      const before = tab.history.length
+      check("the page is still loading", tab.document.readyState === "loading")
+      find(button).click()
+      if (here.includes(button)) {
+        await until("another page of the site", () => ["Sign in", "Other"].includes(find("h1").textContent))
+        check(button + " adds an entry", tab.history.length === before + 1)
+      } else {
+        await until("another site", () => { try { return !tab.location.href } catch { return true } })
+        tab.location = "/other" // only a page of this site can be asked for the length
+        await until("back on this site", () => tab.location.pathname === "/other")
+        check(button + " adds an entry", tab.history.length === before + 2)
+      }
+      tab.close()
     }
     await open("/other")
   },

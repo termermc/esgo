@@ -64,3 +64,14 @@ func child(h *Handle[childProps]) Render {
 		return P(ID("child"), Text("child "+strconv.Itoa(h.Props().Count)))
 	}
 }
+
+type LeavingProps struct {
+	To string `json:"to"`
+}
+
+// Leaving goes to another page without a link.
+func Leaving(h *Handle[LeavingProps]) Render {
+	return func() Node {
+		return Button(Class("leave"), Attr("data-to", h.Props().To), On("click", func(ctx context.Context, e dom.Event) { Navigate(h.Props().To) }), Text(h.Props().To))
+	}
+}
