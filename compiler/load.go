@@ -52,6 +52,13 @@ type source struct {
 	// texts holds the text of each file, in the order of files.
 	texts [][]byte
 	diags []Diagnostic // problems with directives
+	// forbidden holds the //js:forbid comments of declarations by key, and marks
+	// those of statements.
+	forbidden map[string]*forbidden
+	marks     map[ast.Stmt]*forbidden
+	srcDecls  []*sourceDecl // set by sourceDecls
+	// removed holds the parts of the source that fold removed.
+	removed []span
 
 	importSpecs []importSpec
 	dynamic     map[string]bool // packages imported with //js:dynamic
@@ -163,6 +170,9 @@ func (l *loader) loadStd(p string) (*source, error) {
 	slices.Sort(s.imports)
 	s.numberLocals()
 	l.collectDirectives(s)
+	for _, f := range s.files {
+		s.fold(f)
+	}
 	l.sources[p] = s
 	return s, nil
 }

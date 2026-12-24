@@ -11,6 +11,18 @@ import (
 // Development builds keep everything, so that a package's output does not depend
 // on the packages that import it.
 func (p *program) prune(roots []*source) {
+	if p.hasForbidden() {
+		pr := p.reach(roots, false)
+		pr.checkForbidden()
+	}
+	pr := p.reach(roots, p.cfg.Development)
+	pr.findClashes()
+	pr.helpers()
+}
+
+// reach finds what the roots need. If everything is set, it keeps all code, except
+// in the standard library.
+func (p *program) reach(roots []*source, everything bool) *pruner {
 	pr := &pruner{
 		program: p, decls: map[*ir.Sym]*ir.Decl{}, classes: map[*ir.Sym]*ir.TypeInfo{}, live: map[any]bool{}, methods: map[string]bool{},
 		converted: map[*ir.TypeInfo]bool{}, crossRef: map[*ir.Sym]bool{}, polyfills: map[string]map[string]bool{}, asked: map[string]map[ir.Method]token.Pos{},
@@ -43,12 +55,13 @@ func (p *program) prune(roots []*source) {
 			continue
 		}
 		root := slices.Contains(roots, pkg.source)
-		all := p.cfg.Development && !pkg.std
+		all := everything && !pkg.std
 		for _, d := range pkg.decls {
 			exported := d.Sym != nil && d.Sym.Exported && pkg.name != "main"
 			isMain := d.Sym != nil && d.Sym.Name == "main" && pkg.name == "main"
 			effect := d.Func == nil && !d.Pure
 			if all || root && (exported || isMain) || effect {
+				pr.roots = append(pr.roots, d)
 				pr.decl(d)
 			}
 		}
@@ -86,12 +99,12 @@ func (p *program) prune(roots []*source) {
 			}
 		}
 	}
-	pr.findClashes()
-	pr.helpers()
+	return pr
 }
 
 type pruner struct {
 	*program
+	roots     []*ir.Decl // what is kept even if nothing uses it
 	decls     map[*ir.Sym]*ir.Decl
 	classes   map[*ir.Sym]*ir.TypeInfo
 	live      map[any]bool // *ir.Decl or *ir.Codec

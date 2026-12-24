@@ -173,7 +173,7 @@ func (p *program) funcSym(fn *types.Func) *ir.Sym {
 
 func (p *program) hasDirective(key, name string) bool { return p.directives[key][name] }
 
-var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true, "dynamic": true}
+var knownDirectives = map[string]bool{"async": true, "sync": true, "inline": true, "ref": true, "typed": true, "polyfill": true, "readonly": true, "dynamic": true, "forbid": true}
 
 // methodDirective reports whether an interface method has a directive.
 func (p *program) methodDirective(fn *types.Func, name string) bool {
@@ -187,6 +187,7 @@ func (l *loader) collectDirectives(s *source) {
 		s.diags = append(s.diags, Diagnostic{Pos: l.fset.Position(pos), Message: fmt.Sprintf(format, args...)})
 	}
 	used := map[*ast.Comment]bool{}
+	s.forbidden, s.marks = map[string]*forbidden{}, map[ast.Stmt]*forbidden{}
 	dynamic := map[*ast.Comment]bool{}
 	s.findImports(func(c *ast.Comment) { dynamic[c] = true }, errorf)
 	add := func(set map[string]bool, groups ...*ast.CommentGroup) map[string]bool {
@@ -199,8 +200,11 @@ func (l *loader) collectDirectives(s *source) {
 				if !ok {
 					continue
 				}
-				used[c] = true
 				name, _, _ := strings.Cut(text, " ")
+				if name == "forbid" {
+					continue // collectForbidden reads it
+				}
+				used[c] = true
 				if set == nil {
 					set = map[string]bool{}
 				}
@@ -254,6 +258,7 @@ func (l *loader) collectDirectives(s *source) {
 			}
 			return true
 		})
+		l.collectForbidden(s, f, used)
 		for _, g := range f.Comments {
 			for _, c := range g.List {
 				text, ok := strings.CutPrefix(c.Text, "//js:")

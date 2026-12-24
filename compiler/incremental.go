@@ -100,9 +100,10 @@ type unit struct {
 }
 
 type parsedFile struct {
-	hash string
-	file *ast.File
-	errs []Diagnostic
+	hash   string
+	file   *ast.File
+	errs   []Diagnostic
+	folded bool // code was removed, so it cannot be type-checked again
 }
 
 // New returns a Compiler. The configuration cannot change.
@@ -406,7 +407,7 @@ func (c *Compiler) checkPackage(l *listing, u *unit, m *pkgMeta, key string) {
 	reuse := len(u.parsed) == len(m.files)
 	for _, name := range m.files {
 		p := u.parsed[name]
-		reuse = reuse && p != nil && p.hash == c.files[name].hash
+		reuse = reuse && p != nil && p.hash == c.files[name].hash && !p.folded
 	}
 	for _, name := range m.files {
 		f := c.files[name]
@@ -483,6 +484,9 @@ func (c *Compiler) checkPackage(l *listing, u *unit, m *pkgMeta, key string) {
 	slices.Sort(s.imports)
 	s.numberLocals()
 	c.program.collectDirectives(s)
+	for _, p := range parsed {
+		p.folded = s.fold(p.file)
+	}
 	api, mentions := s.api()
 	for _, path := range mentions {
 		if l.pkgs[path] != nil {

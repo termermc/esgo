@@ -501,6 +501,7 @@ u.searchParams.append("q", "2")
 - Normal Go build constraints select files. Files without constraints are included, so packages can be shared between server and browser.
 - esgo sets the `js` tag, which allows use of `syscall/js`. This requires `GOOS=js GOARCH=wasm` when loading packages.
 - esgo also sets an `esgo` tag, to distinguish it from Go's Wasm target.
+- Code that constants rule out is removed, such as the body of `if runtime.GOOS != "js"`, in development too. See [unreachable code](#unreachable-code).
 
 **Proposed.**
 
@@ -508,6 +509,30 @@ u.searchParams.append("q", "2")
 - A `main` package becomes `main.js`, and others are named after their directory. Packages inside the entry package's directory are placed relative to it. All others go in a directory named after their import path.
 - Names that conflict with JavaScript reserved words or globals end in `$`, as in `Map$`. Local names that conflict with each other end in `$1`, `$2`, and so on.
 - Variables without an initializer are declared first, because Go zeroes every variable before running any initializer.
+
+### Unreachable code
+
+**Decided.** Unreachable code is removed right after type checking, before anything is analyzed. It cannot make a function async, cause struct copies, or keep other code in the output, and it can use functions that esgo does not support.
+
+- This covers `if`, `for`, and `switch` with constant conditions, `&&` and `||` with a constant on one side, and statements after `return`, `panic`, `break`, or `continue`.
+- What a condition does is kept: in `if f() && false`, `f` is still called.
+- A package that is only used by removed code is still compiled and initialized, as in Go. Build constraints can leave it out.
+
+**Decided.** `//js:forbid` makes it a compile error for something to be in the output. Any text after it is the reason, which the error includes:
+
+```go
+//js:forbid uses the database password
+func Connect() { ... }
+```
+
+```
+db.Connect must not be in the output: uses the database password
+  main → db.Load → db.Connect
+```
+
+- It works on functions, methods, types, and package variables and constants. In a function, it applies to the statement before it on the same line, or else to the one on the next line.
+- What matters is what a production build keeps. Development builds report the same errors, although they contain unused functions.
+- Any use in the source of code that is kept counts, even if inlining or computing a constant leaves no trace of it. For a type, this includes types that contain it.
 
 ### Dynamic imports
 

@@ -159,6 +159,13 @@ func (l *lower) lowerFiles() {
 				covered[i] = true
 			}
 		}
+		for _, r := range l.src.removed {
+			if f.FileStart <= r.from && r.from < f.FileEnd {
+				for i := l.line(r.from); i <= l.line(r.to); i++ {
+					covered[i] = true
+				}
+			}
+		}
 		l.lines[l.fset.File(f.Pos())] = covered
 		l.checkMapKeys(f)
 	}
