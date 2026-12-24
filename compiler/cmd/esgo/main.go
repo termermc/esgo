@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ func main() {
 	tags := flag.String("tags", "", "comma-separated build `tags`")
 	watch := flag.Bool("watch", false, "keep running, and compile again when the source code changes")
 	maps := flag.Bool("sourcemap", false, "write source maps, which development builds do unless this is false")
+	bundle := flag.Bool("bundle", false, "write few, small files with hashes in their names, and a manifest.json that says which to load")
 	external := map[string]string{}
 	flag.Func("external", "import a package from a URL instead of compiling it, as `package=url`", func(s string) error {
 		pkg, url, ok := strings.Cut(s, "=")
@@ -41,7 +43,7 @@ func main() {
 	if !setMaps {
 		*maps = *dev
 	}
-	cfg := compiler.Config{Development: *dev, SourceMaps: *maps, External: external}
+	cfg := compiler.Config{Development: *dev, SourceMaps: *maps, Bundle: *bundle, External: external}
 	if *tags != "" {
 		cfg.Tags = strings.Split(*tags, ",")
 	}
@@ -95,6 +97,13 @@ func run(cfg compiler.Config, out string, watch bool) error {
 				return err
 			}
 		}
+		if cfg.Bundle {
+			text, err := manifest(res)
+			if err != nil {
+				return err
+			}
+			return write("manifest.json", text)
+		}
 		return nil
 	}
 	if !watch {
@@ -118,4 +127,41 @@ func run(cfg compiler.Config, out string, watch bool) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// chunk says how to load a package from a bundle.
+type chunk struct {
+	File string `json:"file"`
+	// Imports lists the other files that it needs. Pages can preload them.
+	Imports []string `json:"imports,omitempty"`
+}
+
+// manifest returns JSON that maps the packages that can be loaded to their files.
+func manifest(res *compiler.Result) (string, error) {
+	files := map[string]compiler.File{}
+	for _, f := range res.Files {
+		files[f.Path] = f
+	}
+	out := map[string]chunk{}
+	for _, f := range res.Files {
+		if f.Package == "" {
+			continue
+		}
+		c := chunk{File: f.Path}
+		seen := map[string]bool{f.Path: true}
+		var visit func(compiler.File)
+		visit = func(f compiler.File) {
+			for _, i := range f.Imports {
+				if next, ok := files[i.Path]; ok && !i.Dynamic && !seen[i.Path] {
+					seen[i.Path] = true
+					c.Imports = append(c.Imports, i.Path)
+					visit(next)
+				}
+			}
+		}
+		visit(f)
+		out[f.Package] = c
+	}
+	text, err := json.MarshalIndent(out, "", "  ")
+	return string(text) + "\n", err
 }

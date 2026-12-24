@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
@@ -572,16 +573,17 @@ func (l *lower) binary(e *ast.BinaryExpr) ir.Expr {
 	case token.LSS, token.LEQ, token.GTR, token.GEQ:
 		return &ir.Binary{Op: e.Op.String(), X: l.expr(e.X), Y: l.expr(e.Y)}
 	}
-	if bitwise[e.Op.String()] {
-		return l.arith(e.Op.String(), nil, nil, l.info.TypeOf(e), e) // reports an error
+	op := e.Op.String()
+	if op == "<<" || op == ">>" {
+		return l.bitOp(op, l.operand(op, e.X), l.operand(op, e.Y), l.info.TypeOf(e), l.shiftCount(e.Y), e)
 	}
-	return l.arith(e.Op.String(), l.expr(e.X), l.expr(e.Y), l.info.TypeOf(e), e)
+	return l.arith(op, l.operand(op, e.X), l.operand(op, e.Y), l.info.TypeOf(e), e)
 }
 
 // arith lowers an arithmetic operation with a result of type t.
 func (l *lower) arith(op string, x, y ir.Expr, t types.Type, n ast.Node) ir.Expr {
 	if bitwise[op] {
-		return l.unsupported(n, "the bitwise operator "+op)
+		return l.bitOp(op, x, y, t, -1, n)
 	}
 	if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsComplex != 0 {
 		return l.unsupported(n, "complex numbers")
@@ -596,8 +598,9 @@ func (l *lower) arith(op string, x, y ir.Expr, t types.Type, n ast.Node) ir.Expr
 		}
 	}
 	switch {
-	case op == "/" && isInteger(t):
-		return &ir.IntDiv{X: x, Y: y}
+	case isInteger(t) && op != "%":
+		k, _ := intKindOf(t)
+		return l.intArith(op, x, y, k)
 	case op == "%":
 		return &ir.IntRem{X: x, Y: y}
 	}
@@ -704,11 +707,15 @@ func (l *lower) unary(e *ast.UnaryExpr) ir.Expr {
 	case token.NOT:
 		return &ir.Unary{Op: "!", X: l.expr(e.X)}
 	case token.SUB:
-		return &ir.Unary{Op: "-", X: l.expr(e.X)}
+		x := &ir.Unary{Op: "-", X: l.operand("-", e.X)}
+		if k, ok := intKindOf(l.info.TypeOf(e)); ok && typeParam(l.info.TypeOf(e)) == nil && !k.rune {
+			return k.wrap(x)
+		}
+		return x
 	case token.ADD:
 		return l.expr(e.X)
 	case token.XOR:
-		return l.unsupported(e, "the bitwise operator ^")
+		return l.complement(e)
 	case token.ARROW:
 		l.markAsync(e, "channel receive")
 		return &ir.Index{X: &ir.Await{X: &ir.Call{Fun: &ir.Member{X: l.expr(e.X), Name: "recv"}}}, I: &ir.Lit{Text: "0"}}
@@ -840,7 +847,7 @@ func (l *lower) index(e *ast.IndexExpr) ir.Expr {
 	if _, ok := core(t).(*types.Interface); ok {
 		return l.unsupported(e, "indexing a type parameter")
 	}
-	return &ir.Index{X: l.expr(e.X), I: l.expr(e.Index), Checked: true}
+	return &ir.Index{X: l.expr(e.X), I: l.narrowByte(e.Index, l.expr(e.Index)), Checked: true}
 }
 
 func valueOr(v constant.Value) constant.Value {
@@ -857,11 +864,18 @@ func (l *lower) slice(e *ast.SliceExpr) ir.Expr {
 		u = p.Elem().Underlying()
 	}
 	if _, ok := u.(*types.Array); ok {
-		return l.unsupported(e, "slicing an array")
+		if p, isPtr := deref(t); isPtr {
+			t = p
+		}
 	}
-	if e.Slice3 {
-		return l.unsupported(e, "a slice expression with a capacity")
+	if inner, ok := ast.Unparen(e.X).(*ast.SliceExpr); ok && inner.High == nil && inner.Low != nil && e.Low == nil && e.High != nil && l.repeatable(inner.Low) {
+		// x[a:][:n] copies only what is needed.
+		if _, isSlice := u.(*types.Slice); isSlice {
+			low := l.expr(inner.Low)
+			return &ir.Call{Fun: &ir.Member{X: l.expr(inner.X), Name: "slice"}, Args: []ir.Expr{low, &ir.Binary{Op: "+", X: l.expr(inner.Low), Y: l.expr(e.High)}}}
+		}
 	}
+	// A capacity limits what appending can overwrite, and slices are copies here.
 	x := l.expr(e.X)
 	if isString(t) && e.Low == nil && e.High == nil {
 		return x
@@ -908,26 +922,48 @@ func (l *lower) composite(e *ast.CompositeLit, t types.Type) ir.Expr {
 	case *types.Slice, *types.Array:
 		et := u.(interface{ Elem() types.Type }).Elem()
 		out := &ir.Array{Layout: layout}
+		var at []int // the index of each element
+		size, ordered := 0, true
 		for i, x := range e.Elts {
-			if kv, ok := x.(*ast.KeyValueExpr); ok {
-				n, exact := constant.Int64Val(constant.ToInt(l.info.Types[kv.Key].Value))
-				if !exact || int(n) != i {
-					return l.unsupported(e, "a literal with elements out of order")
-				}
-				x = kv.Value
+			index := size
+			if i > 0 {
+				index = at[i-1] + 1
 			}
-			out.Elems = append(out.Elems, elem(x, et))
+			if kv, ok := x.(*ast.KeyValueExpr); ok {
+				n, _ := constant.Int64Val(constant.ToInt(l.info.Types[kv.Key].Value))
+				index, x = int(n), kv.Value
+			}
+			ordered = ordered && index == i
+			at = append(at, index)
+			size = max(size, index+1)
+			out.Elems = append(out.Elems, l.storedByte(x, elem(x, et), et))
 		}
 		if a, ok := u.(*types.Array); ok {
-			for len(out.Elems) < int(a.Len()) {
-				if len(out.Elems) > 64 {
-					return l.unsupported(e, "a large array literal")
-				}
-				out.Elems = append(out.Elems, l.zero(et, e))
-				out.Layout = ir.Layout{}
-			}
+			size = int(a.Len())
 		}
-		return out
+		if ordered && size == len(out.Elems) {
+			return out
+		}
+		if size <= 16 {
+			elems := make([]ir.Expr, size)
+			for i, x := range out.Elems {
+				elems[at[i]] = x
+			}
+			for i := range elems {
+				if elems[i] == nil {
+					elems[i] = l.zero(et, e)
+				}
+			}
+			if !ordered && slices.ContainsFunc(out.Elems, func(x ir.Expr) bool { return !isPure(x) }) {
+				return l.unsupported(e, "a literal that calls functions for elements out of order")
+			}
+			return &ir.Array{Elems: elems}
+		}
+		items := &ir.Object{}
+		for i, x := range out.Elems {
+			items.Props = append(items.Props, ir.Prop{Name: itoa(at[i]), Value: x})
+		}
+		return &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Object"}, Name: "assign"}, Args: []ir.Expr{l.filled(intLit(size), et, e), items}}
 	case *types.Map:
 		entries := &ir.Array{Layout: layout}
 		for _, x := range e.Elts {

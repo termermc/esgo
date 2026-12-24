@@ -89,6 +89,14 @@ func (p *program) polyfillModule(used map[string]bool) (File, error) {
 	return f, nil
 }
 
+// loadFrom returns the path for import().
+func (g *gen) loadFrom(imp string) string {
+	if g.chunk != nil && g.sources[imp].external == "" {
+		return "./" + g.bundle.units[imp].chunk.file
+	}
+	return g.importFrom(imp, g.paths)
+}
+
 // importFrom returns the import specifier for another package's module.
 func (g *gen) importFrom(imp string, paths map[string]string) string {
 	if s := g.sources[imp]; s.external != "" {
@@ -120,6 +128,9 @@ func (g *gen) outputKey() string {
 				}
 			}
 		}
+	}
+	for _, imp := range g.effectImports() {
+		b.WriteString(" " + imp)
 	}
 	for _, name := range slices.Sorted(maps.Keys(g.crossRefs)) {
 		b.WriteString(" " + name)
@@ -169,6 +180,8 @@ func (g *gen) typesIn(refs []any) []*ir.TypeInfo {
 			add(n.Type)
 		case *ir.Equal:
 			add(n.Type)
+		case *ir.Append:
+			add(n.Owner)
 		case *ir.Copy:
 			add(g.structIn(n.Type))
 		}
@@ -200,7 +213,7 @@ func (g *gen) typeState(ti *ir.TypeInfo) string {
 	}
 	var b strings.Builder
 	b.WriteString(ti.Shape)
-	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[&ti.Decoder], g.pruner.live[&ti.Encoder]} {
+	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.Copied, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[&ti.Decoder], g.pruner.live[&ti.Encoder]} {
 		b.WriteByte(bit(flag))
 	}
 	for _, f := range ti.Forwarders {

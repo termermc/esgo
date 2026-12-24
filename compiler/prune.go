@@ -15,7 +15,7 @@ func (p *program) prune(roots []*source) {
 	p.pruner = pr
 	for _, ti := range p.types {
 		// Forget the results of the last build.
-		ti.Emit, ti.NeedCopy, ti.NeedEq = false, false, false
+		ti.Emit, ti.NeedCopy, ti.NeedEq, ti.Copied = false, false, false, false
 		for _, f := range ti.Forwarders {
 			f.Keep = false
 		}

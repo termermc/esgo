@@ -316,6 +316,8 @@ func (m *Module) addScope(before map[string]*compiler.File, f *compiler.File, ne
 	for i := range f.Decls {
 		d := &f.Decls[i]
 		switch {
+		case d.Kind == compiler.ImportDecl && d.JS == "":
+			// Only for what the package does when it is loaded, which it is already.
 		case d.Kind == compiler.ImportDecl && d.Name == "":
 			// Polyfills, which only have to be complete.
 			missing := slices.DeleteFunc(strings.Split(d.JS, ","), func(name string) bool { return had[name] != nil })

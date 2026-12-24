@@ -4,6 +4,25 @@ package meta
 
 import "syscall/js"
 
+// Value is a JavaScript value.
+type Value = js.Value
+
+// Import returns a JavaScript module. It can only be the value of a package
+// variable, and path must be a constant:
+//
+//	var confetti = meta.Import("/vendor/confetti.js")
+//
+// becomes:
+//
+//	import * as confetti from "/vendor/confetti.js"
+//
+// The module's exports are properties of the value, and its default export is
+// called default. A path that starts with a dot is relative to the compiled
+// module. If the variable is _, the module is only loaded for its side effects.
+func Import(path string) Value {
+	panic("meta.Import only works in esgo")
+}
+
 // As converts a JavaScript value to a Go type without checking it. The value
 // must already have the form that esgo uses for T.
 func As[T any](v js.Value) T {

@@ -119,6 +119,16 @@ func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) 
 	case "encoding/json.Marshal":
 		x := call.Args[0]
 		return &ir.Call{Fun: &ir.Polyfill{Name: "marshal"}, Args: []ir.Expr{l.expr(x), l.encoder(l.info.TypeOf(x), x)}}, true
+	case "slices.Concat":
+		s, ok := core(l.info.TypeOf(call)).(*types.Slice)
+		if !ok || !l.copied(s.Elem()) || call.Ellipsis.IsValid() {
+			break
+		}
+		out := &ir.Array{}
+		for _, a := range call.Args {
+			out.Elems = append(out.Elems, &ir.Spread{X: l.copyElems(l.expr(a), s.Elem())})
+		}
+		return out, true
 	case "slices.Clone":
 		s, ok := core(l.info.TypeOf(call.Args[0])).(*types.Slice)
 		if !ok {
@@ -609,6 +619,17 @@ func isPure(x ir.Expr) bool {
 	return pure
 }
 
+// isNewError reports whether x is a call of errors.New, which is common for
+// package variables. It can be left out, but not moved or repeated.
+func isNewError(x ir.Expr) bool {
+	c, ok := x.(*ir.Call)
+	if !ok {
+		return false
+	}
+	f, ok := c.Fun.(*ir.SymRef)
+	return ok && f.Sym.Pkg == "errors" && f.Sym.Name == "New" && !slices.ContainsFunc(c.Args, func(x ir.Expr) bool { return !isPure(x) })
+}
+
 // simplify tidies the result of inlining a function.
 func simplify(n any) any {
 	return rewrite(n, func(x ir.Expr) ir.Expr {
@@ -715,12 +736,7 @@ func (l *lower) conversion(call *ast.CallExpr) ir.Expr {
 		}}}
 	}
 	if isInteger(to) {
-		if isFloat(from) {
-			return &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Math"}, Name: "trunc"}, Args: []ir.Expr{x}}
-		}
-		if narrows(ut.(*types.Basic).Kind(), uf.(*types.Basic).Kind()) {
-			return l.unsupported(call, "converting to a smaller integer type")
-		}
+		return l.convertInt(arg, x, to, from)
 	}
 	if b, ok := ut.(*types.Basic); ok && b.Kind() == types.Float32 && !isInteger(from) {
 		return &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Math"}, Name: "fround"}, Args: []ir.Expr{x}}
@@ -739,22 +755,6 @@ func (l *lower) conversion(call *ast.CallExpr) ir.Expr {
 func isByte(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Kind() == types.Uint8
-}
-
-// narrows reports whether converting between integer types would need to wrap.
-// int32 is excluded, since rune arithmetic is common and rarely overflows.
-func narrows(to, from types.BasicKind) bool {
-	size := map[types.BasicKind]int{types.Int8: 8, types.Uint8: 8, types.Int16: 16, types.Uint16: 16, types.Int32: 32, types.Uint32: 32}
-	signed := func(k types.BasicKind) bool { return k >= types.Int && k <= types.Int64 }
-	t, ok := size[to]
-	if !ok || to == types.Int32 {
-		return false
-	}
-	f, ok := size[from]
-	if !ok {
-		return true
-	}
-	return f > t || f == t && signed(from) != signed(to) || signed(from) && !signed(to)
 }
 
 func (l *lower) builtin(call *ast.CallExpr, name string) ir.Expr {
@@ -779,6 +779,12 @@ func (l *lower) builtin(call *ast.CallExpr, name string) ir.Expr {
 			return &ir.Binary{Op: "??", X: &ir.Member{X: x, Name: "size", Optional: true}, Y: &ir.Lit{Text: "0"}}
 		}
 		return &ir.Member{X: x, Name: "length"}
+	case "cap":
+		// Every slice is exactly as large as it needs to be.
+		if _, ok := core(l.info.TypeOf(call.Args[0])).(*types.Chan); ok {
+			return &ir.Member{X: arg(0), Name: "size"}
+		}
+		return &ir.Member{X: arg(0), Name: "length"}
 	case "append":
 		elems := l.appendArgs(call)
 		base := arg(0)
@@ -819,7 +825,9 @@ func (l *lower) builtin(call *ast.CallExpr, name string) ir.Expr {
 			return l.unsupported(call, "copy with structs")
 		}
 		if isString(l.info.TypeOf(call.Args[1])) {
-			return l.unsupported(call, "copy from a string")
+			l.recordParamWrite(call.Args[0])
+			bytes := &ir.Call{Fun: &ir.Polyfill{Name: "encodeUTF8"}, Args: []ir.Expr{arg(1)}}
+			return &ir.Call{Fun: &ir.Polyfill{Name: "copySlice"}, Args: []ir.Expr{arg(0), bytes}}
 		}
 		l.recordParamWrite(call.Args[0])
 		return &ir.Call{Fun: &ir.Polyfill{Name: "copySlice"}, Args: []ir.Expr{arg(0), arg(1)}}
@@ -867,8 +875,25 @@ func (l *lower) builtinStmt(call *ast.CallExpr, name string) ir.Expr {
 		if pkg := l.foreignVar(call.Args[0]); pkg != "" {
 			l.errorf(call, "cannot modify variable of package %s", pkg)
 		}
-		if _, ok := core(l.info.TypeOf(call.Args[0])).(*types.Map); !ok {
-			return l.unsupported(call, "clearing a slice")
+		if s, ok := core(l.info.TypeOf(call.Args[0])).(*types.Slice); ok {
+			if name, ok := l.subslice(call.Args[0]); ok {
+				l.errorf(call, "clear writes to subslice%s; use slices.Clone", name)
+			}
+			l.recordParamWrite(call.Args[0])
+			x := l.expr(call.Args[0])
+			zero := l.zero(s.Elem(), call)
+			switch zero.(type) {
+			case *ir.Lit, *ir.StrLit, *ir.Null:
+				return &ir.Call{Fun: &ir.Member{X: x, Name: "fill"}, Args: []ir.Expr{zero}}
+			}
+			name := "clearSlice"
+			if l.addressed(s.Elem()) {
+				if l.structType(s.Elem()) == nil {
+					return l.unsupported(call, "clearing a slice whose elements have pointers to them")
+				}
+				name = "clearStructs"
+			}
+			return &ir.Call{Fun: &ir.Polyfill{Name: name}, Args: []ir.Expr{x, l.zeroFunc(s.Elem(), call)}}
 		}
 		return &ir.Call{Fun: &ir.Member{X: l.expr(call.Args[0]), Name: "clear", Optional: !l.isNotNull(call.Args[0])}}
 	case "close":
@@ -905,7 +930,7 @@ func (l *lower) appendArgs(call *ast.CallExpr) []ir.Expr {
 	}
 	var out []ir.Expr
 	for _, a := range call.Args[1:] {
-		out = append(out, l.store(a, s.Elem()))
+		out = append(out, l.storedByte(a, l.store(a, s.Elem()), s.Elem()))
 	}
 	return out
 }
@@ -986,6 +1011,9 @@ func (l *lower) metaCall(call *ast.CallExpr, fn *types.Func) ir.Expr {
 			return &ir.Call{Fun: f}
 		}
 		return &ir.Call{Fun: &ir.Func{Async: true, OneLine: true, Body: []ir.Stmt{&ir.Return{X: &ir.Call{Fun: l.expr(call.Args[0])}}}}}
+	case "Import":
+		l.errorf(call, "meta.Import can only be the value of a package variable")
+		return &ir.Undefined{}
 	case "Object":
 		return l.object(call.Args[0])
 	case "JSMap":

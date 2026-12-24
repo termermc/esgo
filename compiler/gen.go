@@ -3,6 +3,7 @@ package compiler
 import (
 	"go/types"
 	"slices"
+	"strings"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
 	"pkg.termer.net/esgo/compiler/internal/js"
@@ -21,6 +22,8 @@ type gen struct {
 	uses      map[string]map[string]bool // names of other modules that this one uses
 	states    map[*ir.TypeInfo]string
 	paths     map[string]string // package path to module
+	bundle    *bundle           // or nil
+	chunk     *chunk            // of the bundle
 }
 
 // name returns how this module refers to a package-level name.
@@ -28,18 +31,41 @@ func (g *gen) name(s *ir.Sym) string {
 	if s.Pkg == g.pkg.path {
 		return g.names[s]
 	}
-	return g.imports[s.Pkg] + "." + s.Name
+	return g.refer(s.Pkg, s.Name)
+}
+
+// refer returns how this module refers to a name that no ir.Sym may exist for.
+func (g *gen) refer(pkg, name string) string {
+	if g.chunk != nil {
+		return g.chunk.refer(g, pkg, name)
+	}
+	if pkg == g.pkg.path {
+		return name
+	}
+	return g.imports[pkg] + "." + name
+}
+
+// referTo is like refer, but returns an expression.
+func (g *gen) referTo(pkg, name string) js.Expr {
+	first, second, ok := strings.Cut(g.refer(pkg, name), ".")
+	if ok {
+		return js.Member{X: js.Ident{Name: first}, Name: second}
+	}
+	return js.Ident{Name: first}
 }
 
 func (g *gen) ident(s *ir.Sym) js.Expr {
 	if s.Pkg == g.pkg.path {
 		return js.Ident{Name: g.names[s]}
 	}
-	return js.Member{X: js.Ident{Name: g.imports[s.Pkg]}, Name: s.Name}
+	return g.referTo(s.Pkg, s.Name)
 }
 
 func (g *gen) polyfill(name string) js.Expr {
 	g.polyfills[name] = true
+	if g.chunk != nil {
+		name = g.chunk.refer(g, "", name)
+	}
 	return js.Ident{Name: name}
 }
 
@@ -100,6 +126,9 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 		id.Loc = js.Loc{} // this is not where it is declared
 		return id
 	case *ir.SymRef:
+		if x := g.inlined(e.Sym); x != nil {
+			return g.expr(x)
+		}
 		return g.ident(e.Sym)
 	case *ir.Global:
 		return js.Ident{Name: e.Name}
@@ -115,6 +144,24 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 		return js.Call{Fun: js.Member{X: js.Ident{Name: "Math"}, Name: "trunc"}, Args: js.Args(js.Binary{Op: "/", X: g.expr(e.X), Y: g.divisor(e.Y)})}
 	case *ir.IntRem:
 		return js.Binary{Op: "%", X: g.expr(e.X), Y: g.divisor(e.Y)}
+	case *ir.Shift:
+		return g.shift(e)
+	case *ir.Fits32:
+		if !g.cfg.Development {
+			return g.expr(e.X)
+		}
+		name := "int32"
+		if e.Unsigned {
+			name = "uint32"
+		}
+		return js.Call{Fun: g.polyfill(name), Args: js.Args(g.expr(e.X))}
+	case *ir.Bits64:
+		return g.bitwise64(e)
+	case *ir.StoredByte:
+		if g.cfg.Development {
+			return js.Call{Fun: g.polyfill("byte"), Args: js.Args(g.expr(e.X))}
+		}
+		return js.Call{Fun: js.Member{X: js.Ident{Name: "Math"}, Name: "min"}, Args: js.Args(g.expr(e.X), js.Lit{Text: "255"})}
 	case *ir.Member:
 		return js.Member{X: g.expr(e.X), Name: e.Name, Optional: e.Optional}
 	case *ir.Index:
@@ -299,7 +346,7 @@ func (g *gen) construct(ti *ir.TypeInfo, fields []js.Expr, layout ir.Layout) js.
 // hasCopiedFields reports whether copying a struct must also copy its fields.
 func (p *program) hasCopiedFields(s *types.Struct) bool {
 	for f := range s.Fields() {
-		if p.copied(f.Type()) {
+		if f.Name() != "_" && p.copied(f.Type()) {
 			return true
 		}
 	}
@@ -315,6 +362,10 @@ func (p *program) usesCopyFunc(ti *ir.TypeInfo, x ir.Expr) bool {
 }
 
 // markCopy records the copy functions that copying a value needs.
+func pushes(s *ir.Append) bool {
+	return s.Push && len(s.Elems) > 0 && (s.Owner == nil || !s.Owner.Copied)
+}
+
 func (pr *pruner) markCopy(x ir.Expr, t types.Type) {
 	if a, ok := t.Underlying().(*types.Array); ok {
 		if pr.copied(a.Elem()) {
@@ -323,6 +374,7 @@ func (pr *pruner) markCopy(x ir.Expr, t types.Type) {
 		return
 	}
 	ti := pr.typeInfo(t)
+	ti.Copied = true
 	if pr.usesCopyFunc(ti, x) {
 		if ti.NeedCopy {
 			return
@@ -331,7 +383,7 @@ func (pr *pruner) markCopy(x ir.Expr, t types.Type) {
 		x = &ir.LocalRef{}
 	}
 	for f := range ti.Struct.Fields() {
-		if pr.copied(f.Type()) {
+		if f.Name() != "_" && pr.copied(f.Type()) {
 			pr.markCopy(x, f.Type())
 		}
 	}
@@ -367,7 +419,7 @@ func (g *gen) copyFields(ti *ir.TypeInfo, x ir.Expr) js.Expr {
 	}
 	o := js.Object{Props: []js.Prop{{Value: js.Spread{X: g.expr(x)}}}}
 	for f := range ti.Struct.Fields() {
-		if g.copied(f.Type()) {
+		if f.Name() != "_" && g.copied(f.Type()) {
 			o.Props = append(o.Props, js.Prop{Name: f.Name(), Value: g.copyField(f, x)})
 		}
 	}
@@ -384,11 +436,7 @@ func (g *gen) copyField(f *types.Var, x ir.Expr) js.Expr {
 
 // helper refers to a function generated for a type: Name_copy or Name_equal.
 func (g *gen) helper(ti *ir.TypeInfo, kind string) js.Expr {
-	name := ti.Sym.Name + "_" + kind
-	if ti.Sym.Pkg == g.pkg.path {
-		return js.Ident{Name: name}
-	}
-	return js.Member{X: js.Ident{Name: g.imports[ti.Sym.Pkg]}, Name: name}
+	return g.referTo(ti.Sym.Pkg, ti.Sym.Name+"_"+kind)
 }
 
 func (g *gen) equalFields(ti *ir.TypeInfo) js.Expr {
@@ -529,7 +577,11 @@ func (g *gen) stmtFrom(s ir.Stmt) []js.Stmt {
 		return []js.Stmt{js.ExprStmt{X: g.expr(s.X)}}
 	case *ir.Append:
 		elems := g.exprs(s.Elems)
-		if s.Push {
+		if pushes(s) {
+			if spread, ok := s.Elems[0].(*ir.Spread); ok {
+				// Passing many elements as arguments can overflow the stack.
+				return []js.Stmt{js.ExprStmt{X: js.Call{Fun: g.polyfill("pushAll"), Args: js.Args(g.expr(s.Slice), g.expr(spread.X))}}}
+			}
 			return []js.Stmt{js.ExprStmt{X: js.Call{Fun: js.Member{X: g.expr(s.Slice), Name: "push"}, Args: js.Args(elems...)}}}
 		}
 		return []js.Stmt{js.Assign{Op: "=", X: g.expr(s.Target), Y: js.Array{List: js.Args(append([]js.Expr{js.Spread{X: g.expr(s.Slice)}}, elems...)...)}}}
@@ -605,10 +657,14 @@ func (g *gen) stmtFrom(s ir.Stmt) []js.Stmt {
 		return []js.Stmt{js.Try{Body: g.stmts(s.Body), Finally: append([]js.Stmt{}, g.stmts(s.Finally)...)}}
 	case *ir.DeferScope:
 		list, state := js.Ident{Name: g.local(s.Defers)}, js.Ident{Name: g.local(s.State)}
+		var try js.Stmt = js.Try{Body: g.stmts(s.Body), Var: "e", Catch: []js.Stmt{js.Assign{Op: "=", X: state, Y: js.Ident{Name: "e"}}}}
+		if s.Label != "" {
+			try = js.Labeled{Label: s.Label, Body: try}
+		}
 		return []js.Stmt{
 			js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: list, Init: js.Array{}}}},
 			js.VarDecl{Kind: "let", Decls: []js.Declarator{{Target: state, Init: js.Ident{Name: "null"}}}},
-			js.Try{Body: g.stmts(s.Body), Var: "e", Catch: []js.Stmt{js.Assign{Op: "=", X: state, Y: js.Ident{Name: "e"}}}},
+			try,
 			js.ExprStmt{X: js.Call{Fun: g.polyfill("runDefers"), Args: js.Args(list, state)}},
 		}
 	}
@@ -678,4 +734,11 @@ func spliceLast(f *ir.Func) []ir.Stmt {
 	}
 	f.OneLine = n == 1 && inner.OneLine
 	return append(slices.Clone(f.Body[:n-1]), body...)
+}
+
+func firstElem(s *ir.Append) ir.Expr {
+	if len(s.Elems) == 0 {
+		return nil
+	}
+	return s.Elems[0]
 }

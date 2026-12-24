@@ -28,7 +28,8 @@ type fileState struct {
 	readAt  time.Time
 	data    []byte
 	hash    string
-	header  string // everything that go list looks at
+	header  string   // everything that go list looks at
+	embeds  []string // files in go:embed comments
 }
 
 // modTimeGranularity is how close two writes can be while giving a file the same
@@ -52,9 +53,10 @@ func (c *Compiler) readFile(name string) (*fileState, error) {
 	}
 	f.hash = hash(string(f.data))
 	if old != nil && old.hash == f.hash {
-		f.data, f.header = old.data, old.header
-	} else {
+		f.data, f.header, f.embeds = old.data, old.header, old.embeds
+	} else if strings.HasSuffix(name, ".go") {
 		f.header = header(f.data)
+		f.embeds = findEmbeds(name, f.data)
 	}
 	c.files[name] = f
 	return f, nil

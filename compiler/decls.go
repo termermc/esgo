@@ -22,6 +22,9 @@ const (
 	TypeDecl   Kind = "type"
 	// InitDecl is a statement that runs when the module loads.
 	InitDecl Kind = "init"
+	// ModuleDecl is an import of a JavaScript module with meta.Import. Its Name is
+	// that of the variable.
+	ModuleDecl Kind = "module"
 	// ExportList exports names that differ from those in the module.
 	ExportList Kind = "export"
 )

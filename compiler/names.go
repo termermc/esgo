@@ -11,6 +11,8 @@ import (
 // that a name is reserved in its whole block, even before its declaration, so
 // some variables that shadow another need a different name.
 type namer struct {
+	// short makes names as short as possible.
+	short bool
 	// outer returns the module-level names that a node refers to.
 	outer func(n any) []string
 }
@@ -27,6 +29,9 @@ func (nm *namer) scope(locals []*ir.Local, body []ir.Stmt, inside ...any) {
 	}
 	nested := map[*ir.Local]bool{}
 	taken := map[string]bool{}
+	if nm.short {
+		taken["e"] = true // generated code catches errors as e
+	}
 	var refs []*ir.Local
 	for _, n := range all {
 		ir.Walk(n, func(n any) bool {
@@ -50,6 +55,10 @@ func (nm *namer) scope(locals []*ir.Local, body []ir.Stmt, inside ...any) {
 	}
 	for _, l := range locals {
 		if l == nil {
+			continue
+		}
+		if nm.short {
+			l.JS, _ = shortName(taken, 0)
 			continue
 		}
 		base := js.SafeName(l.Name)

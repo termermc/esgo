@@ -84,12 +84,18 @@ func (g *gen) origin(x any) (origin, bool) {
 // sourceMap returns a version 3 source map. Sources are named after their
 // packages, so that they do not depend on where anything is on this computer,
 // and the map contains their text.
-func (g *gen) sourceMap(marks []js.Mark) string {
-	out := sourceMapFile{Version: 3, File: path.Base(g.path), Sources: []string{}, Content: []string{}, Names: []string{}}
+func (p *program) sourceMap(file string, pkgs []*loweredPkg, marks []js.Mark) string {
+	out := sourceMapFile{Version: 3, File: path.Base(file), Sources: []string{}, Content: []string{}, Names: []string{}}
 
-	files := make([]*token.File, len(g.pkg.files))
-	for i, f := range g.pkg.files {
-		files[i] = g.fset.File(f.FileStart)
+	var files []*token.File
+	var texts [][]byte
+	var owners []string
+	for _, pkg := range pkgs {
+		for i, f := range pkg.files {
+			files = append(files, p.fset.File(f.FileStart))
+			texts = append(texts, pkg.texts[i])
+			owners = append(owners, pkg.path)
+		}
 	}
 	sources, names := map[int]int{}, map[string]int{}
 	var b strings.Builder
@@ -123,10 +129,10 @@ func (g *gen) sourceMap(marks []js.Mark) string {
 		if !ok {
 			index = len(sources)
 			sources[file] = index
-			out.Sources = append(out.Sources, "esgo:///"+g.pkg.path+"/"+filepath.Base(files[file].Name()))
-			out.Content = append(out.Content, string(g.pkg.texts[file]))
+			out.Sources = append(out.Sources, "esgo:///"+owners[file]+"/"+filepath.Base(files[file].Name()))
+			out.Content = append(out.Content, string(texts[file]))
 		}
-		l, c := position(files[file], g.pkg.texts[file], token.Pos(m.At))
+		l, c := position(files[file], texts[file], token.Pos(m.At))
 		vlq(&b, index-source)
 		vlq(&b, l-srcLine)
 		vlq(&b, c-srcCol)

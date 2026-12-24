@@ -126,8 +126,94 @@ func (b *Builder) WriteRune(r rune) (int, error) {
 	return len(s), nil
 }
 
+// WriteByte adds a character, since strings are not made of bytes here.
+func (b *Builder) WriteByte(c byte) error {
+	b.s += js.Global().Get("String").Call("fromCharCode", c).String()
+	return nil
+}
+
+func (b *Builder) Grow(n int) {}
+
 func (b *Builder) String() string { return b.s }
 
 func (b *Builder) Len() int { return len(b.s) }
 
 func (b *Builder) Reset() { b.s = "" }
+
+//js:inline
+func IndexByte(s string, c byte) int {
+	return js.ValueOf(s).Call("indexOf", js.Global().Get("String").Call("fromCharCode", c)).Int()
+}
+
+//js:inline
+func LastIndexByte(s string, c byte) int {
+	return js.ValueOf(s).Call("lastIndexOf", js.Global().Get("String").Call("fromCharCode", c)).Int()
+}
+
+//js:inline
+func IndexRune(s string, r rune) int { return Index(s, string(r)) }
+
+//js:inline
+func ContainsRune(s string, r rune) bool { return Contains(s, string(r)) }
+
+func IndexAny(s, chars string) int {
+	for i, r := range s {
+		if ContainsRune(chars, r) {
+			return i
+		}
+	}
+	return -1
+}
+
+//js:inline
+func ContainsAny(s, chars string) bool { return IndexAny(s, chars) >= 0 }
+
+func IndexFunc(s string, f func(rune) bool) int {
+	for i, r := range s {
+		if f(r) {
+			return i
+		}
+	}
+	return -1
+}
+
+func Map(mapping func(rune) rune, s string) string {
+	out := ""
+	for _, r := range s {
+		if r = mapping(r); r >= 0 {
+			out += string(r)
+		}
+	}
+	return out
+}
+
+func TrimLeftFunc(s string, f func(rune) bool) string {
+	for i, r := range s {
+		if !f(r) {
+			return s[i:]
+		}
+	}
+	return ""
+}
+
+func TrimRightFunc(s string, f func(rune) bool) string {
+	end := 0
+	for i, r := range s {
+		if !f(r) {
+			end = i + len(string(r))
+		}
+	}
+	return s[:end]
+}
+
+func TrimFunc(s string, f func(rune) bool) string { return TrimRightFunc(TrimLeftFunc(s, f), f) }
+
+func TrimLeft(s, cutset string) string {
+	return TrimLeftFunc(s, func(r rune) bool { return ContainsRune(cutset, r) })
+}
+
+func TrimRight(s, cutset string) string {
+	return TrimRightFunc(s, func(r rune) bool { return ContainsRune(cutset, r) })
+}
+
+func Trim(s, cutset string) string { return TrimRight(TrimLeft(s, cutset), cutset) }

@@ -99,7 +99,7 @@ export function Cart(h) {
     const visible = []
     let total = 0
     for (const id of order) {
-      const item = items.get(id), ok = items.has(id)
+      const item = items.get(id), ok = item !== undefined
       if (!ok) {
         continue
       }

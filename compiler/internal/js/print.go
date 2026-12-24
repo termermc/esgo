@@ -16,6 +16,11 @@ type printer struct {
 	funcs     []FuncSpan
 	inside    int  // how many functions inside a declaration this is in
 	returned  bool // the next expression is returned by the declaration
+
+	// min leaves out everything that is not needed. pending is set if a statement
+	// still needs its semicolon, and word if a space may be needed after a word.
+	min, pending, word bool
+	sign               byte // an operator that must not touch another one like it
 }
 
 // Mark says where the output from a position in it onwards comes from.
@@ -53,6 +58,62 @@ func Print(stmts []Stmt) (string, []Mark, []Span) {
 		spans[i] = Span{start, max(start, p.Len()-1), line, p.funcs}
 	}
 	return p.String(), p.marks, spans
+}
+
+// PrintMin is like Print, but the output is as short as possible.
+func PrintMin(stmts []Stmt) (string, []Mark) {
+	p := printer{min: true}
+	p.stmts(stmts)
+	if p.pending {
+		p.raw("\n")
+	}
+	return p.String(), p.marks
+}
+
+// stmts prints statements in the short form, joining declarations.
+func (p *printer) stmts(list []Stmt) {
+	kind := ""
+	for _, s := range list {
+		if _, ok := s.(Blank); ok {
+			continue
+		}
+		if len(p.marks) > 0 && p.inside == 0 && p.depth == 0 {
+			p.mark(NoSource, "")
+		}
+		if d, ok := s.(VarDecl); ok {
+			if kind == "let" && p.pending {
+				p.pending = false
+				p.raw(",")
+				p.decls(d)
+				p.pending = true
+				continue
+			}
+			kind = "let"
+		} else {
+			kind = ""
+		}
+		p.stmt(s)
+	}
+}
+
+func (p *printer) decls(s VarDecl) {
+	for i, d := range s.Decls {
+		if i > 0 {
+			p.ws(",")
+			p.sp()
+		}
+		p.expr(d.Target, precSpread)
+		if d.Init != nil {
+			p.assign("=")
+			p.expr(d.Init, precAssign)
+		}
+	}
+}
+
+func (p *printer) assign(op string) {
+	p.sp()
+	p.ws(op)
+	p.sp()
 }
 
 // mark records where what is printed next comes from.
@@ -118,6 +179,70 @@ func IsIdent(s string) bool {
 const NoSource = -1
 
 func (p *printer) ws(s string) {
+	if p.min {
+		if s == "" {
+			return
+		}
+		c := s[0]
+		between := ""
+		switch {
+		case p.pending && c != '}':
+			between = ";"
+		case p.word && isWordByte(c), p.sign != 0 && c == p.sign:
+			between = " "
+		}
+		if between != "" {
+			if n := len(p.marks); n > 0 && p.marks[n-1].Line == p.line && p.marks[n-1].Col == p.col {
+				p.marks[n-1].Col++ // it is about what comes next
+			}
+			p.raw(between)
+		}
+		p.pending, p.word, p.sign = false, false, 0
+	}
+	p.raw(s)
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80 || c == '\\'
+}
+
+// sp prints a space that only makes the output easier to read.
+func (p *printer) sp() {
+	if !p.min {
+		p.raw(" ")
+	}
+}
+
+// kw prints a word that needs a space before another word.
+func (p *printer) kw(s string) {
+	p.ws(s)
+	if p.min {
+		p.word = true
+	} else {
+		p.raw(" ")
+	}
+}
+
+// op prints an infix operator.
+func (p *printer) op(s string) {
+	if !p.min {
+		p.raw(" " + s + " ")
+		return
+	}
+	if isWordByte(s[0]) {
+		if text := p.String(); text != "" && isWordByte(text[len(text)-1]) {
+			p.raw(" ")
+		}
+		p.kw(s)
+		return
+	}
+	p.ws(s)
+	if s == "+" || s == "-" {
+		p.sign = s[0]
+	}
+}
+
+func (p *printer) raw(s string) {
 	p.WriteString(s)
 	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
 		p.line += strings.Count(s, "\n")
@@ -141,11 +266,17 @@ func Width(s string) int {
 }
 
 func (p *printer) newline() {
+	if p.min {
+		return
+	}
 	p.ws("\n")
 	p.ws(strings.Repeat("  ", p.depth))
 }
 
 func (p *printer) expr(e Expr, min int) {
+	if p.min {
+		e = shorten(e)
+	}
 	if e.prec() < min {
 		p.ws("(")
 		defer p.ws(")")
@@ -155,11 +286,15 @@ func (p *printer) expr(e Expr, min int) {
 	switch e := e.(type) {
 	case Ident:
 		p.mark(e.At, e.Orig)
+		if p.min && e.Name == "undefined" && min <= precUnary {
+			p.ws("void 0")
+			break
+		}
 		p.ws(e.Name)
 	case Lit:
-		p.ws(e.Text)
+		p.ws(p.lit(e.Text, min))
 	case Str:
-		p.ws(Quote(e.Value))
+		p.ws(p.quote(e.Value))
 	case Member:
 		p.mark(e.At, "")
 		p.callee(e.X)
@@ -179,9 +314,9 @@ func (p *printer) expr(e Expr, min int) {
 		case IsIdent(e.Name):
 			p.ws("." + e.Name)
 		case e.Optional:
-			p.ws("?.[" + Quote(e.Name) + "]")
+			p.ws("?.[" + p.quote(e.Name) + "]")
 		default:
-			p.ws("[" + Quote(e.Name) + "]")
+			p.ws("[" + p.quote(e.Name) + "]")
 		}
 	case Index:
 		p.mark(e.At, "")
@@ -192,7 +327,7 @@ func (p *printer) expr(e Expr, min int) {
 	case Call:
 		p.mark(e.At, "")
 		if e.New {
-			p.ws("new ")
+			p.kw("new")
 			if hasCall(e.Fun) {
 				p.ws("(")
 				p.expr(e.Fun, precSpread)
@@ -208,30 +343,35 @@ func (p *printer) expr(e Expr, min int) {
 			}
 			p.callee(e.Fun)
 		}
+		if p.min && e.New && len(e.Args.Items) == 0 && min < precCall {
+			return
+		}
 		p.ws("(")
 		p.list(e.Args)
 		p.ws(")")
 	case Unary:
 		p.mark(e.At, "")
-		p.ws(e.Op)
 		if len(e.Op) > 1 {
-			p.ws(" ")
-		} else if s := leadingSign(e.X); s != "" && s == e.Op {
-			p.ws(" ")
+			p.kw(e.Op)
+		} else {
+			p.ws(e.Op)
+			if s := leadingSign(e.X); s != "" && s == e.Op {
+				p.ws(" ")
+			}
 		}
 		p.expr(e.X, precUnary)
 	case Binary:
 		p.mark(e.At, "")
 		pr := e.prec()
 		p.operand(e.Op, e.X, pr)
-		p.ws(" " + e.Op + " ")
+		p.op(e.Op)
 		p.operand(e.Op, e.Y, pr+1)
 	case Cond:
 		p.mark(e.At, "")
 		p.expr(e.Test, precCond+1)
-		p.ws(" ? ")
+		p.assign("?")
 		p.expr(e.A, precAssign)
-		p.ws(" : ")
+		p.assign(":")
 		p.expr(e.B, precAssign)
 	case Array:
 		p.mark(e.At, "")
@@ -255,10 +395,15 @@ func (p *printer) expr(e Expr, min int) {
 		}()
 		p.mark(e.At, "")
 		if e.Async {
-			p.ws("async ")
+			p.kw("async")
 		}
-		p.params(e.Params)
-		p.ws(" => ")
+		if p.min && len(e.Params) == 1 && !e.Params[0].Rest && e.Params[0].Pattern == nil {
+			p.mark(e.Params[0].At, e.Params[0].Orig)
+			p.ws(e.Params[0].Name)
+		} else {
+			p.params(e.Params)
+		}
+		p.assign("=>")
 		if e.Expr != nil {
 			if startsWithBrace(e.Expr) {
 				p.ws("(")
@@ -340,6 +485,9 @@ func startsWithBrace(e Expr) bool {
 }
 
 func (p *printer) list(l List) {
+	if p.min {
+		l.NL, l.Close = nil, false
+	}
 	indented := false
 	for i, item := range l.Items {
 		if i > 0 {
@@ -352,7 +500,7 @@ func (p *printer) list(l List) {
 			}
 			p.newline()
 		} else if i > 0 {
-			p.ws(" ")
+			p.sp()
 		}
 		if item != nil {
 			p.expr(item, precSpread)
@@ -368,6 +516,9 @@ func (p *printer) list(l List) {
 }
 
 func (p *printer) object(o Object) {
+	if p.min {
+		o.NL, o.Close = nil, false
+	}
 	if len(o.Props) == 0 {
 		p.ws("{}")
 		return
@@ -385,24 +536,28 @@ func (p *printer) object(o Object) {
 			}
 			p.newline()
 		} else {
-			p.ws(" ")
+			p.sp()
 		}
 		name := prop.Name
 		if name != "" && !IsIdent(name) {
-			name = Quote(name)
+			name = p.quote(name)
 		}
 		if s, ok := prop.Value.(Spread); ok {
 			p.expr(s, precSpread)
 		} else if prop.Accessor {
-			p.ws("get " + name + "() { return ")
-			p.expr(prop.Value, precSpread)
-			p.ws(" }, set " + name + "($v) { ")
-			p.expr(prop.Value, precCall)
-			p.ws(" = $v }")
+			p.ws("get " + name + "()")
+			p.sp()
+			p.body([]Stmt{Return{X: prop.Value}}, true)
+			p.ws(",")
+			p.sp()
+			p.ws("set " + name + "($v)")
+			p.sp()
+			p.body([]Stmt{Assign{Op: "=", X: prop.Value, Y: Ident{Name: "$v"}}}, true)
 		} else if id, ok := prop.Value.(Ident); ok && id.Name == prop.Name {
 			p.ws(name)
 		} else {
-			p.ws(name + ": ")
+			p.ws(name + ":")
+			p.sp()
 			p.expr(prop.Value, precAssign)
 		}
 	}
@@ -413,7 +568,7 @@ func (p *printer) object(o Object) {
 		p.ws(",")
 		p.newline()
 	} else {
-		p.ws(" ")
+		p.sp()
 	}
 	p.ws("}")
 }
@@ -422,7 +577,8 @@ func (p *printer) params(params []Param) {
 	p.ws("(")
 	for i, param := range params {
 		if i > 0 {
-			p.ws(", ")
+			p.ws(",")
+			p.sp()
 		}
 		if param.Rest {
 			p.ws("...")
@@ -441,6 +597,15 @@ func (p *printer) params(params []Param) {
 func (p *printer) body(stmts []Stmt, oneLine bool) {
 	if len(stmts) == 0 {
 		p.ws("{}")
+		return
+	}
+	if p.min {
+		p.ws("{")
+		p.depth++
+		p.stmts(stmts)
+		p.depth--
+		p.pending = false
+		p.ws("}")
 		return
 	}
 	if oneLine && len(stmts) == 1 && simple(stmts[0]) {
@@ -473,20 +638,15 @@ func simple(s Stmt) bool {
 func (p *printer) simple(s Stmt) {
 	switch s := s.(type) {
 	case VarDecl:
-		p.ws(s.Kind + " ")
-		for i, d := range s.Decls {
-			if i > 0 {
-				p.ws(", ")
-			}
-			p.expr(d.Target, precSpread)
-			if d.Init != nil {
-				p.ws(" = ")
-				p.expr(d.Init, precAssign)
-			}
+		if p.min {
+			p.kw("let") // the same length everywhere joins and compresses better
+		} else {
+			p.kw(s.Kind)
 		}
+		p.decls(s)
 	case Assign:
 		p.start(s.X)
-		p.ws(" " + s.Op + " ")
+		p.assign(s.Op)
 		p.expr(s.Y, precAssign)
 	case Update:
 		p.start(s.X)
@@ -494,9 +654,10 @@ func (p *printer) simple(s Stmt) {
 	case ExprStmt:
 		p.start(s.X)
 	case Return:
-		p.ws("return")
-		if s.X != nil {
-			p.ws(" ")
+		if s.X == nil {
+			p.ws("return")
+		} else {
+			p.kw("return")
 			_, lit := s.X.(Arrow)
 			p.returned = lit && p.inside == 0
 			p.expr(s.X, precSpread)
@@ -507,7 +668,7 @@ func (p *printer) simple(s Stmt) {
 			p.ws(" " + s.Label)
 		}
 	case Throw:
-		p.ws("throw ")
+		p.kw("throw")
 		p.expr(s.X, precSpread)
 	default:
 		panic(fmt.Sprintf("js: unexpected simple statement %T", s))
@@ -517,6 +678,14 @@ func (p *printer) simple(s Stmt) {
 // start prints an expression at the start of a statement. The output has no
 // semicolons, so one is needed before a line that could continue the last.
 func (p *printer) start(e Expr) {
+	if p.min {
+		if startsWithBrace(e) {
+			p.ws("(")
+			defer p.ws(")")
+		}
+		p.expr(e, precSpread)
+		return
+	}
 	if startsWithBrace(e) {
 		p.ws(";(")
 		p.expr(e, precSpread)
@@ -549,9 +718,37 @@ func (p *printer) stmt(s Stmt) {
 		}
 		return
 	}
+	if p.min {
+		p.inline(s)
+		p.pending = p.pending || needsSemicolon(s)
+		return
+	}
 	p.ws(strings.Repeat("  ", p.depth))
 	p.inline(s)
 	p.ws("\n")
+}
+
+func needsSemicolon(s Stmt) bool {
+	switch s := s.(type) {
+	case ExportDecl:
+		return s.Decl == nil || needsSemicolon(s.Decl)
+	case Import:
+		return true
+	case Raw:
+		return !strings.HasPrefix(s.Text, "function") && !strings.HasPrefix(s.Text, "class") && !strings.HasPrefix(s.Text, "async")
+	}
+	return simple(s)
+}
+
+// branch prints the body of an if or loop.
+func (p *printer) branch(stmts []Stmt) {
+	if p.min && len(stmts) == 1 && simple(stmts[0]) {
+		if _, decl := stmts[0].(VarDecl); !decl {
+			p.stmt(stmts[0])
+			return
+		}
+	}
+	p.block(stmts)
 }
 
 // inline prints a statement without its indentation or line break.
@@ -565,54 +762,96 @@ func (p *printer) inline(s Stmt) {
 	}
 	switch s := s.(type) {
 	case If:
-		p.ws("if (")
+		p.ws("if")
+		p.sp()
+		p.ws("(")
 		p.expr(s.Cond, precSpread)
-		p.ws(") ")
-		p.block(s.Then)
+		p.ws(")")
+		p.sp()
+		p.branch(s.Then)
 		if len(s.Else) > 0 {
-			p.ws(" else ")
+			p.sp()
+			p.kw("else")
 			if elif, ok := s.Else[0].(If); ok && len(s.Else) == 1 {
 				p.inline(elif)
 			} else {
-				p.block(s.Else)
+				p.branch(s.Else)
 			}
 		}
 	case For:
-		p.ws("for (")
+		p.ws("for")
+		p.sp()
+		p.ws("(")
 		p.inFor = true
 		if s.Init != nil {
 			p.simple(s.Init)
 		}
 		p.ws(";")
 		if s.Cond != nil {
-			p.ws(" ")
+			p.sp()
 			p.expr(s.Cond, precSpread)
 		}
 		p.ws(";")
 		if s.Post != nil {
-			p.ws(" ")
+			p.sp()
 			p.simple(s.Post)
 		}
 		p.inFor = false
-		p.ws(") ")
-		p.block(s.Body)
+		p.ws(")")
+		p.sp()
+		p.branch(s.Body)
 	case ForOf:
-		p.ws("for ")
+		p.ws("for")
+		p.sp()
 		if s.Await {
-			p.ws("await ")
+			if p.min {
+				p.raw(" ")
+			}
+			p.ws("await")
+			p.sp()
 		}
-		p.ws("(" + s.Kind + " ")
+		p.ws("(")
+		p.kw(s.Kind)
 		p.expr(s.Target, precSpread)
-		p.ws(" of ")
+		p.op("of")
 		p.expr(s.X, precAssign)
-		p.ws(") ")
-		p.block(s.Body)
+		p.ws(")")
+		p.sp()
+		p.branch(s.Body)
 	case While:
-		p.ws("while (")
+		p.ws("while")
+		p.sp()
+		p.ws("(")
 		p.expr(s.Cond, precSpread)
-		p.ws(") ")
-		p.block(s.Body)
+		p.ws(")")
+		p.sp()
+		p.branch(s.Body)
 	case Switch:
+		if p.min {
+			p.ws("switch(")
+			p.expr(s.Tag, precSpread)
+			p.ws("){")
+			for _, c := range s.Cases {
+				for _, v := range c.Values {
+					p.kw("case")
+					p.expr(v, precSpread)
+					p.ws(":")
+				}
+				if len(c.Values) == 0 {
+					p.ws("default:")
+				}
+				if c.Block {
+					p.block(c.Body)
+				} else {
+					p.depth++
+					p.stmts(c.Body)
+					p.depth--
+				}
+			}
+			p.pending = false
+			p.ws("}")
+			return
+		}
 		p.ws("switch (")
 		p.expr(s.Tag, precSpread)
 		p.ws(") {\n")
@@ -646,19 +885,27 @@ func (p *printer) inline(s Stmt) {
 		p.depth--
 		p.ws(strings.Repeat("  ", p.depth) + "}")
 	case Labeled:
-		p.ws(s.Label + ": ")
+		p.ws(s.Label + ":")
+		p.sp()
 		p.inline(s.Body)
 	case Block:
 		p.block(s.Body)
 	case Try:
-		p.ws("try ")
+		p.ws("try")
+		p.sp()
 		p.block(s.Body)
 		if s.Var != "" {
-			p.ws(" catch (" + s.Var + ") ")
+			p.sp()
+			p.ws("catch")
+			p.sp()
+			p.ws("(" + s.Var + ")")
+			p.sp()
 			p.block(s.Catch)
 		}
 		if s.Finally != nil {
-			p.ws(" finally ")
+			p.sp()
+			p.ws("finally")
+			p.sp()
 			p.block(s.Finally)
 		}
 	case Func:
@@ -672,11 +919,15 @@ func (p *printer) inline(s Stmt) {
 		p.mark(s.NameAt, s.Orig)
 		p.ws(s.Name)
 		p.params(s.Params)
-		p.ws(" ")
+		p.sp()
 		p.body(s.Body, s.OneLine)
 	case Class:
 		if s.Export {
 			p.ws("export ")
+		}
+		if p.min {
+			p.classMin(s)
+			return
 		}
 		p.ws("class " + s.Name + " {\n")
 		p.inside++
@@ -713,18 +964,34 @@ func (p *printer) inline(s Stmt) {
 		p.depth--
 		p.ws(strings.Repeat("  ", p.depth) + "}")
 	case Import:
-		if s.Namespace != "" {
-			p.ws("import * as " + s.Namespace)
-		} else {
-			p.ws("import { " + strings.Join(s.Names, ", ") + " }")
+		switch {
+		case s.Namespace != "":
+			if p.min {
+				p.ws("import*as " + s.Namespace + " from")
+			} else {
+				p.ws("import * as " + s.Namespace + " from ")
+			}
+		case len(s.Names) > 0:
+			p.ws("import")
+			p.sp()
+			p.names(s.Names)
+			p.sp()
+			p.ws("from")
+			p.sp()
+		default:
+			p.ws("import")
+			p.sp()
 		}
-		p.ws(" from " + Quote(s.From))
+		p.ws(p.quote(s.From))
 	case ExportDecl:
-		p.ws("export ")
+		p.ws("export")
+		if s.Decl != nil || !p.min {
+			p.raw(" ")
+		}
 		if s.Decl != nil {
 			p.inline(s.Decl)
 		} else {
-			p.ws("{ " + strings.Join(s.Names, ", ") + " }")
+			p.names(s.Names)
 		}
 	case Raw:
 		p.ws(s.Text)
@@ -734,3 +1001,104 @@ func (p *printer) inline(s Stmt) {
 }
 
 func (p *printer) block(stmts []Stmt) { p.body(stmts, false) }
+
+func (p *printer) names(list []string) {
+	if p.min {
+		p.ws("{" + strings.Join(list, ",") + "}")
+	} else {
+		p.ws("{ " + strings.Join(list, ", ") + " }")
+	}
+}
+
+func (p *printer) classMin(s Class) {
+	p.ws("class " + s.Name + "{")
+	p.inside++
+	defer func() { p.inside-- }()
+	if len(s.Fields) > 0 {
+		names := make([]string, len(s.Fields))
+		for i := range names {
+			names[i] = ShortName(i)
+		}
+		p.ws("constructor(" + strings.Join(names, ",") + "){")
+		for i, f := range s.Fields {
+			if i > 0 {
+				p.ws(";")
+			}
+			p.ws("this." + f + "=" + names[i])
+		}
+		p.ws("}")
+	}
+	for _, m := range s.Methods {
+		if m.Async {
+			p.kw("async")
+		}
+		p.ws(m.Name)
+		p.params(m.Params)
+		p.body(m.Body, true)
+	}
+	p.ws("}")
+}
+
+// quote returns a string literal, with the quotes that need fewer escapes.
+func (p *printer) quote(s string) string {
+	q := Quote(s)
+	if !p.min || strings.Count(s, `"`) <= strings.Count(s, "'") {
+		return q
+	}
+	q = strings.ReplaceAll(q[1:len(q)-1], `\"`, `"`)
+	return "'" + strings.ReplaceAll(q, "'", `\'`) + "'"
+}
+
+// lit shortens a literal.
+func (p *printer) lit(text string, min int) string {
+	if !p.min {
+		return text
+	}
+	switch {
+	case text == "true" && min <= precUnary:
+		return "!0"
+	case text == "false" && min <= precUnary:
+		return "!1"
+	case strings.HasPrefix(text, "0.") && len(text) > 2:
+		return text[1:]
+	case strings.HasPrefix(text, "-0.") && len(text) > 3:
+		return "-" + text[2:]
+	}
+	return text
+}
+
+const (
+	nameStart = "etnrisoaclduhmfpgvybwkxjqzETNRISOACLDUHMFPGVYBWKXJQZ_$"
+	nameRest  = nameStart + "0123456789"
+)
+
+// ShortName returns the i-th name in a list of all names, shortest first. It can
+// be a reserved word.
+func ShortName(i int) string {
+	name := string(nameStart[i%len(nameStart)])
+	for i /= len(nameStart); i > 0; i /= len(nameRest) {
+		i--
+		name += string(nameRest[i%len(nameRest)])
+	}
+	return name
+}
+
+// IsReserved reports whether a name cannot be used for a variable.
+func IsReserved(name string) bool { return reserved[name] }
+
+// shorten replaces !(a == b) with a != b.
+func shorten(e Expr) Expr {
+	if u, ok := e.(Unary); ok && u.Op == "!" {
+		if b, ok := u.X.(Binary); ok {
+			switch b.Op {
+			case "==", "===":
+				b.Op = "!" + b.Op[1:]
+				return b
+			case "!=", "!==":
+				b.Op = "=" + b.Op[1:]
+				return b
+			}
+		}
+	}
+	return e
+}

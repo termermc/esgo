@@ -137,7 +137,7 @@ func main() {
 	stopped := time.AfterFunc(time.Millisecond, func() { println("never") })
 	stopped.Stop()
 	go func() {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(40 * time.Millisecond)
 		start <- "slept"
 	}()
 	println(<-start)

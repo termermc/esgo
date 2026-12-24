@@ -42,6 +42,7 @@ type TypeInfo struct {
 	// Set by whole-program analysis.
 	Emit     bool // emit a class
 	NeedCopy bool
+	Copied   bool // the program copies a value of this type
 	NeedEq   bool
 }
 
@@ -70,7 +71,7 @@ func FindRefs(n any) []any {
 	out := []any{}
 	Walk(n, func(n any) bool {
 		switch n.(type) {
-		case *SymRef, *Construct, *ToIface, *TypeTest, *IfaceCall, *JSON, *Copy, *Equal:
+		case *SymRef, *Construct, *ToIface, *TypeTest, *IfaceCall, *JSON, *Copy, *Equal, *Append:
 			out = append(out, n)
 		}
 		return true

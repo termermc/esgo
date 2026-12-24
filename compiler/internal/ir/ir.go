@@ -82,6 +82,27 @@ type (
 	}
 	// IntRem is integer remainder.
 	IntRem struct{ X, Y Expr }
+	// Shift is X << N or X >> N. Checked shifts are of an int or uint, whose result
+	// must fit in 32 bits in development builds.
+	Shift struct {
+		Op                          string
+		X, N                        Expr
+		Constant, Unsigned, Checked bool
+	}
+	// Fits32 is X, which must fit in 32 bits in development builds.
+	Fits32 struct {
+		X        Expr
+		Unsigned bool
+	}
+	// Bits64 applies a bitwise operator to 64-bit integers, which are exact up to
+	// 53 bits.
+	Bits64 struct {
+		Op   string
+		X, Y Expr
+	}
+	// StoredByte is X, a byte that could be a larger character. It is limited to
+	// 255, and is an error in development builds.
+	StoredByte struct{ X Expr }
 	// Member is a property access.
 	Member struct {
 		X        Expr
@@ -247,12 +268,14 @@ type (
 	// ExprStmt evaluates X.
 	ExprStmt struct{ X Expr }
 	// Append appends to a slice variable. Push is set if the slice is known not
-	// to be shared.
+	// to be shared. If it is in a struct, Owner is that struct's type, and pushing
+	// is only possible if the program never copies it.
 	Append struct {
 		Target Expr
 		Slice  Expr
 		Elems  []Expr
 		Push   bool
+		Owner  *TypeInfo
 	}
 	// If is an if statement.
 	If struct {
@@ -300,8 +323,10 @@ type (
 	Panic struct{ X Expr }
 	// TryFinally runs Finally when Body exits.
 	TryFinally struct{ Body, Finally []Stmt }
-	// DeferScope runs a function body that has deferred calls.
+	// DeferScope runs a function body that has deferred calls. If Label is set,
+	// breaking to it ends the body early.
 	DeferScope struct {
+		Label         string
 		Defers, State *Local
 		Body          []Stmt
 	}
@@ -321,6 +346,8 @@ type Decl struct {
 	// Func is set for functions, and Init for variables and constants.
 	Func *Func
 	Init Expr
+	// Module is set for variables that hold another JavaScript module.
+	Module string
 	// Zero is set for variables without an initializer.
 	Zero bool
 	// Pure variables can be dropped if they are unused.
@@ -351,7 +378,7 @@ func Walk(n any, f func(any) bool) {
 	if !f(n) {
 		return
 	}
-	children(reflect.ValueOf(n), func(v reflect.Value) { Walk(v.Interface(), f) })
+	children(n, f)
 }
 
 var (
@@ -359,34 +386,6 @@ var (
 	symType   = reflect.TypeFor[*Sym]()
 	infoType  = reflect.TypeFor[*TypeInfo]()
 )
-
-// children calls f for each node directly inside a struct value.
-func children(v reflect.Value, f func(reflect.Value)) {
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return
-	}
-	for i := range v.NumField() {
-		field := v.Field(i)
-		switch field.Kind() {
-		case reflect.Interface:
-			if !field.IsNil() && IsNode(field.Interface()) {
-				f(field.Elem())
-			}
-		case reflect.Slice:
-			for j := range field.Len() {
-				e := field.Index(j)
-				if e.Kind() == reflect.Interface && !e.IsNil() {
-					f(e.Elem())
-				} else if e.Kind() == reflect.Struct || e.Type() == reflect.TypeFor[*Case]() {
-					children(e, f)
-				}
-			}
-		}
-	}
-}
 
 func IsNode(v any) bool {
 	_, isType := v.(types.Type)

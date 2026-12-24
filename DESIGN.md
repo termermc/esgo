@@ -28,6 +28,8 @@ The server runs shared code as native Go, and the browser runs it as esgo output
 
 - `[]byte(s)` and `string(bytes)` still convert using UTF-8.
 - `<` compares UTF-16 code units, so strings with characters outside the Basic Multilingual Plane can sort differently than in Go.
+- `s[i]` can be over 255 for characters outside Latin-1. It is limited to 255 when it is used as an index or in arithmetic, so a table of 256 entries is always large enough. Development builds panic if one is stored as a `byte`.
+- `println` of a string that is not a constant and contains `%` can be changed by `console.log`, which treats its first argument as a format.
 
 ### Slices
 
@@ -41,7 +43,9 @@ The server runs shared code as native Go, and the browser runs it as esgo output
 - The compiler infers which functions write to a slice parameter, as it does for async. Passing a subslice to one is an error. Where it cannot tell, such as calls through interfaces, it is also an error.
 - `f(s...)` is an error if `f` writes to that parameter, because a JavaScript rest parameter is always a new array.
 - `slices.Clone` copies struct elements, as in Go. `slices.Delete` returns a new slice and leaves the original unchanged.
-- `append` to a field (`s.items = append(s.items, x)`) always copies, since the slice could be shared. `meta.Push(&s.items, x)` avoids this in hot code.
+- `append` to an unexported field or package variable (`s.items = append(s.items, x)`) pushes if nothing in the package lets another variable hold the same slice, and the program does not copy the struct. Otherwise it copies. `meta.Push(&s.items, x)` always pushes.
+- `cap(s)` is `len(s)`, and `s[a:b:c]` is `s[a:b]`, since arrays grow by themselves.
+- Passing a very large slice to a variadic function (`f(s...)`) can overflow the stack, because JavaScript passes each element as an argument. `append(s, x...)` has no such limit.
 
 **Open.**
 
@@ -58,7 +62,15 @@ The server runs shared code as native Go, and the browser runs it as esgo output
 
 **Decided.** Integer division truncates as in Go, using `Math.trunc(a / b)`.
 
-**Open.** How to opt in to `BigInt`.
+**Decided.** Checks for bitwise operators are only in development builds.
+
+**Proposed.**
+
+- Integers of up to 32 bits wrap as in Go. `uint32` multiplication uses `Math.imul`, and results are only narrowed where they could be too large. Adding to a `rune` does not wrap, since it is an `int32` that code never overflows on purpose.
+- Bitwise operators on `int` and `uint` use JavaScript's, which work on 32 bits. Development builds panic if a value does not fit.
+- `int64` and `uint64` use small functions that are exact up to 53 bits. Development builds panic if a result is larger. `^x` on a `uint64` is an error, since its result nearly always is.
+
+**Open.** How to opt in to `BigInt`. Hash functions that need all 64 bits, such as FNV-1a, need this.
 
 ### Structs
 
@@ -95,7 +107,7 @@ b.Name = "x"
 - A function also copies a struct parameter if a nested function uses it, since that function could outlive the call and see the caller's later changes.
 - `a == b` on structs compares fields, using a generated function (`Point_equal`).
 - Struct and array map keys are a compile error.
-- Fixed-size arrays are copied like structs, using `[...a]`. Comparing and slicing them is not supported yet.
+- Fixed-size arrays are copied like structs, using `[...a]`. Slicing one copies, as for slices. Comparing them is not supported yet.
 - If the program takes the address of a field or element of some struct type, assigning to one replaces its contents using `Object.assign`, so that pointers to it stay valid.
 - Generic functions cannot copy a `T`, since they do not know its type. Returning a `T` is fine, because the caller copies it. The caller also copies an argument if the function keeps it: a nested function or pointer refers to the parameter, or its only use is being stored. Using a copied struct with a function that stores a `T` in any other way, or compares one, is an error that suggests pointers or `//js:ref`.
 - Assigning a `//js:ref` struct to a field or element always replaces the reference, even if something points to the field. It never changes the old struct, which other code could share.
@@ -282,6 +294,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 - After recovering, a function returns its named results, including changes made by deferred functions, or zero values if they are unnamed.
 - `recover` only works directly inside a deferred function literal, since that is what receives the panic state.
 - Deferred calls in a function that recovers or has several defers cannot be async yet.
+- A `return` in the middle of such a function stores its results, then leaves a labeled block: `break $body`.
 
 ## Async
 
@@ -299,7 +312,18 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 
 **Proposed.** `//js:async` also goes on interface methods. Annotating unnamed function types is not possible.
 
-**Proposed.** `go f()` calls `f` without awaiting it. If `f` is not async, it is wrapped in an async function, so that a panic does not reach the caller. Unlike in Go, `f` starts running immediately. `select` is not supported yet.
+**Proposed.** `go f()` calls `f` without awaiting it. If `f` is not async, it is wrapped in an async function, so that a panic does not reach the caller. Unlike in Go, `f` starts running immediately.
+
+**Proposed.** `select` is a polyfill that takes a list of operations, and a `switch` on which one happened. As in Go, it chooses randomly if several are possible. With a `default` case it never waits, so the function does not become async. `select {}` waits forever.
+
+### Iterators
+
+**Proposed.** Iterator functions (`iter.Seq`) are plain functions that take a callback, as in Go, and not generators. A loop over one becomes a call, and `break`, `continue`, and `return` inside it work as in Go.
+
+- JavaScript generators would fit the syntax, but are slower. In Node, a callback took 1.6 ns per item and a generator 20 ns. Walking a tree recursively took 6 ns and 247 ns, since each `yield*` passes on every item.
+- Go code can pass `yield` to another function, which a generator cannot do.
+- Loops directly over `slices.Values`, `slices.All`, `maps.Keys`, `maps.Values`, and `maps.All` use JavaScript's own iterators, and become `for…of`.
+- Waiting inside a loop over an iterator function is an error, because the iterator would have to be async too.
 
 ## The `meta` package
 
@@ -318,7 +342,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 - `syscall/js` is the interface to JavaScript.
 - `//js:inline` inlines simple functions to remove wrapper overhead. Ideally, most wrapped JavaScript calls become the bare call in the output.
 - Integration with the npm ecosystem is not planned.
-- Generic ES module imports may be supported, preferably through a typed `meta` call.
+- `meta.Import` imports any ES module.
 
 **Proposed.** Packages can be mapped to a URL with the compiler's `External` option. They are type-checked, but imported from there instead of being compiled.
 
@@ -338,7 +362,7 @@ fetch(url, { method: "PUT" })
 
 **Proposed.** A map in a variable of type `any` can only be found while the program runs. Development builds panic if one is passed to JavaScript, including inside a slice, and production builds do not check. This also applies to a `meta.JSMap` result that was stored in an `any`, so pass it as a `js.Value`.
 
-**Open: the form of ES module imports.** Candidates are a top-level variable, a call inside `init`, or a comment annotation. A top-level variable is recommended because it maps directly to a static import:
+**Decided.** A package variable that is set to `meta.Import(path)` is a static import, with the whole module as its value:
 
 ```go
 var confetti = meta.Import("/vendor/confetti.js")
@@ -348,7 +372,9 @@ var confetti = meta.Import("/vendor/confetti.js")
 import * as confetti from "/vendor/confetti.js"
 ```
 
-Static imports require the path to be a constant string. The native behavior of `meta.Import` is also undecided.
+`var _ = meta.Import(path)` imports a module only for its side effects.
+
+**Proposed.** The path must be a constant, and is not changed or checked. The import stays even if the variable is unused, since loading a module can have effects. In native Go, `meta.Import` returns a placeholder whose methods panic.
 
 ## Standard library
 
@@ -388,7 +414,11 @@ func Split(s, sep string) []string {
 
 - `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.
 
-Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `errors`, `math`, `slices`, `strconv`, `strings`, `time`.
+Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `errors`, `iter`, `maps`, `math`, `slices`, `strconv`, `strings`, `sync`, `sync/atomic`, `time`, `unicode/utf8`.
+
+**Proposed.** JavaScript has one thread, so `sync.Pool`, `sync.Once`, and `sync/atomic` are plain values with the same methods.
+
+**Proposed.** `//go:embed` puts one file in a `string` or `[]byte`. Several files and `embed.FS` are not supported.
 
 **Decided.** `fmt` is not supported. It depends on runtime type information, and is a classic cause of bloated WebAssembly builds, which esgo exists to avoid.
 
@@ -396,7 +426,7 @@ Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `err
 
 **Decided.**
 
-- Each Go package becomes one JavaScript module, containing all of its files. This keeps the compiler simple and removes some of the need for a bundler.
+- Each Go package becomes one JavaScript module, containing all of its files, unless the program is bundled. This keeps the compiler simple and removes some of the need for a bundler.
 - Go package imports become ES module imports.
 - Normal Go build constraints select files. Files without constraints are included, so packages can be shared between server and browser.
 - esgo sets the `js` tag, which allows use of `syscall/js`. This requires `GOOS=js GOARCH=wasm` when loading packages.
@@ -561,9 +591,28 @@ Facts about exported functions and types form the package summary used for incre
 
 ### Production bundling
 
-**Decided.** File names for caching, minification, and bundling are not the job of the compiler.
+**Decided.** Compiling creates readable modules with predictable names. Bundling is an optional method, for production builds.
 
-**Proposed.** An optional package passes the output to esbuild, through its Go API. It belongs in its own module, so that the compiler does not depend on esbuild. `//js:dynamic` imports become separate chunks. Development builds do not use it.
+**Proposed.** The compiler has its own bundler, `Config.Bundle` or `esgo -bundle`, instead of using esbuild. It already has the program as a syntax tree and knows what is used, so it does not have to print modules and parse them again.
+
+- **Files:** packages that are needed by the same entries and dynamic imports share a file. A dynamic import does not load packages again that every way to reach it has loaded.
+- **Names:** package-level names and local variables become short, and short constants are replaced with their value. Fields and methods keep their names.
+- **Caching:** file names contain a hash of their own code and of every file that they can load, so they can be cached forever. A changed file also renames the files that import it, but not the files it imports.
+- **Finding files:** `Result.Entries`, `File.Packages`, and `File.Imports` say what to load and preload. The command writes this to `manifest.json`.
+- **Source maps** lead to the Go code, as in other builds.
+- **Not included:** modules from `meta.Import` and `External` stay imports. `Config.Output` runs after the hashes are made.
+- **Waiting:** `main` is called without a top-level `await`. Otherwise a file that `main` waits for could not import from `main`'s file. Async initializers, which are not supported yet, would have the same problem.
+
+Compared with passing the same output to esbuild 0.28, on a 12-thread computer:
+
+| Program | esgo | esbuild | esgo, gzipped | esbuild, gzipped |
+| --- | --- | --- | --- | --- |
+| `examples/browser` | 1.9 ms | 2.9 ms | 6263 bytes | 6272 bytes |
+| with source maps | 2.7 ms | 3.8 ms | | |
+| a BBCode parser | 3.0 ms | 4.4 ms | 8895 bytes | 8958 bytes |
+| with source maps | 4.1 ms | 7.0 ms | | |
+
+Before compression, esbuild's files are about 2% smaller, because it also rewrites statements, such as `if` to `&&`. Either takes little time next to a first compile, which is about 70 ms and mostly spent in the `go` command.
 
 ### Tools for building on the compiler
 
@@ -673,8 +722,6 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 
 - **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a small `dom` package with native versions that panic. esgo or the framework needs to provide this.
 - **Struct arguments in async functions:** a caller could modify a struct while an async function that received it is waiting. The function now copies the struct if it uses it after waiting, so the compile error for this could probably be removed.
-- **`defer` with early returns:** `defer` only shows a return at the end of the function. Returning from the middle needs a labeled block or another form.
-- **Bitwise operations and fixed-size integers:** JavaScript's bitwise operators work on 32 bits, so `1 << 40` is wrong for `int`. Code such as hash functions relies on `uint32` wrapping, which needs `Math.imul` and `>>> 0`.
 - **Splitting strings by character:** `strings.Split(s, "")` splits into characters in Go, but `.split("")` breaks characters outside the Basic Multilingual Plane, such as emoji.
 
 ## Todo
@@ -696,5 +743,6 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - [ ] `hot`: show the compiler's warnings.
 - [x] `json.Marshal`.
 - [ ] Decode JSON into everything that can be encoded, such as `*int` and arrays.
-- [ ] An optional package that bundles production output with esbuild.
-- [ ] `select`, `iter` functions, array comparison and slicing, and more of the standard library.
+- [x] An optional bundler for production builds.
+- [x] `select`, iterator functions, small integers, and `defer` with early returns.
+- [ ] Array comparison, and more of the standard library.

@@ -23,12 +23,18 @@ type Config struct {
 	Development bool
 	// SourceMaps adds source maps to the output.
 	SourceMaps bool
+	// Bundle puts all packages in as few files as possible, with short names and no
+	// unneeded characters. What only dynamic imports need is in separate files.
+	// File names contain a hash of everything that loading them can lead to, so they
+	// can be cached forever; find them with Result.Entries and File.Packages.
+	Bundle bool
 	// External maps package paths to module URLs. These packages are imported
 	// from there instead of being compiled.
 	External map[string]string
 	// Output, if set, can change the Code and SourceMap of each module before
 	// Compile returns it. It is only called for modules that are new or changed,
-	// so its result must only depend on the File. It must not change Decls.
+	// so its result must only depend on the File. It must not change Decls. The hashes
+	// in the file names of a bundle do not include its changes.
 	Output func(*File) error
 }
 
@@ -49,7 +55,10 @@ type File struct {
 	// Package is the import path of the Go package it came from. It is empty for
 	// the polyfill file.
 	Package string
-	Code    string
+	// Packages lists the packages in a file of a bundle. Package is then the one
+	// that the file is for, or empty if several files share this one.
+	Packages []string
+	Code     string
 	// SourceMap is a source map in JSON, or empty. The code refers to it by the
 	// module's file name with .map added.
 	SourceMap string
@@ -57,15 +66,17 @@ type File struct {
 	// that are not dynamic.
 	Imports []Import
 	// Decls lists the parts of the module in order, followed by types that have no
-	// code. It must not be changed.
+	// code. It must not be changed. Bundles do not have it.
 	Decls []Decl
 }
 
 // Import is an import of another module.
 type Import struct {
-	// Path is the Path of a File, or a URL from Config.External.
+	// Path is the Path of a File, a URL from Config.External, or the argument of
+	// meta.Import.
 	Path string
-	// Package is the Go package's import path. It is empty for the polyfill file.
+	// Package is the Go package's import path. It is empty for the polyfill file and
+	// for meta.Import.
 	Package string
 	// Dynamic is set if the module is only loaded when meta.Dyn needs it.
 	Dynamic bool

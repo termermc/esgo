@@ -378,14 +378,12 @@ func (l *lower) checkEqual(ti *ir.TypeInfo, loaded bool, need func(s *ir.Sym, fo
 // their names, or nil if it does not refer to them.
 func (g *gen) load(d *ir.Dyn) (promise, names js.Expr) {
 	used := map[string]bool{}
-	for _, imp := range g.findImports([]any{d.F}) {
-		used[imp] = true
-	}
+	g.eachRef([]any{d.F}, func(pkg, _ string) { used[pkg] = true })
 	var calls, idents []js.Expr
 	any := false
 	for _, imp := range d.Pkgs {
 		any = any || used[imp]
-		calls = append(calls, js.Call{Fun: js.Ident{Name: "import"}, Args: js.Args(js.Str{Value: g.importFrom(imp, g.paths)})})
+		calls = append(calls, js.Call{Fun: js.Ident{Name: "import"}, Args: js.Args(js.Str{Value: g.loadFrom(imp)})})
 		idents = append(idents, js.Ident{Name: g.imports[imp]})
 	}
 	promise, names = calls[0], idents[0]

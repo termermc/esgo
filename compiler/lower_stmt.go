@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strconv"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
 )
@@ -60,7 +61,7 @@ func (l *lower) stmt(s ast.Stmt, next ast.Stmt) {
 	case *ast.ForStmt:
 		l.emit(l.forStmt(s))
 	case *ast.RangeStmt:
-		l.rangeStmt(s)
+		l.rangeStmt(s, "")
 	case *ast.SwitchStmt:
 		l.switchStmt(s)
 	case *ast.TypeSwitchStmt:
@@ -68,6 +69,15 @@ func (l *lower) stmt(s ast.Stmt, next ast.Stmt) {
 	case *ast.BlockStmt:
 		l.emit(&ir.Block{Body: l.block(s.List)})
 	case *ast.BranchStmt:
+		if rl := l.fn.rangeLoop; rl != nil {
+			if j, ok := rl.jumps[s]; ok && j == jumpOut {
+				l.leaveLoop(s)
+				return
+			} else if ok {
+				l.emit(&ir.Return{X: &ir.Lit{Text: strconv.FormatBool(j == jumpContinue)}})
+				return
+			}
+		}
 		label := ""
 		if s.Label != nil {
 			label = s.Label.Name
@@ -81,6 +91,15 @@ func (l *lower) stmt(s ast.Stmt, next ast.Stmt) {
 			l.unsupported(s, "goto")
 		}
 	case *ast.LabeledStmt:
+		if r, ok := s.Stmt.(*ast.RangeStmt); ok {
+			l.rangeStmt(r, s.Label.Name)
+			if _, isFunc := core(l.info.TypeOf(r.X)).(*types.Signature); isFunc && l.nativeRange(r) == nil {
+				return // it has no loop that could have a label
+			}
+			last := len(l.out) - 1
+			l.out[last] = &ir.Labeled{Label: s.Label.Name, Body: l.out[last]}
+			return
+		}
 		at := len(l.out)
 		l.stmt(s.Stmt, next)
 		if len(l.out) == at {
@@ -91,7 +110,7 @@ func (l *lower) stmt(s ast.Stmt, next ast.Stmt) {
 	case *ast.GoStmt:
 		l.goStmt(s)
 	case *ast.DeferStmt:
-		if l.fn.defers == nil {
+		if l.realFn().defers == nil {
 			l.unsupported(s, "defer here")
 			return
 		}
@@ -101,7 +120,7 @@ func (l *lower) stmt(s ast.Stmt, next ast.Stmt) {
 		l.markAsync(s, "channel send")
 		l.emit(&ir.ExprStmt{X: &ir.Await{X: &ir.Call{Fun: &ir.Member{X: l.expr(s.Chan), Name: "send"}, Args: []ir.Expr{l.store(s.Value, ch.Elem())}}}})
 	case *ast.SelectStmt:
-		l.unsupported(s, "select")
+		l.selectStmt(s)
 	default:
 		l.unsupported(s, "this statement")
 	}
@@ -293,8 +312,21 @@ func (l *lower) canAlias(v *types.Var, e ast.Expr, scope ast.Node) bool {
 			}
 		}
 	}
-	// Otherwise, nothing in the function may run code that could modify it.
-	return !l.mayModify(l.fn.node)
+	// Otherwise, nothing in the function may run code that could modify it. A loop
+	// variable is only used in the loop.
+	if !l.mayModify(l.fn.node) {
+		return true
+	}
+	if funcBody(l.fn.node) == nil {
+		return false
+	}
+	loop, _ := scope.(*ast.RangeStmt)
+	for _, c := range l.changesIn(l.fn.node) {
+		if (loop == nil || loop.X.End() < c.at && c.at <= loop.End()) && l.affects(l.effectOf(l.fn.node, c), v.Type()) {
+			return false
+		}
+	}
+	return true
 }
 
 // mayModify reports whether a function calls other functions or assigns fields
@@ -327,6 +359,10 @@ func (l *lower) mayModify(fn ast.Node) bool {
 			}
 		case *ast.SendStmt:
 			modifies = true
+		case *ast.RangeStmt:
+			if _, ok := core(l.info.TypeOf(n.X)).(*types.Signature); ok {
+				modifies = true
+			}
 		}
 		return !modifies
 	})
@@ -809,7 +845,13 @@ func (l *lower) assignOne(lhs, rhs ast.Expr, s *ast.AssignStmt) {
 	if v, direct := rootVar(l.info, lhs); v != nil && direct && l.copied(v.Type()) {
 		l.owned[v] = true
 	}
-	l.assignTo(lhs, l.store(rhs, l.info.TypeOf(lhs)))
+	x := l.store(rhs, l.info.TypeOf(lhs))
+	if ix, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok && isByte(l.info.TypeOf(ix)) {
+		if _, m := l.mapIndex(lhs); m == nil {
+			x = l.storedByte(rhs, x, l.info.TypeOf(ix))
+		}
+	}
+	l.assignTo(lhs, x)
 }
 
 // here describes a node's position for the variable rules.
@@ -834,6 +876,12 @@ func (l *lower) here(n ast.Node) use {
 
 // appendTo lowers s = append(s, ...). It reports false if it is another form.
 func (l *lower) appendTo(lhs ast.Expr, call *ast.CallExpr) bool {
+	if l.fields.canPush(lhs) && l.fields.sameSlice(lhs, call.Args[0]) {
+		l.checkWrite(lhs)
+		x := l.expr(lhs)
+		l.emit(&ir.Append{Target: x, Slice: x, Elems: l.appendArgs(call), Push: true, Owner: l.fieldOwner(lhs)})
+		return true
+	}
 	id, ok := ast.Unparen(lhs).(*ast.Ident)
 	if !ok {
 		return false
@@ -858,24 +906,34 @@ func (l *lower) opAssign(s *ast.AssignStmt) {
 	op := s.Tok.String()
 	op = op[:len(op)-1]
 	t := l.info.TypeOf(lhs)
-	if bitwise[op] {
-		l.unsupported(s, "the bitwise operator "+op)
-		return
+	value := func(old ir.Expr) ir.Expr {
+		if op != "|" && op != "^" {
+			old = l.narrowByte(lhs, old)
+		}
+		if op == "<<" || op == ">>" {
+			return l.bitOp(op, old, l.operand(op, rhs), t, l.shiftCount(rhs), s)
+		}
+		return l.arith(op, old, l.operand(op, rhs), t, s)
 	}
 	if ix, m := l.mapIndex(lhs); ix != nil {
 		l.checkMapWrite(ix)
 		target, key := l.mapAndKey(ix, m, true)
-		x := l.arith(op, l.mapElem(target, key, ix, m), l.expr(rhs), t, s)
+		x := value(l.mapElem(target, key, ix, m))
 		l.emit(&ir.ExprStmt{X: &ir.Call{Fun: &ir.Member{X: target, Name: "set"}, Args: []ir.Expr{key, x}}})
 		return
 	}
 	target := l.target(lhs)
-	if op == "/" && isInteger(t) || op == "%" || isComplexOrTypeParam(t) {
+	if k, isInt := intKindOf(t); isInt && (op == "/" || k.bits != 0 && !k.rune) || op == "%" || bitwise[op] || isComplexOrTypeParam(t) {
 		if !l.repeatable(lhs) {
 			l.unsupported(s, "this compound assignment")
 			return
 		}
-		l.emit(&ir.Assign{Op: "=", Target: target, X: l.arith(op, target, l.expr(rhs), t, s)})
+		x := value(target)
+		if b, ok := x.(*ir.Binary); ok && b.X == target && bitwise[b.Op] {
+			l.emit(&ir.Assign{Op: b.Op + "=", Target: target, X: b.Y})
+			return
+		}
+		l.emit(&ir.Assign{Op: "=", Target: target, X: x})
 		return
 	}
 	l.emit(&ir.Assign{Op: op + "=", Target: target, X: l.expr(rhs)})
@@ -930,15 +988,28 @@ func (l *lower) incDec(s *ast.IncDecStmt) {
 	if ix, m := l.mapIndex(s.X); ix != nil {
 		l.checkMapWrite(ix)
 		target, key := l.mapAndKey(ix, m, true)
-		x := &ir.Binary{Op: s.Tok.String()[:1], X: l.mapElem(target, key, ix, m), Y: &ir.Lit{Text: "1"}}
+		var x ir.Expr = &ir.Binary{Op: s.Tok.String()[:1], X: l.mapElem(target, key, ix, m), Y: intLit(1)}
+		if k, ok := intKindOf(m.Elem()); ok {
+			x = k.wrap(x)
+		}
 		l.emit(&ir.ExprStmt{X: &ir.Call{Fun: &ir.Member{X: target, Name: "set"}, Args: []ir.Expr{key, x}}})
 		return
 	}
-	l.emit(&ir.IncDec{Op: s.Tok.String(), X: l.target(s.X)})
+	target := l.target(s.X)
+	if k, ok := intKindOf(l.info.TypeOf(s.X)); ok && k.bits != 0 && !k.rune {
+		if !l.repeatable(s.X) {
+			l.unsupported(s, "this compound assignment")
+			return
+		}
+		x := &ir.Binary{Op: s.Tok.String()[:1], X: l.narrowByte(s.X, target), Y: intLit(1)}
+		l.emit(&ir.Assign{Op: "=", Target: target, X: k.wrap(x)})
+		return
+	}
+	l.emit(&ir.IncDec{Op: s.Tok.String(), X: target})
 }
 
 func (l *lower) returnStmt(s *ast.ReturnStmt) {
-	ctx := l.fn
+	ctx := l.realFn()
 	results := ctx.sig.Results()
 	var x ir.Expr
 	switch {
@@ -947,9 +1018,6 @@ func (l *lower) returnStmt(s *ast.ReturnStmt) {
 			x = l.jsArg(s.Results[0])
 		}
 	case len(s.Results) == 0:
-		if len(ctx.results) > 0 && ctx.defers == nil {
-			x = l.resultRefs(ctx)
-		}
 	case len(s.Results) == 1 && results.Len() == 1:
 		x = l.result(s.Results[0], results.At(0).Type())
 	case len(s.Results) == 1:
@@ -961,36 +1029,7 @@ func (l *lower) returnStmt(s *ast.ReturnStmt) {
 		}
 		x = &ir.Array{Elems: elems}
 	}
-	if ctx.defers == nil {
-		l.emit(&ir.Return{X: x})
-		return
-	}
-	if ast.Stmt(s) != ctx.defers.last {
-		l.unsupported(s, "returning before the end of a function that recovers or has several defers")
-		return
-	}
-	switch {
-	case x == nil:
-	case ctx.defers.result != nil:
-		l.emit(&ir.Assign{Op: "=", Target: &ir.LocalRef{Local: ctx.defers.result}, X: x})
-	case len(ctx.results) == 1:
-		l.setResult(ctx.results[0], x)
-	case slices.ContainsFunc(ctx.results, l.pointedTo):
-		d := &ir.Destructure{X: x}
-		for range ctx.results {
-			d.Locals = append(d.Locals, &ir.Local{Name: "$r"})
-		}
-		l.emit(d)
-		for i, v := range ctx.results {
-			l.setResult(v, &ir.LocalRef{Local: d.Locals[i]})
-		}
-	case len(ctx.results) > 1:
-		a := &ir.AssignTuple{X: x}
-		for _, v := range ctx.results {
-			a.Targets = append(a.Targets, l.resultTarget(v))
-		}
-		l.emit(a)
-	}
+	l.returnValue(x, l.fn == ctx && ctx.defers != nil && ast.Stmt(s) == ctx.defers.last)
 }
 
 func (l *lower) resultTarget(v *types.Var) ir.Expr {
@@ -1171,7 +1210,10 @@ func (l *lower) loopVar(e ast.Expr) (*types.Var, bool) {
 	return v, ok
 }
 
-func (l *lower) rangeStmt(s *ast.RangeStmt) {
+func (l *lower) rangeStmt(s *ast.RangeStmt, label string) {
+	if native := l.nativeRange(s); native != nil {
+		s = native
+	}
 	key, ok1 := l.loopVar(s.Key)
 	value, ok2 := l.loopVar(s.Value)
 	if !ok1 || !ok2 {
@@ -1220,6 +1262,9 @@ func (l *lower) rangeStmt(s *ast.RangeStmt) {
 	if p, ok := u.(*types.Pointer); ok {
 		u = p.Elem().Underlying()
 	}
+	if vi := l.vars[value]; value != nil && isByte(value.Type()) && vi != nil && vi.assigns == 0 && !vi.addrTaken {
+		l.byteElems[value] = true
+	}
 	switch u := u.(type) {
 	case *types.Basic:
 		if u.Info()&types.IsString != 0 {
@@ -1235,6 +1280,9 @@ func (l *lower) rangeStmt(s *ast.RangeStmt) {
 		l.countLoop(s, key, limit)
 	case *types.Slice, *types.Array:
 		x := l.expr(s.X)
+		if (key != nil || value != nil) && l.rangedPush(s) {
+			x = &ir.Call{Fun: &ir.Member{X: x, Name: "slice"}}
+		}
 		if _, isArray := t.Underlying().(*types.Array); isArray && value != nil && !l.isFresh(s.X) && l.changesDuring(s) {
 			x = &ir.Copy{X: x, Type: t} // Go loops over a copy
 		}
@@ -1296,6 +1344,8 @@ func (l *lower) rangeStmt(s *ast.RangeStmt) {
 		}
 		loop.Body = body()
 		l.emit(loop)
+	case *types.Signature:
+		l.rangeFunc(s, key, value, label)
 	default:
 		l.unsupported(s, "ranging over "+l.typeName(t))
 	}
@@ -1637,7 +1687,7 @@ func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.St
 
 	var value, has ir.Expr
 	var zero func() ir.Expr // called only if needed, since it can add a hidden argument
-	var guarded bool
+	var guarded, oneLookup bool
 	switch e := rhs.(type) {
 	case *ast.CallExpr:
 		x := l.expr(e)
@@ -1675,6 +1725,7 @@ func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.St
 		if null {
 			has = &ir.Binary{Op: "??", X: has, Y: &ir.Lit{Text: "false"}}
 		}
+		oneLookup = neverUndefined(m.Elem())
 	case *ast.TypeAssertExpr:
 		t := l.info.TypeOf(e.Type)
 		x := l.expr(e.X)
@@ -1761,6 +1812,14 @@ func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.St
 		}
 		// ok goes first if the value is computed from the same test.
 		add(v, full)
+		if local := d.Locals[0]; oneLookup && full == value && okVar != nil && !local.Boxed && d.Inits[0] == value {
+			has = &ir.Binary{Op: "!==", X: &ir.LocalRef{Local: local}, Y: &ir.Undefined{}}
+			if in != nil && l.usesIn(okVar, in.Cond) == 1 && l.usesOf(okVar) == 1 {
+				l.subst[okVar] = has
+				l.emit(d)
+				return
+			}
+		}
 		if okVar != nil {
 			add(okVar, has)
 		}
@@ -1768,6 +1827,22 @@ func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.St
 		return
 	}
 	l.assignValues(lhs, &ir.Array{Elems: []ir.Expr{full, has}}, tok)
+}
+
+// neverUndefined reports whether a value of type t in a map cannot be undefined,
+// so that a missing one is known by that.
+func neverUndefined(t types.Type) bool {
+	if typeParam(t) != nil {
+		return false
+	}
+	if n := namedType(t); n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "syscall/js" {
+		return false
+	}
+	switch t.Underlying().(type) {
+	case *types.Basic, *types.Struct, *types.Slice, *types.Array:
+		return true
+	}
+	return false
 }
 
 // unchangedIn reports whether nothing in n can change a variable, so that

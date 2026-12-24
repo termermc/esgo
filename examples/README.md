@@ -23,3 +23,5 @@ go run pkg.termer.net/esgo/compiler/cmd/esgo -o /tmp/out ./discrete/slices
 ```
 
 Add `-watch` to keep compiling as you edit, and `-dev` for runtime checks and source maps.
+
+Add `-bundle` for a production build with few, small files. Their names contain hashes, and `manifest.json` says which file each package is in.

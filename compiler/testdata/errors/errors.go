@@ -26,13 +26,14 @@ type ID int
 
 func (id *ID) Get() int { return int(*id) }
 
-func bits(a, b int) int {
-	a |= b            // want "the bitwise operator | is not supported yet"
-	return a<<2 | b&1 // want "the bitwise operator | is not supported yet"
+func bits(a uint64) uint64 {
+	return ^a // want "the bitwise operator ^ on uint64, whose result does not fit in a JavaScript number, is not supported yet"
 }
 
-func narrow(n int) uint8 {
-	return uint8(n) // want "converting to a smaller integer type is not supported yet"
+func waitsInLoop(seq func(func(int) bool), c chan int) {
+	for v := range seq {
+		c <- v // want "waiting inside a loop over an iterator function is not supported yet"
+	}
 }
 
 func chars(s, sep string) {
@@ -40,14 +41,6 @@ func chars(s, sep string) {
 	strings.Split(s, sep)           // want "strings.Split with a separator that is empty or not constant is not supported yet"
 	strings.ReplaceAll(s, sep, "x") // want "strings.ReplaceAll with a separator that is empty or not constant is not supported yet"
 	strings.Title(s)                // want "strings.Title is not supported by esgo"
-}
-
-func early(n int) (out int) {
-	defer func() { recover() }()
-	if n > 1 {
-		return 1 // want "returning before the end of a function that recovers or has several defers is not supported yet"
-	}
-	return 2
 }
 
 func forms(p *Ptr, v Value) {
@@ -144,13 +137,6 @@ func subslices(s []int, f func([]int)) {
 	f(s[1:])              // want "cannot tell whether this call writes to subslice; use slices.Clone"
 	copy(s[1:], []int{1}) // want "copy writes to subslice; use slices.Clone"
 	s[1:][0] = 1          // want "write through subslice; use slices.Clone"
-}
-
-func channels(a, b chan int) {
-	select { // want "select is not supported yet"
-	case <-a:
-	case <-b:
-	}
 }
 
 //js:inline

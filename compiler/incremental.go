@@ -226,6 +226,9 @@ func (c *Compiler) inputs(l *listing, order []string) (string, error) {
 				return "", err
 			}
 			b.WriteString(name + " " + f.hash + "\n")
+			for _, e := range f.embeds {
+				b.WriteString(e + " " + c.embedHash(e) + "\n")
+			}
 		}
 	}
 	return hash(b.String()), nil
@@ -346,6 +349,9 @@ func (c *Compiler) check(l *listing, order []string) {
 			key := fmt.Sprintf("%s %s %s\n", m.name, m.goVersion, c.cfg.External[path])
 			for _, name := range m.files {
 				key += name + " " + c.files[name].hash + "\n"
+				for _, e := range c.files[name].embeds {
+					key += e + " " + c.files[e].contentHash() + "\n"
+				}
 			}
 			for _, dep := range slices.Sorted(maps.Values(m.imports)) {
 				d := c.units[dep]
@@ -390,7 +396,7 @@ func (f importerFunc) Import(path string) (*types.Package, error) { return f(pat
 func (c *Compiler) checkPackage(l *listing, u *unit, m *pkgMeta, key string) {
 	fset := c.program.fset
 	parsed := map[string]*parsedFile{}
-	s := &source{path: m.path, name: m.name, external: c.cfg.External[m.path], info: newInfo()}
+	s := &source{path: m.path, name: m.name, external: c.cfg.External[m.path], info: newInfo(), embeds: map[string][]byte{}}
 	// Positions must increase from one file to the next, since the order of some
 	// output depends on them. If one file changed, all are parsed again.
 	reuse := len(u.parsed) == len(m.files)
@@ -418,6 +424,11 @@ func (c *Compiler) checkPackage(l *listing, u *unit, m *pkgMeta, key string) {
 		u.errs = append(u.errs, p.errs...)
 		s.files = append(s.files, p.file)
 		s.texts = append(s.texts, f.data)
+		for _, e := range f.embeds {
+			if file := c.files[e]; file != nil {
+				s.embeds[e] = file.data
+			}
+		}
 	}
 	// forget removes the positions of files that are not used anymore.
 	forget := func(files, keep map[string]*parsedFile) {

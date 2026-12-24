@@ -69,55 +69,71 @@ function runDefers(defers, error) {
   await f(modules)
   return null
 }`},
-	{"Chan", nil, `class Chan {
-  #buffer = []
-  #senders = []
-  #receivers = []
-  #closed = false
+	{"next", nil, `// Takes the first one that still waits from a list of senders or receivers.
+function next(list) {
+  for (let w; (w = list.shift()); ) {
+    if (!w.group?.done) {
+      if (w.group) w.group.done = true
+      return w
+    }
+  }
+}`},
+	{"Chan", []string{"GoPanic", "next"}, `class Chan {
+  buffer = []
+  senders = []
+  receivers = []
+  closed = false
 
   constructor(size, zero) {
     this.size = size
     this.zero = zero
   }
 
-  get length() { return this.#buffer.length }
+  get length() { return this.buffer.length }
 
-  send(value) {
-    if (this.#closed) throw new Error("panic: send on closed channel")
-    const receiver = this.#receivers.shift()
-    if (receiver) {
-      receiver([value, true])
-    } else if (this.#buffer.length < this.size) {
-      this.#buffer.push(value)
-    } else {
-      return new Promise((resolve, reject) => this.#senders.push({ value, resolve, reject }))
-    }
+  // Sends a value if that is possible without waiting.
+  trySend(value) {
+    if (this.closed) throw new GoPanic("send on closed channel")
+    const receiver = next(this.receivers)
+    if (receiver) receiver.resolve([value, true])
+    else if (this.buffer.length < this.size) this.buffer.push(value)
+    else return false
+    return true
   }
 
-  async recv() {
-    if (this.#buffer.length > 0) {
-      const value = this.#buffer.shift()
-      const sender = this.#senders.shift()
+  // Receives a value if that is possible without waiting.
+  tryRecv() {
+    if (this.buffer.length > 0) {
+      const value = this.buffer.shift()
+      const sender = next(this.senders)
       if (sender) {
-        this.#buffer.push(sender.value)
-        sender.resolve()
+        this.buffer.push(sender.value)
+        sender.resolve([])
       }
       return [value, true]
     }
-    const sender = this.#senders.shift()
+    const sender = next(this.senders)
     if (sender) {
-      sender.resolve()
+      sender.resolve([])
       return [sender.value, true]
     }
-    if (this.#closed) return [this.zero(), false]
-    return new Promise((resolve) => this.#receivers.push(resolve))
+    if (this.closed) return [this.zero(), false]
+  }
+
+  send(value) {
+    if (this.trySend(value)) return
+    return new Promise((resolve, reject) => this.senders.push({ value, resolve, reject }))
+  }
+
+  async recv() {
+    return this.tryRecv() ?? new Promise((resolve) => this.receivers.push({ resolve }))
   }
 
   close() {
-    if (this.#closed) throw new Error("panic: close of closed channel")
-    this.#closed = true
-    for (const receiver of this.#receivers.splice(0)) receiver([this.zero(), false])
-    for (const sender of this.#senders.splice(0)) sender.reject(new Error("panic: send on closed channel"))
+    if (this.closed) throw new GoPanic("close of closed channel")
+    this.closed = true
+    for (let w; (w = next(this.receivers)); ) w.resolve([this.zero(), false])
+    for (let w; (w = next(this.senders)); ) w.reject(new GoPanic("send on closed channel"))
   }
 
   async *[Symbol.asyncIterator]() {
@@ -125,6 +141,44 @@ function runDefers(defers, error) {
       const [value, ok] = await this.recv()
       if (!ok) return
       yield value
+    }
+  }
+}`},
+	{"poll", nil, `// Does one of several channel operations, if one is possible without waiting.
+// Each is [channel] to receive, or [channel, value] to send. It returns the
+// operation's index, or -1, and what was received.
+function poll(ops) {
+  const start = Math.floor(Math.random() * ops.length)
+  for (let n = 0; n < ops.length; n++) {
+    const i = (start + n) % ops.length
+    const [ch, value] = ops[i]
+    if (ch == null) continue
+    if (ops[i].length > 1) {
+      if (ch.trySend(value)) return [i]
+    } else {
+      const result = ch.tryRecv()
+      if (result) return [i, ...result]
+    }
+  }
+  return [-1]
+}`},
+	{"select", []string{"poll"}, `// Like poll, but waits until an operation is possible.
+async function select(ops) {
+  const ready = poll(ops)
+  if (ready[0] >= 0) return ready
+  const group = { done: false }
+  try {
+    return await new Promise((resolve, reject) => {
+      ops.forEach(([ch, value], i) => {
+        const list = ops[i].length > 1 ? ch?.senders : ch?.receivers
+        list?.push({ group, value, resolve: (result) => resolve([i, ...result]), reject })
+      })
+    })
+  } finally {
+    for (const [ch] of ops) {
+      if (ch == null) continue
+      ch.senders = ch.senders.filter((w) => w.group !== group)
+      ch.receivers = ch.receivers.filter((w) => w.group !== group)
     }
   }
 }`},
@@ -138,6 +192,32 @@ function equal(a, b) {
   const part = src.slice(0, n)
   for (let i = 0; i < n; i++) dst[i] = part[i]
   return n
+}`},
+	{"high", nil, `// Returns all but the low 32 bits of a 64-bit integer.
+function high(x) { return Math.floor(x / 4294967296) }`},
+	{"and64", []string{"high"}, `function and64(x, y) { return (high(x) & high(y)) * 4294967296 + ((x & y) >>> 0) }`},
+	{"or64", []string{"high"}, `function or64(x, y) { return (high(x) | high(y)) * 4294967296 + ((x | y) >>> 0) }`},
+	{"xor64", []string{"high"}, `function xor64(x, y) { return (high(x) ^ high(y)) * 4294967296 + ((x ^ y) >>> 0) }`},
+	{"andNot64", []string{"high"}, `function andNot64(x, y) { return (high(x) & ~high(y)) * 4294967296 + ((x & ~y) >>> 0) }`},
+	{"shiftLeft64", nil, `function shiftLeft64(x, n) { return n < 64 ? x * 2 ** n : 0 }`},
+	{"shiftRight64", nil, `function shiftRight64(x, n) { return Math.floor(x / 2 ** n) }`},
+	{"exact", []string{"GoPanic"}, `// Checks that a 64-bit integer is one that a number can hold.
+function exact(x) {
+  if (!Number.isSafeInteger(x)) throw new GoPanic("esgo: the result of a 64-bit bitwise operator is over 53 bits, which JavaScript numbers cannot hold")
+  return x
+}`},
+	{"pushAll", nil, `// Appends the elements of x to s.
+function pushAll(s, x) {
+  const n = x.length // x can be s
+  for (let i = 0; i < n; i++) s.push(x[i])
+}`},
+	{"clearSlice", nil, `// Sets every element of s to its zero value.
+function clearSlice(s, zero) {
+  for (let i = 0; i < s.length; i++) s[i] = zero()
+}`},
+	{"clearStructs", nil, `// Sets every struct in s to its zero value. Pointers to them see the change.
+function clearStructs(s, zero) {
+  for (const x of s) Object.assign(x, zero())
 }`},
 	{"encodeUTF8", nil, `const encodeUTF8 = (s) => Array.from(new TextEncoder().encode(s))`},
 	{"decodeUTF8", nil, `const decodeUTF8 = (b) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(b))`},
@@ -175,6 +255,37 @@ function at(i, length) {
 function divisor(n) {
   if (n === 0) throw new GoPanic("runtime error: integer divide by zero")
   return n
+}`},
+	{"shiftLeft", nil, `// Returns x << n, where n can be more than 31.
+function shiftLeft(x, n) {
+  return n < 32 ? x << n : 0
+}`},
+	{"shiftRight", nil, `// Returns x >> n for an unsigned x, where n can be more than 31.
+function shiftRight(x, n) {
+  return n < 32 ? x >>> n : 0
+}`},
+	{"int32", []string{"GoPanic"}, `// Development only: returns x if JavaScript's bitwise operators support it.
+function int32(x) {
+  if (x !== (x | 0)) throw new GoPanic("bitwise operation on an int that does not fit in 32 bits: " + x)
+  return x
+}`},
+	{"uint32", []string{"GoPanic"}, `// Development only: returns x if JavaScript's bitwise operators support it.
+function uint32(x) {
+  if (x !== x >>> 0) throw new GoPanic("bitwise operation on a uint that does not fit in 32 bits: " + x)
+  return x
+}`},
+	{"shiftInt", []string{"int32"}, `// Development only: returns x << n if it fits in 32 bits.
+function shiftInt(x, n) {
+  return int32(x * 2 ** n)
+}`},
+	{"shiftUint", []string{"uint32"}, `// Development only: returns x << n if it fits in 32 bits.
+function shiftUint(x, n) {
+  return uint32(x * 2 ** n)
+}`},
+	{"byte", []string{"GoPanic"}, `// Development only: returns c, a character of a string, if it fits in a byte.
+function byte(c) {
+  if (c > 255) throw new GoPanic("a character of a string does not fit in a byte: " + String.fromCharCode(c))
+  return c
 }`},
 	{"toPtr", nil, `// Returns a pointer to a new variable that holds x. Pointers to structs and
 // arrays are the object itself, so boxed is false.

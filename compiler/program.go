@@ -28,6 +28,7 @@ type program struct {
 	pruner     *pruner
 	// polyfillFiles holds generated polyfill files by which ones they export.
 	polyfillFiles map[string]File
+	hasEffects    map[string]bool // packages that do something when they are loaded
 }
 
 // loweredPkg is a package after lowering.

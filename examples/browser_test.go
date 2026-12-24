@@ -45,12 +45,12 @@ addEventListener("unhandledrejection", (e) => report("FAIL rejection: " + (e.rea
 const wait = setTimeout
 setTimeout = (f, ms) => wait(f, ms / 20)
 </script>
-<script type="module" src="/js/main.js"></script>`
+<script type="module" src="/js/%s"></script>`
 
-	for _, dev := range []bool{false, true} {
-		t.Run(fmt.Sprintf("development=%t", dev), func(t *testing.T) {
+	for _, cfg := range []compiler.Config{{}, {Development: true, SourceMaps: true}, {Bundle: true}} {
+		t.Run(fmt.Sprintf("development=%t,bundle=%t", cfg.Development, cfg.Bundle), func(t *testing.T) {
 			t.Parallel()
-			res, err := compiler.Compile(compiler.Config{Development: dev, SourceMaps: dev}, "./browser")
+			res, err := compiler.Compile(cfg, "./browser")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ setTimeout = (f, ms) => wait(f, ms / 20)
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/html")
-				io.WriteString(w, page)
+				io.WriteString(w, strings.Replace(page, "/js/%s", "/js/"+res.Entries[0], 1))
 			})
 			for _, f := range res.Files {
 				mux.HandleFunc("GET /js/"+f.Path, func(w http.ResponseWriter, r *http.Request) {

@@ -122,6 +122,10 @@ func (p *program) generate(roots []*source) (*Result, int, error) {
 	crossRefs := map[string]map[string]bool{}
 	states := map[*ir.TypeInfo]string{}
 	loaded := map[string]bool{} // by import(), which must find a file
+	p.findEffects()
+	if p.cfg.Bundle {
+		return p.bundle(pkgs, roots, paths, states)
+	}
 	for _, pkg := range slices.Backward(pkgs) {
 		g := &gen{program: p, pkg: pkg, path: paths[pkg.path], names: map[*ir.Sym]string{}, imports: map[string]string{}, polyfills: map[string]bool{}, states: states}
 		o, err := g.output(paths, crossRefs)
@@ -174,15 +178,24 @@ type item struct {
 	decl  Decl // without its code
 }
 
-// module generates the module.
-func (g *gen) module(paths map[string]string) File {
+// moduleParts is everything that goes in a package's module.
+type moduleParts struct {
+	funcs, consts, vars, modules []*ir.Decl
+	types                        []*ir.TypeInfo
+	everything                   []any // all of its code
+}
+
+// collect finds what the program needs of the package.
+func (g *gen) collect() *moduleParts {
 	pr := g.pruner
-	var funcs, consts, vars []*ir.Decl
+	var funcs, consts, vars, modules []*ir.Decl
 	for _, d := range g.pkg.decls {
 		if !pr.live[d] {
 			continue
 		}
-		if d.Func != nil {
+		if d.Module != "" {
+			modules = append(modules, d)
+		} else if d.Func != nil {
 			if !d.Tidy {
 				d.Func, d.Tidy = tidy(d.Func), true
 			}
@@ -217,7 +230,38 @@ func (g *gen) module(paths map[string]string) File {
 		}
 	}
 
-	// Choose module-level names. Names used by JavaScript globals are avoided.
+	return &moduleParts{funcs, consts, vars, modules, liveTypes, g.bodies(funcs, consts, vars, liveTypes)}
+}
+
+// eachName calls f for each name that the package declares, except for those of
+// helpers.
+func (g *gen) eachName(m *moduleParts, f func(s *ir.Sym)) {
+	for _, d := range slices.Concat(m.funcs, m.consts, m.vars, m.modules) {
+		if d.Sym != nil {
+			f(d.Sym)
+		}
+		for _, s := range d.Names {
+			if s != nil {
+				f(s)
+			}
+		}
+	}
+	for _, ti := range m.types {
+		if ti.Emit && ti.Sym != nil {
+			f(ti.Sym)
+		}
+		for _, c := range ti.Codecs() {
+			if g.pruner.live[c] {
+				f(c.Decl.Sym)
+			}
+		}
+	}
+}
+
+// chooseNames gives each name of the module its final name, and does the same for
+// the modules that it imports.
+func (g *gen) chooseNames(m *moduleParts, static, dynamic []string) {
+	// Names used by JavaScript globals are avoided.
 	taken := map[string]bool{}
 	globals := func(n any) {
 		ir.Walk(n, func(n any) bool {
@@ -232,40 +276,17 @@ func (g *gen) module(paths map[string]string) File {
 			return true
 		})
 	}
-	everything := g.bodies(funcs, consts, vars, liveTypes)
-	for _, n := range everything {
+	for _, n := range m.everything {
 		globals(n)
 	}
-	assign := func(s *ir.Sym) {
-		if s == nil {
-			return
-		}
+	g.eachName(m, func(s *ir.Sym) {
 		name := js.SafeName(s.Name)
 		for taken[name] {
 			name += "$"
 		}
 		taken[name] = true
 		g.names[s] = name
-	}
-	for _, d := range slices.Concat(funcs, consts, vars) {
-		assign(d.Sym)
-		for _, s := range d.Names {
-			assign(s)
-		}
-	}
-	for _, ti := range liveTypes {
-		if ti.Emit {
-			assign(ti.Sym)
-		}
-		for _, c := range ti.Codecs() {
-			if pr.live[c] {
-				assign(c.Decl.Sym)
-			}
-		}
-	}
-	g.paths = paths
-	static, dynamic := g.findImports(everything), dynamicPackages(everything)
-	static = slices.DeleteFunc(static, func(imp string) bool { return slices.Contains(dynamic, imp) })
+	})
 	pkgNames := map[string]string{}
 	for _, s := range g.sources {
 		pkgNames[s.path] = s.name
@@ -279,10 +300,16 @@ func (g *gen) module(paths map[string]string) File {
 		taken[name] = true
 		g.imports[imp] = name
 	}
+}
 
+// nameLocals gives the module's local variables their final names.
+func (g *gen) nameLocals(everything []any) {
 	nm := &namer{outer: func(n any) []string {
 		switch n := n.(type) {
 		case *ir.SymRef:
+			if g.inlined(n.Sym) != nil {
+				return nil
+			}
 			return []string{g.outerName(n.Sym)}
 		case *ir.Global:
 			return []string{n.Name}
@@ -305,8 +332,19 @@ func (g *gen) module(paths map[string]string) File {
 		case *ir.Copy:
 			return g.copyRoots(n.Type)
 		}
-		return g.implied(n)
+		names := g.implied(n)
+		if g.chunk != nil {
+			for i, name := range names {
+				if short := g.chunk.names["."+name]; short != "" {
+					names[i] = short
+				}
+			}
+		}
+		return names
 	}}
+	if g.chunk != nil {
+		nm.short = true
+	}
 	for _, n := range everything {
 		if f, ok := n.(*ir.Func); ok {
 			nm.scope(f.Params, f.Body)
@@ -316,9 +354,13 @@ func (g *gen) module(paths map[string]string) File {
 			nm.nested(n)
 		}
 	}
+}
 
+// body generates the module's declarations and other statements.
+func (g *gen) body(m *moduleParts) []item {
+	funcs, consts, vars, modules, liveTypes := m.funcs, m.consts, m.vars, m.modules, m.types
 	exportable := func(s *ir.Sym) bool {
-		return s != nil && g.pkg.name != "main" && (s.Exported || g.exportsHelper(s.Name))
+		return s != nil && g.chunk == nil && g.pkg.name != "main" && (s.Exported || g.exportsHelper(s.Name))
 	}
 	exportName := func(s *ir.Sym) bool {
 		if !exportable(s) {
@@ -339,6 +381,9 @@ func (g *gen) module(paths map[string]string) File {
 		}
 	}
 	for i, d := range consts {
+		if g.chunk != nil && g.chunk.names[symKey(d.Sym)] == "" {
+			continue // its value is used directly
+		}
 		s := js.Stmt(js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: js.Ident{Name: g.names[d.Sym]}, Init: g.expr(d.Init)}}})
 		s = js.StmtWithLoc(s, int(d.NamePos))
 		if exportName(d.Sym) {
@@ -440,16 +485,40 @@ func (g *gen) module(paths map[string]string) File {
 		for _, d := range funcs {
 			if d.Sym.Name == "main" {
 				var call js.Expr = js.Call{Fun: js.Ident{Name: g.names[d.Sym]}}
-				if d.Func.Async {
+				if d.Func.Async && g.bundle == nil { // chunks can import from this one
 					call = js.Unary{Op: "await", X: call}
 				}
 				add(js.ExprStmt{X: call}, true, Decl{Kind: InitDecl, Name: "main"})
 			}
 		}
 	}
+	for _, d := range modules {
+		if d.Sym != nil && exportName(d.Sym) {
+			g.exports = append(g.exports, g.names[d.Sym])
+		}
+	}
 	if len(g.exports) > 0 {
 		add(js.ExportDecl{Names: g.exports}, true, Decl{Kind: ExportList})
 	}
+	return body
+}
+
+// module generates the module.
+func (g *gen) module(paths map[string]string) File {
+	m := g.collect()
+	g.paths = paths
+	dynamic := dynamicPackages(m.everything)
+	static := slices.DeleteFunc(g.findImports(m.everything), func(imp string) bool { return slices.Contains(dynamic, imp) })
+	g.chooseNames(m, static, dynamic)
+	g.nameLocals(m.everything)
+	body := g.body(m)
+	// Packages that are only imported for what they do when they start.
+	for _, imp := range g.effectImports() {
+		if !slices.Contains(static, imp) {
+			static = append(static, imp)
+		}
+	}
+	slices.Sort(static)
 
 	var out []js.Stmt
 	var decls []Decl
@@ -458,6 +527,9 @@ func (g *gen) module(paths map[string]string) File {
 	}
 	for _, imp := range static {
 		printed(js.Import{Namespace: g.imports[imp], From: g.importFrom(imp, paths)}, Decl{Kind: ImportDecl, Name: imp, JS: g.imports[imp]})
+	}
+	for _, d := range m.modules {
+		printed(js.Import{Namespace: g.names[d.Sym], From: d.Module}, g.describe(ModuleDecl, d))
 	}
 	if len(g.polyfills) > 0 {
 		names := slices.Sorted(maps.Keys(g.polyfills))
@@ -483,6 +555,9 @@ func (g *gen) module(paths map[string]string) File {
 	for _, imp := range static {
 		addImport(imp, false)
 	}
+	for _, d := range m.modules {
+		f.Imports = append(f.Imports, Import{Path: d.Module})
+	}
 	if len(g.polyfills) > 0 {
 		addImport("", false)
 	}
@@ -490,7 +565,7 @@ func (g *gen) module(paths map[string]string) File {
 		addImport(imp, true)
 	}
 	if g.cfg.SourceMaps && code != "" {
-		f.SourceMap = g.sourceMap(marks)
+		f.SourceMap = g.sourceMap(g.path, []*loweredPkg{g.pkg}, marks)
 	}
 	f.Decls = g.finishDecls(decls, code, f.SourceMap, spans)
 	return f
@@ -506,6 +581,15 @@ func (g *gen) implied(n any) []string {
 			return []string{"Math", "divisor"}
 		}
 		return []string{"Math"}
+	case *ir.Shift:
+		if name := g.shiftPolyfill(n); name != "" {
+			return []string{name}
+		}
+		return []string{"Math"}
+	case *ir.Fits32:
+		return []string{"int32", "uint32"}
+	case *ir.StoredByte:
+		return []string{"byte", "Math"}
 	case *ir.Replace:
 		return []string{"Object"}
 	case *ir.ToPtr, *ir.Deref:
@@ -537,6 +621,12 @@ func (g *gen) implied(n any) []string {
 		if g.cfg.Development {
 			return []string{"at"}
 		}
+	case *ir.Bits64:
+		return g.bits64Polyfills(n)
+	case *ir.Append:
+		if _, ok := firstElem(n).(*ir.Spread); ok && pushes(n) {
+			return []string{"pushAll"}
+		}
 	case *ir.JSArg:
 		if g.cfg.Development {
 			return []string{"noMaps"}
@@ -551,10 +641,8 @@ func (g *gen) implied(n any) []string {
 
 // helperRoot is the first part of how this module refers to a type's helper.
 func (g *gen) helperRoot(ti *ir.TypeInfo, kind string) string {
-	if ti.Sym.Pkg == g.pkg.path {
-		return ti.Sym.Name + "_" + kind
-	}
-	return g.imports[ti.Sym.Pkg]
+	name, _, _ := strings.Cut(g.refer(ti.Sym.Pkg, ti.Sym.Name+"_"+kind), ".")
+	return name
 }
 
 // copyRoots returns the names that copying a value could use.
@@ -624,7 +712,7 @@ func (g *gen) bodies(funcs, consts, vars []*ir.Decl, liveTypes []*ir.TypeInfo) [
 // which of their names it uses.
 func (g *gen) findImports(everything []any) []string {
 	found := map[string]bool{}
-	ref := func(pkg, name string) {
+	g.eachRef(everything, func(pkg, name string) {
 		if pkg == g.pkg.path {
 			return
 		}
@@ -633,7 +721,12 @@ func (g *gen) findImports(everything []any) []string {
 			g.uses[pkg] = map[string]bool{}
 		}
 		g.uses[pkg][name] = true
-	}
+	})
+	return slices.Sorted(maps.Keys(found))
+}
+
+// eachRef calls ref for each use of a package-level name.
+func (g *gen) eachRef(everything []any, ref func(pkg, name string)) {
 	var copied func(ti *ir.TypeInfo)
 	copied = func(ti *ir.TypeInfo) {
 		if ti.Sym != nil && ti.NeedCopy {
@@ -649,6 +742,9 @@ func (g *gen) findImports(everything []any) []string {
 		ir.Walk(n, func(n any) bool {
 			switch n := n.(type) {
 			case *ir.SymRef:
+				if g.inlined(n.Sym) != nil {
+					return true
+				}
 				ref(n.Sym.Pkg, n.Sym.Name)
 			case *ir.Construct:
 				if n.Type.Emit {
@@ -681,7 +777,6 @@ func (g *gen) findImports(everything []any) []string {
 			return true
 		})
 	}
-	return slices.Sorted(maps.Keys(found))
 }
 
 // classesFor returns the classes that initializing variables could need.
@@ -766,6 +861,9 @@ func (g *gen) variable(d *ir.Decl, exportName func(*ir.Sym) bool) js.Stmt {
 // from other packages, but generated code can. Development builds export all of
 // them, so that a module does not depend on what imports it.
 func (g *gen) exportsHelper(name string) bool {
+	if g.chunk != nil {
+		return false // the chunk has one list
+	}
 	return g.pkg.name != "main" && (g.cfg.Development || g.crossRefs[name])
 }
 
@@ -794,13 +892,13 @@ func (g *gen) typeDecls(ti *ir.TypeInfo, exportName func(*ir.Sym) bool) []js.Stm
 	x := &ir.LocalRef{Local: &ir.Local{Name: "x"}}
 	if ti.NeedCopy {
 		out = append(out, js.Func{
-			Name: ti.Sym.Name + "_copy", Params: []js.Param{{Name: "x"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_copy"),
+			Name: g.refer(g.pkg.path, ti.Sym.Name+"_copy"), Params: []js.Param{{Name: "x"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_copy"),
 			Body: []js.Stmt{js.Return{X: g.copyFields(ti, x)}},
 		})
 	}
 	if ti.NeedEq {
 		out = append(out, js.Func{
-			Name: ti.Sym.Name + "_equal", Params: []js.Param{{Name: "a"}, {Name: "b"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_equal"),
+			Name: g.refer(g.pkg.path, ti.Sym.Name+"_equal"), Params: []js.Param{{Name: "a"}, {Name: "b"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_equal"),
 			Body: []js.Stmt{js.Return{X: g.equalFields(ti)}},
 		})
 	}
@@ -811,6 +909,42 @@ func (g *gen) typeDecls(ti *ir.TypeInfo, exportName func(*ir.Sym) bool) []js.Stm
 	}
 	for i := range out {
 		out[i] = js.StmtWithLoc(out[i], int(ti.Pos))
+	}
+	return out
+}
+
+// findEffects finds which packages do something when they are loaded, other than
+// declaring things, or import one that does.
+func (p *program) findEffects() {
+	p.hasEffects = map[string]bool{}
+	for _, pkg := range p.lowered { // imported packages come first
+		effects := ownEffects(pkg)
+		for _, imp := range pkg.imports {
+			effects = effects || p.hasEffects[imp] && !pkg.dynamic[imp]
+		}
+		p.hasEffects[pkg.path] = effects
+	}
+}
+
+func ownEffects(pkg *loweredPkg) bool {
+	if pkg.external != "" {
+		return len(pkg.inits) > 0
+	}
+	if pkg.std {
+		return false
+	}
+	return slices.ContainsFunc(pkg.inits, func(init []ir.Stmt) bool { return len(init) > 0 }) ||
+		slices.ContainsFunc(pkg.decls, func(d *ir.Decl) bool { return d.Func == nil && !d.Pure })
+}
+
+// effectImports returns the packages that this one imports and that do something
+// when they are loaded.
+func (g *gen) effectImports() []string {
+	var out []string
+	for _, imp := range g.pkg.imports {
+		if g.hasEffects[imp] && !g.pkg.dynamic[imp] {
+			out = append(out, imp)
+		}
 	}
 	return out
 }

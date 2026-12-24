@@ -33,6 +33,7 @@ func As[T any](v js.Value) T { panic("") }
 
 // source is a type-checked package to compile.
 type source struct {
+	embeds   map[string][]byte // files in go:embed comments, by path
 	path     string
 	name     string
 	files    []*ast.File

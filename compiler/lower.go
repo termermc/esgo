@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -20,19 +21,21 @@ type lower struct {
 	quiet   bool // errors are not reported, because the package is not compiled
 	changed bool // a fact changed, so the package must be lowered again
 
-	locals   map[*types.Var]*ir.Local
-	varOf    map[*ir.Local]*types.Var
-	subst    map[types.Object]ir.Expr
-	aliased  map[*types.Var]bool // structs that share another variable's value
-	owned    map[*types.Var]bool // struct variables that hold their own copy
-	borrowed map[*types.Var]bool // struct parameters that are the caller's own value
-	funcVars map[*types.Var]*funcFacts
-	notNull  map[*types.Var]bool  // maps that are never nil
-	held     map[ast.Expr]ir.Expr // expressions that were already evaluated
-	fn       *funcCtx
-	methods  map[string][]*funcFacts // of all types in the package, by name
-	out      []ir.Stmt
-	lines    map[*token.File]map[int]bool // lines that comments cover
+	locals    map[*types.Var]*ir.Local
+	varOf     map[*ir.Local]*types.Var
+	subst     map[types.Object]ir.Expr
+	aliased   map[*types.Var]bool // structs that share another variable's value
+	owned     map[*types.Var]bool // struct variables that hold their own copy
+	borrowed  map[*types.Var]bool // struct parameters that are the caller's own value
+	funcVars  map[*types.Var]*funcFacts
+	byteElems map[*types.Var]bool // bytes that come from a slice or array
+	fields    *fieldInfo
+	notNull   map[*types.Var]bool  // maps that are never nil
+	held      map[ast.Expr]ir.Expr // expressions that were already evaluated
+	fn        *funcCtx
+	methods   map[string][]*funcFacts // of all types in the package, by name
+	out       []ir.Stmt
+	lines     map[*token.File]map[int]bool // lines that comments cover
 	// noAwait makes calls return promises, for go statements. calleeAsync is set
 	// if the last call was to an async function.
 	noAwait, calleeAsync bool
@@ -56,11 +59,14 @@ type funcCtx struct {
 	state   *ir.Local // panic state, in a deferred function that recovers
 	jsArgs  *jsArgs
 	inline  bool
+	// rangeLoop is set for the body of a loop over an iterator function.
+	rangeLoop *rangeLoop
 }
 
 type deferCtx struct {
 	list   *ir.Local
-	last   ast.Stmt  // the statement where returning is supported
+	scope  *ir.DeferScope
+	last   ast.Stmt  // the last statement of the function
 	result *ir.Local // holds an unnamed result
 }
 
@@ -90,7 +96,8 @@ func (l *lower) unsupported(n ast.Node, what string) ir.Expr {
 // lowerPackage lowers a package until its facts stop changing.
 func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error) {
 	vars := analyzeVars(s.info, s.files)
-	a := &lower{program: p, src: s, info: s.info, vars: vars}
+	fields := analyzeFields(s, vars)
+	a := &lower{program: p, src: s, info: s.info, vars: vars, fields: fields}
 	a.analyzeEffects()
 	for pass := 0; ; pass++ {
 		if pass > 50 {
@@ -98,11 +105,11 @@ func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error
 		}
 		diags := len(p.diags)
 		l := &lower{
-			program: p, src: s, info: s.info, vars: vars, quiet: s.external != "",
+			program: p, src: s, info: s.info, vars: vars, fields: fields, quiet: s.external != "",
 			pkg:    &loweredPkg{source: s, origins: p.newOrigins(s)},
 			locals: map[*types.Var]*ir.Local{}, varOf: map[*ir.Local]*types.Var{}, subst: map[types.Object]ir.Expr{},
 			aliased: map[*types.Var]bool{}, owned: map[*types.Var]bool{}, borrowed: map[*types.Var]bool{}, funcVars: map[*types.Var]*funcFacts{},
-			notNull: map[*types.Var]bool{}, held: map[ast.Expr]ir.Expr{},
+			byteElems: map[*types.Var]bool{}, notNull: map[*types.Var]bool{}, held: map[ast.Expr]ir.Expr{},
 			lines: map[*token.File]map[int]bool{}, methods: a.methods,
 		}
 		l.lowerFiles()
@@ -219,6 +226,10 @@ func (l *lower) lowerVarInit(init *types.Initializer) {
 	d := &ir.Decl{Pos: init.Rhs.Pos(), NamePos: init.Lhs[0].Pos(), Line: l.line(init.Rhs.Pos())}
 	l.fn = &funcCtx{name: "init", facts: l.factsFor(l.src.path + ".init$vars")}
 	l.out = nil
+	if call, ok := ast.Unparen(init.Rhs).(*ast.CallExpr); ok && l.isMeta(call, "Import") {
+		l.importModule(call, init.Lhs[0], d)
+		return
+	}
 	if len(init.Lhs) == 1 {
 		v := init.Lhs[0]
 		d.Init = l.store(init.Rhs, v.Type())
@@ -240,8 +251,38 @@ func (l *lower) lowerVarInit(init *types.Initializer) {
 	if len(l.out) > 0 || l.fn.facts.Async {
 		l.errorf(init.Rhs, "this package variable initializer is not supported yet")
 	}
-	d.Pure = isPure(d.Init)
+	d.Pure = isPure(d.Init) || isNewError(d.Init)
 	l.pkg.decls = append(l.pkg.decls, d)
+}
+
+// importModule lowers var v = meta.Import(path), which becomes an import statement.
+func (l *lower) importModule(call *ast.CallExpr, v *types.Var, d *ir.Decl) {
+	value := l.info.Types[call.Args[0]].Value
+	switch {
+	case value == nil:
+		l.errorf(call.Args[0], "the path in meta.Import must be a constant")
+		return
+	case constant.StringVal(value) == "":
+		l.errorf(call.Args[0], "the path in meta.Import is empty")
+		return
+	case !types.Identical(v.Type(), l.info.TypeOf(call)):
+		l.errorf(call, "a variable for meta.Import must have the type meta.Value")
+		return
+	case l.reassigned(v):
+		l.errorf(call, "%s holds a module, so it cannot be changed", v.Name())
+		return
+	}
+	d.Module = constant.StringVal(value)
+	if v.Name() != "_" {
+		d.Sym = l.varSym(v)
+	}
+	l.pkg.decls = append(l.pkg.decls, d)
+}
+
+// isMeta reports whether call calls a function of the meta package.
+func (l *lower) isMeta(call *ast.CallExpr, name string) bool {
+	fn := calledFunc(l.info, call)
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == metaPath && fn.Name() == name
 }
 
 // reassigned reports whether a package variable might be assigned.
@@ -270,6 +311,9 @@ func (l *lower) lowerGenDecl(d *ast.GenDecl, blank bool, seen map[*types.Var]boo
 				l.useType(obj.Type())
 			}
 		case *ast.ValueSpec:
+			if l.embed(d, spec, blank) {
+				continue
+			}
 			for _, name := range spec.Names {
 				switch obj := l.info.Defs[name].(type) {
 				case *types.Const:
@@ -576,7 +620,7 @@ func (l *lower) functionBody(ctx *funcCtx, block *ast.BlockStmt) {
 	}
 
 	scope := &ir.DeferScope{Defers: &ir.Local{Name: "$defers"}, State: &ir.Local{Name: "$panic", Reassigned: true}}
-	ctx.defers = &deferCtx{list: scope.Defers, last: block.List[len(block.List)-1]}
+	ctx.defers = &deferCtx{scope: scope, list: scope.Defers, last: block.List[len(block.List)-1]}
 	var result ir.Expr
 	switch {
 	case len(ctx.results) > 0:
@@ -652,7 +696,7 @@ func (l *lower) simpleDefer(ctx *funcCtx, d *ast.DeferStmt) bool {
 func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []ir.Stmt {
 	call := d.Call
 	push := func(f *ir.Func) {
-		l.emit(&ir.ExprStmt{X: &ir.Call{Fun: &ir.Member{X: &ir.LocalRef{Local: l.fn.defers.list}, Name: "push"}, Args: []ir.Expr{f}}})
+		l.emit(&ir.ExprStmt{X: &ir.Call{Fun: &ir.Member{X: &ir.LocalRef{Local: l.realFn().defers.list}, Name: "push"}, Args: []ir.Expr{f}}})
 	}
 	capture := func(f func()) []ir.Stmt {
 		outer := l.out
@@ -802,6 +846,10 @@ func (l *lower) selfAppended(v *types.Var) bool {
 
 // markAsync records that the current function awaits something.
 func (l *lower) markAsync(n ast.Node, callee string) {
+	if l.fn.rangeLoop != nil {
+		l.unsupported(n, "waiting inside a loop over an iterator function")
+		return
+	}
 	if l.fn.sync {
 		l.errorf(n, "sync function %s calls async function %s", l.fn.name, callee)
 	}

@@ -26,3 +26,17 @@ func AfterFunc(d Duration, f func()) *Timer {
 
 //js:inline
 func (t *Timer) Stop() bool { return js.Global().Call("clearTimeout", t).Bool() }
+
+// Time is a point in time, in milliseconds.
+type Time struct{ ms float64 }
+
+func After(d Duration) <-chan Time {
+	c := make(chan Time, 1)
+	AfterFunc(d, func() {
+		select {
+		case c <- Time{js.Global().Get("Date").Call("now").Float()}:
+		default:
+		}
+	})
+	return c
+}
