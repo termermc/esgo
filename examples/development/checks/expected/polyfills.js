@@ -40,6 +40,20 @@ export function runDefers(defers, error) {
   if (state.error != null) throw state.error
 }
 
+// Like runDefers, but waits for those that return a promise.
+export async function runDefersAsync(defers, error) {
+  const state = new PanicState(error)
+  while (defers.length > 0) {
+    try {
+      const done = defers.pop()(state)
+      if (done instanceof Promise) await done
+    } catch (e) {
+      state.error = e
+    }
+  }
+  if (state.error != null) throw state.error
+}
+
 export const suspend = (waiters) => new Promise((resolve) => waiters.push(resolve))
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))

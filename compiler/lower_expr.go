@@ -835,7 +835,7 @@ func (l *lower) isNotNull(e ast.Expr) bool {
 func (l *lower) mapGet(ix *ast.IndexExpr, m *types.Map) ir.Expr {
 	get := &ir.Call{
 		Fun:  &ir.Member{X: l.expr(ix.X), Name: "get", Optional: !l.isNotNull(ix.X)},
-		Args: []ir.Expr{l.value(ix.Index, m.Key())},
+		Args: []ir.Expr{l.value(ix.Index, m.Key())}, MapGet: true,
 	}
 	zero := l.zero(m.Elem(), ix)
 	if _, ok := zero.(*ir.Undefined); ok {

@@ -37,6 +37,7 @@ func main() {
 	println(cmp.Or(err, a, b) == a, cmp.Or(err, errors.New("c")).Error())
 
 	counts := map[string]int{"x": 0}
+	println(cmp.Or(counts["y"], counts[say("x")], 6))
 	println(cmp.Or(counts["x"], counts["y"], 7), cmp.Or(cmp.Or(counts["x"], 0), 8))
 	println(cmp.Or(u.name != "" && u.age > 0, u.nick != ""), !cmp.Or(false, false))
 	println(cmp.Or(cmp.Compare(1, 1), cmp.Compare(len(say("one")), 3)), cmp.Or(cmp.Compare(2, 1), cmp.Compare(len(say("two")), 0)))

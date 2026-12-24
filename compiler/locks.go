@@ -57,6 +57,18 @@ func (c *lockCheck) stmt(s ast.Stmt, held map[lockKey]*heldLock) {
 			}
 			return true
 		})
+		// It runs before the calls that were deferred earlier.
+		ast.Inspect(s, func(n ast.Node) bool {
+			if n != nil && c.waits[n] != "" {
+				for key, h := range held {
+					if h.deferred && !c.unlocksFirst(n) {
+						h.waits = append(h.waits, n)
+						c.report(key, h)
+					}
+				}
+			}
+			return true
+		})
 		return
 	}
 	ast.Inspect(s, func(n ast.Node) bool {

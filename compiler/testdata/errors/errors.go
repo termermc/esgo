@@ -454,3 +454,9 @@ func startsAll(mu *sync.Mutex) {
 	startsOther(slow)                    // want "async function used where a sync function is expected; use a named function type with //js:async"
 	startsLater(slow)()                  // want "async function used where a sync function is expected; use a named function type with //js:async"
 }
+
+func (c *cache) deferredWait(wg *sync.WaitGroup) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer wg.Wait() // want "sync.WaitGroup.Wait waits while c.mu is locked; unlock it first, or use a channel with room for one value as the lock"
+}

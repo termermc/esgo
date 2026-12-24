@@ -51,6 +51,19 @@ function runDefers(defers, error) {
   }
   if (state.error != null) throw state.error
 }`},
+	{"runDefersAsync", []string{"PanicState"}, `// Like runDefers, but waits for those that return a promise.
+async function runDefersAsync(defers, error) {
+  const state = new PanicState(error)
+  while (defers.length > 0) {
+    try {
+      const done = defers.pop()(state)
+      if (done instanceof Promise) await done
+    } catch (e) {
+      state.error = e
+    }
+  }
+  if (state.error != null) throw state.error
+}`},
 	{"suspend", nil, `const suspend = (waiters) => new Promise((resolve) => waiters.push(resolve))`},
 	{"sleep", nil, `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))`},
 	{"tryAwait", []string{"toError"}, `async function tryAwait(promise, T_zero) {

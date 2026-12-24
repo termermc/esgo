@@ -308,7 +308,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 - Panic state is passed to the deferred function as a hidden argument. A global would be wrong when async functions interleave.
 - After recovering, a function returns its named results, including changes made by deferred functions, or zero values if they are unnamed.
 - `recover` only works directly inside a deferred function literal, since that is what receives the panic state.
-- Deferred calls in a function that recovers or has several defers cannot be async yet.
+- Deferred calls can wait. The function then waits for each of them before it runs the next.
 - A `return` in the middle of such a function stores its results, then leaves a labeled block: `break $body`.
 
 ## Async
@@ -433,7 +433,7 @@ func Split(s, sep string) []string {
 - `json.Unmarshal` only accepts a pointer to a named struct, or to a type parameter that is one. The compiler generates a decoder for the type, and passes it to generic functions as a hidden argument. It does not check that JSON values have the right type, and it matches field names by exact case.
 - `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
 - Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, or `[]byte` yet.
-- `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. The only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
+- `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
 - `errors.AsType` returns nil when it finds nothing, even if the type is a struct. `errors.As` is not supported.
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 

@@ -614,12 +614,12 @@ func inNestedFunc(n any, l *ir.Local) bool {
 // isPure reports whether evaluating x has no effect.
 func isPure(x ir.Expr) bool { return isPureExcept(x, nil) }
 
-// isHarmless is like isPure, but also allows calls of a few common functions. They
-// can be left out, but not moved or repeated.
+// isHarmless is like isPure, but also allows map lookups and calls of a few common
+// functions. They can be left out, but not moved or repeated.
 func isHarmless(x ir.Expr) bool {
 	return isPureExcept(x, func(c *ir.Call) bool {
 		f, ok := c.Fun.(*ir.SymRef)
-		return ok && (f.Sym.Pkg == "errors" && f.Sym.Name == "New" || f.Sym.Pkg == "cmp" && f.Sym.Name == "Compare")
+		return c.MapGet || ok && (f.Sym.Pkg == "errors" && f.Sym.Name == "New" || f.Sym.Pkg == "cmp" && f.Sym.Name == "Compare")
 	})
 }
 

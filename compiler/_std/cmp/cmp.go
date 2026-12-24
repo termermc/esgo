@@ -15,8 +15,17 @@ func Compare[T Ordered](x, y T) int {
 	if x > y {
 		return 1
 	}
-	return 0
+	if x == y || x != x && y != y {
+		return 0
+	}
+	// One is NaN, which comes before other numbers.
+	if x != x {
+		return -1
+	}
+	return 1
 }
+
+func Less[T Ordered](x, y T) bool { return x < y || x != x && y == y }
 
 // Or is an operator instead where that is the same.
 func Or[T comparable](vals ...T) T {

@@ -29,15 +29,16 @@ function check(name, ok) {
   if (!ok) throw new Error("failed: " + name + "\n" + doc().body.innerHTML)
   lines.push("ok " + name)
 }
-// Loads a page fully. Later checks of sameDocument tell if it was loaded again.
-async function open(url) {
+// Loads a page fully, and waits for all of its HTML unless the server is still sending
+// it. Later checks of sameDocument tell if it was loaded again.
+async function open(url, streaming = false) {
   if (win().seen) {
     // Otherwise, it would be a navigation inside the page.
     frame.src = "about:blank"
     await until("leave", () => win().location.href === "about:blank")
   }
   frame.src = url
-  await until("open " + url, () => path() === url && doc().body && !win().seen)
+  await until("open " + url, () => path() === url && doc().body && !win().seen && (streaming || doc().readyState !== "loading"))
   win().seen = true
   win().addEventListener("error", (e) => errors.push(e.message))
   win().addEventListener("unhandledrejection", (e) => errors.push("rejection: " + (e.reason?.stack ?? e.reason)))

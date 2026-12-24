@@ -103,7 +103,7 @@ func Max[S ~[]E, E cmp.Ordered](x S) E {
 	}
 	m := x[0]
 	for i := range x {
-		if x[i] > m {
+		if x[i] > m || x[i] != x[i] { // NaN
 			m = x[i]
 		}
 	}
@@ -116,7 +116,7 @@ func Min[S ~[]E, E cmp.Ordered](x S) E {
 	}
 	m := x[0]
 	for i := range x {
-		if x[i] < m {
+		if x[i] < m || x[i] != x[i] { // NaN
 			m = x[i]
 		}
 	}

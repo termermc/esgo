@@ -1,7 +1,7 @@
 const tests = {
   async server() {
     await fetch("/@hold")
-    await open("/albums/blue")
+    await open("/albums/blue", true)
     // The recommendations are still loading on the server.
     await until("island works while a frame is loading", () => { button("Likes").click(); return text("header button") !== "Likes: 1" })
     check("fallback", doc().body.textContent.includes("Loading recommendations…"))

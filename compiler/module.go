@@ -606,6 +606,9 @@ func (g *gen) implied(n any) []string {
 	case *ir.Panic:
 		return []string{"GoPanic"}
 	case *ir.DeferScope:
+		if n.Async {
+			return []string{"runDefersAsync"}
+		}
 		return []string{"runDefers"}
 	case *ir.Equal:
 		return []string{"equal"}

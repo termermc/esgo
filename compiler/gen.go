@@ -695,11 +695,17 @@ func (g *gen) stmtFrom(s ir.Stmt) []js.Stmt {
 		if s.Label != "" {
 			try = js.Labeled{Label: s.Label, Body: try}
 		}
+		var run js.Expr
+		if s.Async {
+			run = js.Unary{Op: "await", X: js.Call{Fun: g.polyfill("runDefersAsync"), Args: js.Args(list, state)}}
+		} else {
+			run = js.Call{Fun: g.polyfill("runDefers"), Args: js.Args(list, state)}
+		}
 		return []js.Stmt{
 			js.VarDecl{Kind: "const", Decls: []js.Declarator{{Target: list, Init: js.Array{}}}},
 			js.VarDecl{Kind: "let", Decls: []js.Declarator{{Target: state, Init: js.Ident{Name: "null"}}}},
 			try,
-			js.ExprStmt{X: js.Call{Fun: g.polyfill("runDefers"), Args: js.Args(list, state)}},
+			js.ExprStmt{X: run},
 		}
 	}
 	panic("esgo: cannot generate this statement")

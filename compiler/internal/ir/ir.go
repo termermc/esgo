@@ -130,6 +130,7 @@ type (
 		Fun    Expr
 		Args   []Expr
 		Layout Layout
+		MapGet bool // a map lookup, which has no effect
 	}
 	// NewExpr is a JavaScript constructor call.
 	NewExpr struct {
@@ -328,6 +329,7 @@ type (
 	DeferScope struct {
 		Label         string
 		Defers, State *Local
+		Async         bool // a deferred call waits
 		Body          []Stmt
 	}
 	// Blank keeps an empty line from the source.

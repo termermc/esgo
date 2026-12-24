@@ -68,8 +68,9 @@ type funcCtx struct {
 type deferCtx struct {
 	list   *ir.Local
 	scope  *ir.DeferScope
-	last   ast.Stmt  // the last statement of the function
-	result *ir.Local // holds an unnamed result
+	last   ast.Stmt   // the last statement of the function
+	result *ir.Local  // holds an unnamed result
+	sync   []*ir.Func // deferred calls that do not wait
 }
 
 // jsArgs describes the parameters of a js.FuncOf callback.
@@ -649,6 +650,16 @@ func (l *lower) functionBody(ctx *funcCtx, block *ast.BlockStmt) {
 	l.out = nil
 	l.stmts(block.List)
 	scope.Body = l.out
+	if scope.Async {
+		// Only what waits may return something, in case that is a promise.
+		for _, f := range ctx.defers.sync {
+			for i, s := range f.Body {
+				if ret, ok := s.(*ir.Return); ok {
+					f.Body[i] = &ir.ExprStmt{X: ret.X}
+				}
+			}
+		}
+	}
 	l.out = append(outer, scope)
 	if result != nil {
 		l.emit(&ir.Return{X: result})
@@ -729,7 +740,8 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []ir.Stmt {
 			return capture(func() { l.emit(&ir.ExprStmt{X: l.awaitIf(&ir.Call{Fun: f}, f.Async, call)}) })
 		}
 		if f.Async {
-			l.unsupported(d, "an async deferred call in a function that recovers or has several defers")
+			l.markAsync(call, "literal")
+			l.realFn().defers.scope.Async = true
 		}
 		push(f)
 		return nil
@@ -740,27 +752,29 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []ir.Stmt {
 	if !l.holdArgs(call) {
 		return nil
 	}
-	async := l.fn.facts.Async
-	awaits := false
-	body := capture(func() {
+	f := &ir.Func{OneLine: true}
+	f.Body = capture(func() {
 		x := l.callStmt(call)
 		if x == nil {
 			return
 		}
-		_, awaits = x.(*ir.Await)
 		if final {
 			l.emit(&ir.ExprStmt{X: x})
-		} else {
-			l.emit(&ir.Return{X: x})
+			return
 		}
+		defers := l.realFn().defers
+		if a, ok := x.(*ir.Await); ok {
+			x = a.X // runDefersAsync waits for it
+			defers.scope.Async = true
+		} else {
+			defers.sync = append(defers.sync, f)
+		}
+		l.emit(&ir.Return{X: x})
 	})
 	if final {
-		return body
+		return f.Body
 	}
-	if awaits || !async && l.fn.facts.Async {
-		l.unsupported(d, "an async deferred call in a function that recovers or has several defers")
-	}
-	push(&ir.Func{Body: body, OneLine: true})
+	push(f)
 	return nil
 }
 
