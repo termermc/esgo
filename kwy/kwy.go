@@ -246,7 +246,8 @@ func Named(name string) Item { return frameName(name) }
 func Fallback(n Node) Item { return fallback{n} }
 
 // Target makes a link or form load its result into a frame with a name, instead
-// of the whole page. The address bar still changes, except for method="post".
+// of the whole page. The address bar still changes, except for method="post". An empty
+// name is the frame that the link or form is in.
 //
 //js:readonly
 func Target(name string) Item { return attr{"data-frame-target", name} }

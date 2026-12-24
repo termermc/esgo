@@ -83,8 +83,13 @@ func Run(app *App) {
 		method, form := l.method, l.body
 		for range 10 {
 			path, query := split(src)
-			if r, _ := app.find(method, path); r == nil && !whole {
+			r, params := app.find(method, path)
+			if r == nil && !whole {
 				return nil
+			}
+			if r != nil && r.inside != "" && f.top && method == "GET" {
+				// The page's frame loads the content.
+				path, query = r.page(params), ""
 			}
 			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, query: parseQuery(query), form: values{form}}
 			n := app.respond(c)

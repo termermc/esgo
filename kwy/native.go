@@ -86,6 +86,10 @@ type values struct{ v url.Values }
 
 func (v values) get(name string) string { return v.v.Get(name) }
 
+func (v values) encode() string { return v.v.Encode() }
+
+func escape(s string) string { return url.PathEscape(s) }
+
 func parseQuery(query string) values {
 	v, _ := url.ParseQuery(query)
 	return values{v}

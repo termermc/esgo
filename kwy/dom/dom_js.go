@@ -54,3 +54,18 @@ func (e Element) Focus() { js.Value(e).Call("focus") }
 
 //js:inline
 func (e Element) Select() { js.Value(e).Call("select") }
+
+// ValidationMessage returns what the browser would say about the value of an input, or
+// an empty string if it is valid.
+//
+//js:inline
+//js:readonly
+func (e Element) ValidationMessage() string {
+	return js.Value(e).Get("validationMessage").String()
+}
+
+// SetCustomValidity tells the browser what else is wrong with an input. An empty string
+// means that nothing is.
+//
+//js:inline
+func (e Element) SetCustomValidity(s string) { js.Value(e).Call("setCustomValidity", s) }

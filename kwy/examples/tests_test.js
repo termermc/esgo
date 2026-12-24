@@ -34,13 +34,18 @@ const tests = {
     await until("the reload button is ready again", () => !button("Refresh").disabled)
 
     // A form in a frame.
-    button("Add").click()
-    await until("invalid form shows a problem", () => text("[role=alert]") === "Write something first.")
     const input = $("input[name=text]")
+    button("Add").click()
+    await pause(50)
+    check("the browser does not send an empty form", input.matches(":user-invalid") && !$("#field-text-problem"))
+    input.value = " "
+    button("Add").click()
+    await until("invalid form shows a problem", () => text("#field-text-problem") === "Write something first.")
+    check("its input has the focus", doc().activeElement === input && input.getAttribute("aria-invalid") === "true")
     input.value = "Nice <b>& more"
     button("Add").click()
     await until("valid form adds a review", () => text("#reviews li") === "Nice <b>& more")
-    check("the problem is gone", !$("[role=alert]"))
+    check("the problem is gone", !$("#field-text-problem"))
     await until("the form is empty again", () => $("input[name=text]").value === "")
     check("the input is still the same element", $("input[name=text]") === input)
     check("the address did not change", path() === "/albums/blue")
@@ -153,8 +158,6 @@ const tests = {
     $("#more").click()
     await until("later clicks work", () => text("#more") === "More: 3")
 
-    frame.src = "about:blank" // so that the next page loads fully
-    await until("leave", () => win().location.href === "about:blank")
     await open("/?again")
     await until("nothing changed", () => { win().scrollTo(0, 100000); $("#more").click(); return text("#more") !== "More: 0" })
     check("so there are no events", text("#events") === "")
@@ -164,8 +167,6 @@ const tests = {
     check("and does not run them", !win().ran)
     errors.length = 0
 
-    frame.src = "about:blank" // so that the next page loads fully
-    await until("leave", () => win().location.href === "about:blank")
     await open("/?submit")
     $("#send").click()
     await until("submit buttons work before the island starts", () => path().startsWith("/?q="))
@@ -253,6 +254,105 @@ const tests = {
     win().history.back()
     await until("back", () => text("h1") === "Home")
     errors.length = 0 // the island started again
+  },
+
+  async forms() {
+    await open("/live")
+    const input = () => $("#field-name"), problem = (name) => text(`#field-${name}-problem`)
+    const type = (el, value) => { el.focus(); doc().execCommand("selectAll"); doc().execCommand("insertText", false, value) }
+    await until("the island started", () => { button("Add").click(); return problem("name") })
+    check("the browser says what is wrong: " + problem("name"), problem("name") === input().validationMessage && doc().activeElement === input())
+    const first = input()
+    type(input(), "ax")
+    await until("a rule from Check", () => problem("name") === "No x, please.")
+    button("Add").click()
+    await pause(50)
+    check("which keeps it from being sent", text("#names") === "")
+    type(input(), "Ann")
+    await until("solved while typing", () => !problem("name"))
+    type($("#field-age"), "3")
+    check("not before leaving the field", !problem("age"))
+    input().focus()
+    await until("after leaving the field", () => problem("age") === $("#field-age").validationMessage)
+    type($("#field-age"), "30")
+    $("#field-news").click()
+    await fetch("/@hold")
+    button("Add").click()
+    await until("the island knows that it is being sent", () => text("#sending") === "Adding Ann…")
+    await fetch("/@release")
+    await until("sent", () => text("#names") === "Ann" && !$("#sending"))
+    await until("the form is empty", () => input().value === "" && $("#field-age").value === "" && !$("#field-news").checked)
+    check("the island is the same", input() === first && !problem("name"))
+    for (const round of [1, 2]) {
+      type(input(), "Bob")
+      button("Add").click()
+      await until("a problem from the server " + round, () => problem("name") === "Bob is here already.")
+      check("the text stays, and has the focus", input().value === "Bob" && doc().activeElement === input() && !$("#sending"))
+      type(input(), "Bo")
+      await until("and goes away", () => !problem("name"))
+    }
+    await fetch("/@offline")
+    button("Add").click()
+    await until("not sent", () => !$("[data-unsent]").hidden && !$("#sending"))
+    check("the text stays", input().value === "Bo")
+    await fetch("/@online")
+    errors.length = 0
+    button("Add").click()
+    await until("sent again", () => text("#names") === "Ann Bo" && input().value === "")
+    check("in the same document", sameDocument() && path() === "/live")
+
+    // The frame's URL, as a page.
+    await open("/live/form")
+    await until("the page around it", () => text("h1") === "Live" && text("#names") === "Ann Bo")
+
+    // Without an island.
+    await open("/")
+    $("#order-name").value = "taken"
+    $("#order-count").value = "1e0"
+    $("#order-size").value = "large"
+    $("#order-agree").click()
+    await until("the runtime started", () => win().performance.getEntriesByType("resource").length > 0)
+    await pause(200)
+    button("Order").click()
+    await until("a problem", () => text("#order-name-problem") === "That name is taken.")
+    check("values stay", $("#order-name").value === "taken" && $("#order-size").value === "large" && $("#order-agree").checked)
+    await until("focus", () => doc().activeElement === $("#order-name"))
+    $("#order-name").value = "Al"
+    button("Order").click()
+    await until("done", () => text("#done") === '"Al" "" "" 1 0 "large" "" [] "" true')
+    check("in the same document", sameDocument())
+
+    // Whatever the browser accepts, the server must too.
+    await open("/manual")
+    let accepted = 0
+    const values = {
+      name: ["abcdefghij", "\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}", "é".repeat(10)],
+      email: ["a@b", "a.b+c@d-e.example", "a@b..c", "a b@c", "@c", "a@-b", "o'neil@x.y", "a@b_c", " a@b "],
+      note: ["abc", "a\nb", "\u{1F600}a"], // browsers accept shorter ones from scripts
+      count: ["1", "5", "6", "1.0", "1e0", "2.5", "-1", "05", "0.5e1"],
+      weight: ["0.5", ".5", "0.4", "1e-1", "5e-1", "123456789.123"],
+      code: ["a-b"],
+    }
+    for (const [name, list] of Object.entries(values)) {
+      for (const value of list) {
+        const el = $("#order-" + name), old = el.value
+        el.focus()
+        el.select()
+        doc().execCommand("insertText", false, value)
+        if (el.validity.valid && el.value) {
+          accepted++
+          $("#order-name").value ||= "x"
+          const data = new URLSearchParams(new (win().FormData)($("form")))
+          data.set("agree", "on")
+          data.set("size", "small")
+          const res = await win().fetch("/manual", { method: "POST", body: data })
+          const html = new DOMParser().parseFromString(await res.text(), "text/html")
+          check(`${name} ${JSON.stringify(value)}: ${html.querySelector(`#order-${name}-problem`)?.textContent}`, html.querySelector("#done"))
+        }
+        el.value = old
+      }
+    }
+    check("many were accepted: " + accepted, accepted > 15)
   },
 
   async static() {

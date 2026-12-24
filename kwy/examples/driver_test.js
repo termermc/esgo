@@ -31,6 +31,11 @@ function check(name, ok) {
 }
 // Loads a page fully. Later checks of sameDocument tell if it was loaded again.
 async function open(url) {
+  if (win().seen) {
+    // Otherwise, it would be a navigation inside the page.
+    frame.src = "about:blank"
+    await until("leave", () => win().location.href === "about:blank")
+  }
   frame.src = url
   await until("open " + url, () => path() === url && doc().body && !win().seen)
   win().seen = true

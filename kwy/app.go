@@ -2,6 +2,7 @@ package kwy
 
 import (
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -39,23 +40,78 @@ type route struct {
 	method, pattern string
 	segments        []string
 	action          Action
+	inside          string // pattern of the page that has the frame
 }
 
 // Get adds a route for pages and frames. A pattern is a path, in which {name}
 // matches one segment, and {name...} matches the rest of the path. If several
 // patterns match, the most specific one is used. A slash at the end of the path
 // makes no difference.
-func (a *App) Get(pattern string, f Action) { a.handle("GET", pattern, f) }
+func (a *App) Get(pattern string, f Action, options ...RouteOption) {
+	a.handle("GET", pattern, f, options)
+}
 
 // Post adds a route for forms with method="post". It should respond with
 // Redirect, or with content that shows what is wrong.
-func (a *App) Post(pattern string, f Action) { a.handle("POST", pattern, f) }
+func (a *App) Post(pattern string, f Action, options ...RouteOption) {
+	a.handle("POST", pattern, f, options)
+}
 
-func (a *App) handle(method, pattern string, f Action) {
+// Form adds the same action with Get and with Post, which is all that it does. The
+// action shows a form, handles it, and shows it again if something is wrong. See
+// package form.
+func (a *App) Form(pattern string, f Action, options ...RouteOption) {
+	a.Get(pattern, f, options...)
+	a.Post(pattern, f, options...)
+}
+
+// RouteOption changes a route.
+type RouteOption func(r *route)
+
+// Inside says which page has the frame that a route is for. If a browser opens the
+// frame's URL as a page, or sends a form to it without JavaScript, that page is shown
+// with the response in its frame. The parameters in the page's pattern must also be in
+// the route's.
+func Inside(page string) RouteOption {
+	return func(r *route) {
+		for _, segment := range segments(page) {
+			if rank(segment) != 0 && !slices.Contains(r.segments, segment) {
+				panic("kwy: " + r.pattern + " does not have " + segment + ", which " + page + " needs")
+			}
+		}
+		r.inside = page
+	}
+}
+
+// page returns the path of the page that has the frame of a route.
+func (r *route) page(params map[string]string) string {
+	path := ""
+	for _, segment := range segments(r.inside) {
+		switch rank(segment) {
+		case 0:
+			path += "/" + segment
+		case 1:
+			path += "/" + escape(params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")])
+		case 2:
+			for _, part := range strings.Split(params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "...}")], "/") {
+				path += "/" + escape(part)
+			}
+		}
+	}
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+
+func (a *App) handle(method, pattern string, f Action, options []RouteOption) {
 	if !strings.HasPrefix(pattern, "/") {
 		panic("kwy: a pattern must start with a slash: " + pattern)
 	}
 	r := &route{method: method, pattern: pattern, segments: segments(pattern), action: f}
+	for _, o := range options {
+		o(r)
+	}
 	for _, old := range a.routes {
 		if old.method == method && shape(old.segments) == shape(r.segments) {
 			panic("kwy: " + pattern + " matches the same paths as " + old.pattern)
@@ -175,6 +231,14 @@ type Context struct {
 
 // Context is canceled when the content is no longer needed.
 func (c *Context) Context() context.Context { return c.ctx }
+
+// URL returns the path and query of the URL.
+func (c *Context) URL() string {
+	if q := c.query.encode(); q != "" {
+		return c.Path + "?" + q
+	}
+	return c.Path
+}
 
 // Param returns a parameter from the route's pattern.
 func (c *Context) Param(name string) string { return c.params[name] }

@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	. "pkg.termer.net/kwy"
 	"pkg.termer.net/kwy/examples/shop/islands"
+	"pkg.termer.net/kwy/form"
 )
 
 type album struct{ id, title, about string }
@@ -38,8 +40,7 @@ func New() (*App, *Shop) {
 	a.Get("/", s.home)
 	a.Get("/albums/{id}", s.album)
 	a.Get("/albums/{id}/recommended", s.recommended)
-	a.Get("/albums/{id}/reviews", s.showReviews)
-	a.Post("/albums/{id}/reviews", s.addReview)
+	a.Form("/albums/{id}/reviews", s.reviewList, Inside("/albums/{id}"))
 	a.Get("/time", s.time)
 	return a, s
 }
@@ -106,36 +107,42 @@ func (s *Shop) recommended(c *Context) (Node, error) {
 		}))), nil
 }
 
-func (s *Shop) showReviews(c *Context) (Node, error) { return s.reviewList(c, ""), nil }
-
-func (s *Shop) reviewList(c *Context, problem string) Node {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	url := "/albums/" + c.Param("id") + "/reviews"
-	return Section(ID("reviews"),
-		H2(Text("Reviews")),
-		Ul(Map(s.reviews[c.Param("id")], func(text string) Node { return Li(Text(text)) })),
-		If(problem != "", P(Attr("role", "alert"), Text(problem))),
-		Form(Attr("method", "post"), Attr("action", url), Target("reviews"),
-			Input(Attr("name", "text"), Attr("aria-label", "Review")),
-			Button(Text("Add"))))
+type review struct {
+	*form.Form
+	Text *form.Field[string]
 }
 
-func (s *Shop) addReview(c *Context) (Node, error) {
-	text := strings.TrimSpace(c.Form("text"))
-	if text == "" {
-		c.Status = http.StatusUnprocessableEntity
-		return s.reviewList(c, "Write something first."), nil
-	}
+func newReview() *review {
+	f := form.New()
+	r := &review{f, f.Text("text", form.Required, form.MaxLength(500))}
+	r.Text.Check(func(s string) error {
+		if strings.TrimSpace(s) == "" {
+			return errors.New("Write something first.")
+		}
+		return nil
+	})
+	return r
+}
+
+func (s *Shop) reviewList(c *Context) (Node, error) {
+	id := c.Param("id")
 	s.mu.Lock()
-	s.reviews[c.Param("id")] = append(s.reviews[c.Param("id")], text)
-	s.mu.Unlock()
-	if c.Framed {
-		c.Redirect("/albums/" + c.Param("id") + "/reviews")
-	} else {
-		c.Redirect("/albums/" + c.Param("id")) // the browser has no JavaScript
+	defer s.mu.Unlock()
+	f := newReview()
+	if f.Submitted(c) {
+		s.reviews[id] = append(s.reviews[id], strings.TrimSpace(f.Text.Value()))
+		c.Redirect("/albums/" + id + "/reviews")
+		return Node{}, nil
 	}
-	return Node{}, nil
+	return Section(ID("reviews"),
+		H2(Text("Reviews")),
+		Ul(Map(s.reviews[id], func(text string) Node { return Li(Text(text)) })),
+		f.Render(
+			f.Text.Label("Review"),
+			f.Text.Input(),
+			f.Text.Problem(),
+			Unsent(Text("There is no connection. Try again later.")),
+			Button(Text("Add")))), nil
 }
 
 func (s *Shop) time(c *Context) (Node, error) {

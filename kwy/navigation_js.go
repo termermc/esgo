@@ -88,7 +88,11 @@ func newVisit(url, source, data js.Value) *visit {
 			return nil
 		}
 		if name := el.Call("getAttribute", "data-frame-target"); !name.IsNull() {
-			v.f = FrameNamed(name.String())
+			if name.String() == "" {
+				v.f = enclosing(el)
+			} else {
+				v.f = FrameNamed(name.String())
+			}
 			if v.f == nil {
 				return nil
 			}
@@ -205,7 +209,14 @@ func (v *visit) follow() (ok bool) {
 	if sends {
 		v.form.Set("$sending", true)
 		showUnsent(v.form, false)
-		defer v.form.Set("$sending", js.Undefined())
+		defer func() {
+			v.form.Set("$sending", js.Undefined())
+			if ok {
+				send(v.form, "sent")
+			} else {
+				send(v.form, "unsent")
+			}
+		}()
 	}
 	res, err := v.f.load(v.l)
 	if err == errReplaced {
@@ -230,6 +241,11 @@ func (v *visit) follow() (ok bool) {
 	}
 	if v.l.method != "GET" && res.status < 400 && exists(v.form) && v.form.Get("isConnected").Bool() {
 		v.form.Call("reset")
+	}
+	if sends && res.status >= 400 {
+		if el := v.form.Call("querySelector", "[aria-invalid=true]"); !el.IsNull() {
+			el.Call("focus")
+		}
 	}
 	if v.f.top && res.src != v.l.src {
 		v.redirected(res.src)

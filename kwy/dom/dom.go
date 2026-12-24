@@ -21,3 +21,6 @@ func (Element) SetValue(s string) { panic("dom: browser only") }
 func (Element) Checked() bool     { panic("dom: browser only") }
 func (Element) Focus()            { panic("dom: browser only") }
 func (Element) Select()           { panic("dom: browser only") }
+
+func (Element) ValidationMessage() string  { panic("dom: browser only") }
+func (Element) SetCustomValidity(s string) { panic("dom: browser only") }

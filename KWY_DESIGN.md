@@ -25,7 +25,7 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 | `kwy/dom` | Typed browser APIs that shared components can mention. |
 | `kwy/build` | Compiles islands and browser programs, and writes static pages. Apps call it from a small Go program, so there is no configuration format. |
 
-`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), and a site where things go wrong (`failures`).
+`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), and `forms`.
 
 ## Components
 
@@ -219,7 +219,7 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 
 **Decided.** Typed forms are a focus of Kwy. They must be ergonomic, and work fully without JavaScript.
 
-**Proposed**, and not built yet. Everything in this section is a first design to discuss.
+**Proposed**, except where marked otherwise. Package `kwy/form` has all of this apart from the open questions.
 
 ### Definition
 
@@ -246,11 +246,15 @@ func NewReview() *Review {
 
 - The Go compiler finds misspelled fields and wrong types.
 - It needs no reflection, struct tags, or generated code. Esgo has no `reflect`, and the same definition must work in a browser. A prototype of this shape gave the same results in Go and in JavaScript from esgo.
-- `Check` adds a rule in Go, such as `f.Text("name").Check(func(s string) error { … })`. Rules for several fields belong in the action. So do rules that need a database, because an island that uses the form has the code of `Check` too.
+- There are `Text`, `Password`, `Int`, `Float`, and `Bool`. `form.OneOf(f, "size", sizes)` is a choice between values of a string type, shown with `Select` or `Radio`. `form.Custom` has its own functions to decode and format a type. These two are functions because esgo has no generic methods.
+- `Value` is the zero value for an optional field that is empty. `Empty` tells the difference.
+- `Check` adds a rule in Go, such as `f.Text("name").Check(func(s string) error { … })`. It does not run for an empty field. Rules for several fields belong in the action. So do rules that need a database, because an island that uses the form has the code of `Check` too.
 
 ### Action
 
-`App.Form` adds a route for both `GET` and `POST`. The same action shows the form, handles it, and shows it again with its mistakes:
+**Decided.** One action for both `GET` and `POST` is the usual way. `App.Form` only calls `App.Get` and `App.Post` with it, so an app can also do that itself, or use a different action for each. Package `form` only uses public parts of Kwy, so an app can also have its own.
+
+The same action shows the form, handles it, and shows it again with its mistakes:
 
 ```go
 app.Form("/albums/{id}/reviews", func(c *Context) (Node, error) {
@@ -269,7 +273,8 @@ app.Form("/albums/{id}/reviews", func(c *Context) (Node, error) {
 })
 ```
 
-- If a form is shown after it was sent, the status is 422. The action does not set it.
+- `Submitted` and `Fail` set the status to 422 if something is wrong.
+- The form is sent to the URL of the action that called `Submitted`. If it is in a frame, the response is shown there. `f.SendTo(url)` is for forms that another action handles.
 - A redirect after success is needed so that reloading the page does not send the form again. Reporting an error if an action does neither would find mistakes early.
 - `f.Fail` is for a problem that is not about one field.
 - `f.Text.Set` sets the value that is there at first, such as for editing.
@@ -277,11 +282,11 @@ app.Form("/albums/{id}/reviews", func(c *Context) (Node, error) {
 
 ### Rendering
 
-Fields give attributes and text, and the app decides on the elements around them:
+**Decided.** Fields have separate parts, and the app decides on the elements around them:
 
 ```go
 func reviewForm(f *Review) Node {
-	return f.Form.Render(
+	return f.Render(
 		f.Text.Label("Review"),
 		f.Text.Textarea(Class("wide")),
 		f.Text.Problem(),
@@ -343,21 +348,21 @@ HTML has no way for a server to give a message to the browser's own validation. 
 - An island puts the browser's `validationMessage` in the same place, instead of the browser's popup. Other forms keep the popup, which needs no code.
 - What the server finds is not given to `setCustomValidity`. The browser would refuse to send the form until that field changes, but the reason may be gone, such as a name that is free again.
 - CSS has to style both `:user-invalid` and `[aria-invalid="true"]`. A field that is wrong according to the server does not match `:user-invalid` when the page loads.
-- The server's text for HTML's rules is only seen if a browser did not check them. Apps can replace the text of any rule. With JavaScript, that needs an island.
+- The server's text for HTML's rules is only seen if a browser did not check them. `form.Message(rule, text)` replaces it.
 
 A server can make the browser refuse a value by itself, with a `pattern` that excludes it and the reason as the `title`. In Chrome this blocks sending the same value again, without JavaScript. It is not used, because it has the same problem as above, only works for some inputs, and does not show anything until the form is sent again.
 
 ### Frames without JavaScript
 
-A form is often in a frame, such as the reviews of an album. Without JavaScript the whole page has to be loaded, but the form's URL is only that of the frame. Today `shop` has to check `Context.Framed` to redirect to the right place, and after a mistake the user only sees the reviews without their album.
+A form is often in a frame, such as the reviews of an album. Without JavaScript the whole page has to be loaded, but the form's URL is only that of the frame. Handled simply, the user would then only see the reviews without their album.
 
-`App.Form` and `App.Get` can say which page a frame is in:
+`App.Form`, `App.Get`, and `App.Post` can say which page a frame is in:
 
 ```go
 app.Form("/albums/{id}/reviews", s.reviews, Inside("/albums/{id}"))
 ```
 
-If a browser loads that URL as a page, the app shows `/albums/{id}`, with this response in its frame. A redirect to the frame's URL works in both cases, and `shop` needs no special code.
+The page's parameters must also be in the frame's pattern. If a browser loads that URL as a page, the app shows `/albums/{id}`, with this response in its frame. A redirect to the frame's URL works in both cases, and `shop` needs no special code.
 
 ### Sending
 
@@ -367,13 +372,27 @@ With JavaScript, the runtime does these things for each form, without an island:
 - If there is no response, everything typed, the address, the focus, and the scroll position stay, and the form's `Unsent(…)` appears, such as a message to try again. Forms are not sent again automatically, since the server may have received them. This is also so if a frame's action fails with a status of 500 or more.
 - After a mistake, only what is different on the page changes, so focus and scroll positions stay.
 
-Not built yet: an island can listen for a form being sent, as in Remix. The event has what was sent, and tells when it is finished. This allows showing a result before the server confirms it.
+A form gets a `sent` event once there is a response, and `unsent` if there is none. An island can use them, or `f.Sending()`, to show a result before the server has confirmed it.
 
 ### In islands
 
-Rules of the browser are enough for many forms. For more, an island uses the same definition. `f.Watch(h)` then checks a field once the user leaves it. The browser checks the rules that HTML has, and rules from `Check` run as Go in the browser. The server checks everything again.
+Rules of the browser are enough for many forms. For more, an island uses the same definition. `f.Watch(h.Update)` then checks a field once the user leaves it. The browser checks the rules that HTML has, and rules from `Check` run as Go in the browser. The server checks everything again.
 
-What the server found must also get to the island. `f.State()` is for its props, and has the values and problems, without secrets.
+What the server found must also get to the island. `f.State()` is for its props, and has the values and problems, without secrets. The island gives them to its own form:
+
+```go
+func Live(h *Handle[LiveProps]) Render {
+	f := NewContact()
+	f.Watch(h.Update)
+	return func() Node {
+		f.Restore(h.Props().Form)
+		return f.Render(…, If(f.Sending(), P(Text("Adding "+f.Name.Value()+"…"))))
+	}
+}
+```
+
+- Problems appear when the user leaves a field or tries to send the form, and go away as soon as they are solved. There are no popups.
+- What was typed after sending stays if the server found a problem. After success, the form is empty again.
 
 Input from before an island has started is not lost. See [Islands](#before-an-island-has-started).
 
@@ -381,8 +400,7 @@ Input from before an island has started is not lost. See [Islands](#before-an-is
 
 - **Open.** Files, their limits, and where they are kept. `form.File` cannot be the same in a browser and on a server.
 - **Open.** Lists of fields, such as the rows of an invoice.
-- **Open.** Translating the messages of built-in rules.
-- **Open.** Whether text is trimmed, and how an optional number that is empty differs from 0.
+- **Open.** Whether text is trimmed. Today it is not, since browsers also accept a required text that only has spaces.
 - **Open.** Rules that need a server while typing, such as whether a name is taken.
 - **Open.** Static pages. A file cannot handle a form, so exporting one that needs a server should be an error, unless its action is in the browser or on another server.
 
@@ -440,8 +458,8 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 **Decided**, apart from the place of typed forms, which is **Proposed**. They come right after what they depend on.
 
 1. Safe defaults, and input from before an island has started. **Built.**
-2. Containing errors, and what forms show while they are sent or if that fails. **Built**, apart from the events for islands, which come with typed forms.
-3. Typed forms, with `Inside` for frames.
+2. Containing errors, and what forms show while they are sent or if that fails. **Built.**
+3. Typed forms, with `Inside` for frames. **Built.**
 4. Shared state, and `Handle.Context`.
 5. Links that load early, announcing pages, random tests, and the helper for testing components.
 6. Typed server functions, after their design.
@@ -452,16 +470,15 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation | 10,000 |
+| Runtime: islands, frames, HTML diffing, navigation | 10,200 |
 | Fallback for browsers without the Navigation API, which only they load | 1,300 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server, without the fallback | 12,400 |
+| All of `friends`, which has no server, without the fallback | 12,600 |
 
 ## Known limits
 
 - esgo's bundler splits code by Go package. Islands in one package share a file with all of the package's components, so a large island should have its own package.
 - Only tested in Chrome.
-- A form in a frame needs its own code to work without JavaScript. See [Forms](#frames-without-javascript).
 - After a new version is deployed, islands that were not loaded yet may be missing from pages that are still open, until those load again.
 - `Head` does not change during navigation, apart from the title.
 - A page that the browser renders replaces HTML from a file completely, including its layout. State in the layout is lost there.

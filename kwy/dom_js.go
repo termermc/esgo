@@ -131,6 +131,15 @@ func (v values) get(name string) string {
 	return value.String()
 }
 
+func (v values) encode() string {
+	if v.v.IsUndefined() {
+		return ""
+	}
+	return v.v.Call("toString").String()
+}
+
+func escape(s string) string { return js.Global().Call("encodeURIComponent", s).String() }
+
 func parseQuery(query string) values {
 	return values{js.Global().Get("URLSearchParams").New(query)}
 }

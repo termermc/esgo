@@ -20,6 +20,7 @@ import (
 	"pkg.termer.net/kwy/build"
 	early "pkg.termer.net/kwy/examples/early/app"
 	failures "pkg.termer.net/kwy/examples/failures/app"
+	forms "pkg.termer.net/kwy/examples/forms/app"
 	mixed "pkg.termer.net/kwy/examples/mixed/app"
 	"pkg.termer.net/kwy/examples/shop/app"
 )
@@ -86,25 +87,55 @@ func TestFailures(t *testing.T) {
 	modes(t, func(t *testing.T, development bool) {
 		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/failures/..."}, Development: development})
 		runChrome(t, "failures", func(*testing.T) http.Handler {
-			site := failures.New().Handler(kwy.Options{Assets: assets})
-			var offline atomic.Bool
-			var gate sync.RWMutex
-			mux := http.NewServeMux()
-			mux.HandleFunc("GET /@offline", func(http.ResponseWriter, *http.Request) { offline.Store(true) })
-			mux.HandleFunc("GET /@online", func(http.ResponseWriter, *http.Request) { offline.Store(false) })
-			mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
-			mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				gate.RLock()
-				gate.RUnlock()
-				if offline.Load() {
-					panic(http.ErrAbortHandler) // closes the connection
-				}
-				site.ServeHTTP(w, r)
-			})
-			return mux
+			return unreliable(failures.New().Handler(kwy.Options{Assets: assets}))
 		})
 	})
+}
+
+func TestForms(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/forms/..."}, Development: development})
+		// The browser gets what its island uses, without what only a server checks.
+		all := ""
+		filepath.WalkDir(out, func(name string, d os.DirEntry, err error) error {
+			if strings.HasSuffix(name, ".js") {
+				data, _ := os.ReadFile(name)
+				all += string(data)
+			}
+			return err
+		})
+		if !strings.Contains(all, "No x, please.") {
+			t.Error("the rule of the island is missing")
+		}
+		for _, text := range []string{"Fill in this field", "That is no address", "Choose one of", "A code looks like"} {
+			if !development && strings.Contains(all, text) {
+				t.Errorf("the browser gets unused code with %q", text)
+			}
+		}
+		runChrome(t, "forms", func(*testing.T) http.Handler {
+			return unreliable(forms.New().Handler(kwy.Options{Assets: assets, Development: development}))
+		})
+	})
+}
+
+// unreliable lets tests delay a site, or make it fail.
+func unreliable(site http.Handler) http.Handler {
+	var offline atomic.Bool
+	var gate sync.RWMutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /@offline", func(http.ResponseWriter, *http.Request) { offline.Store(true) })
+	mux.HandleFunc("GET /@online", func(http.ResponseWriter, *http.Request) { offline.Store(false) })
+	mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
+	mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		gate.RLock()
+		gate.RUnlock()
+		if offline.Load() {
+			panic(http.ErrAbortHandler) // closes the connection
+		}
+		site.ServeHTTP(w, r)
+	})
+	return mux
 }
 
 func TestStatic(t *testing.T) {

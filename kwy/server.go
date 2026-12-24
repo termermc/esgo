@@ -106,7 +106,24 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		return
 	}
 	header.Add("Vary", requestHeader)
+	framed := c.Framed
+	outer := ""
+	if route, params := a.find(c.Method, c.Path); !framed && route != nil && route.inside != "" {
+		outer = route.page(params)
+		c.Framed = true
+	}
 	page := a.respond(c)
+	r := &renderer{app: a, assets: o.Assets, development: o.Development, c: c, ids: new(int)}
+	if outer != "" && c.redirect == "" {
+		inner := &inner{c: c, node: page}
+		r.inner = inner
+		c = &Context{Method: http.MethodGet, Path: outer, ctx: c.ctx, query: parseQuery(""), native: c.native}
+		page = a.respond(c)
+		if c.Status < 400 {
+			c.Status = inner.c.Status
+		}
+		r.c = c
+	}
 	if header.Get("Cache-Control") == "" {
 		if c.redirect != "" || c.Status >= 400 {
 			header.Set("Cache-Control", "no-store")
@@ -121,16 +138,18 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	}
 	header.Set("Content-Type", "text/html; charset=utf-8")
 	header.Set(runtimeHeader, o.Assets.path+o.Assets.runtime.File)
-	r := &renderer{app: a, assets: o.Assets, development: o.Development, c: c, ids: new(int)}
 	if req.Header.Get(requestHeader) != "" {
 		r.mode = partial
 	}
 	var text string
-	if c.Framed {
+	if framed {
 		r.write(page)
 		text = r.b.String()
 	} else {
 		text = r.page("ok", req.URL.RequestURI(), func() { r.write(a.layout(c, r.marked(page))) })
+	}
+	if r.inner != nil && !r.inner.shown {
+		r.problem(fmt.Errorf("%s has no frame for %s, although that is Inside it", c.Path, r.inner.c.Path))
 	}
 	if r.err != nil {
 		a.report(r.err)
@@ -162,7 +181,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 			return
 		}
 	}
-	if !c.Framed {
+	if !framed {
 		io.WriteString(w, pageEnd)
 	}
 }

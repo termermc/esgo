@@ -47,6 +47,7 @@ type renderer struct {
 	mode        mode
 	c           *Context // of the page or frame being rendered
 	depth       int
+	inner       *inner // or nil
 
 	b        strings.Builder
 	island   bool // inside an island, where handlers work
@@ -56,6 +57,13 @@ type renderer struct {
 	ids      *int
 	failed   bool  // a frame in it has an error
 	err      error // the first problem in development
+}
+
+// inner is the response for the frame of a page that was requested by the frame's URL.
+type inner struct {
+	c     *Context
+	node  Node
+	shown bool
 }
 
 // pending is a frame that is sent after the page.
@@ -268,7 +276,15 @@ func (r *renderer) frame(f *frameSpec) {
 		return
 	}
 	state := "ok"
+	src := f.src
+	own := false
+	if path, _ := split(f.src); r.inner != nil && !r.inner.shown && unescape(path) == unescape(r.inner.c.Path) {
+		own = true
+		r.inner.shown = true
+		src = r.inner.c.URL()
+	}
 	switch {
+	case own:
 	case f.load == Lazy:
 		state = "lazy"
 		r.lazy = append(r.lazy, f.src)
@@ -281,8 +297,13 @@ func (r *renderer) frame(f *frameSpec) {
 	}
 	*r.ids++
 	id := strconv.Itoa(*r.ids)
-	r.b.WriteString(mark("f", state, id, f.name, f.src))
-	if state == "ok" {
+	r.b.WriteString(mark("f", state, id, f.name, src))
+	if own {
+		c, inner, island := r.c, r.inner, r.island
+		r.c, r.island = inner.c, false
+		r.write(inner.node)
+		r.c, r.island = c, island
+	} else if state == "ok" {
 		r.content(r.sub(), f.src)
 	} else if f.fallback != nil {
 		r.write(*f.fallback)
