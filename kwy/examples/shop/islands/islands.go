@@ -11,7 +11,7 @@ import (
 )
 
 var counter = css.Class("counter", `
-	border: 3px solid var(--accent);
+	border: 1px solid var(--accent);
 	border-radius: 4px;
 	&:hover { background: #eee }
 `)
