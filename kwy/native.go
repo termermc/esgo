@@ -20,15 +20,45 @@ import (
 // Node is content to render: an element, text, a component, a frame, or a group
 // of nodes without an element of its own. Nodes never change after they are
 // created. The zero Node is nothing.
-type Node struct {
-	tag   string // empty for a group or component, or one of the constants
-	text  string
-	attrs []attr
+type Node struct{ *node }
+
+// node is what a Node points to, or nil for the zero Node. A pointer is cheap to copy into
+// a parent, and to use as an Item. Several parents can have the same one, so it must not
+// change after the function that created it has returned.
+type node struct {
+	tag  string // empty for a group or component, or one of the constants
+	text string
+	*content
+}
+
+// content is what text does not have. Much of a page is text, so this saves memory.
+type content struct {
+	attrs []*attr
 	kids  []Node
 	rare  *rare // or nil
 }
 
-// rare has what few nodes have. Nodes are copied into their parents, so they are small.
+// noContent is that of all text. It must not be changed.
+var noContent content
+
+// newNode returns a node that nothing else has. That of text or HTML cannot be changed.
+func newNode(tag, text string, kids []Node) Node {
+	if tag == textTag || tag == htmlTag {
+		return Node{&node{tag, text, &noContent}}
+	}
+	n := &struct { // one allocation instead of two
+		node
+		content
+	}{node{tag: tag, text: text}, content{kids: kids}}
+	n.node.content = &n.content
+	return Node{&n.node}
+}
+
+func newAttr(name, value string) Item { return &attr{name, value} }
+
+func (a *attr) add(to *Node) { meta.Push(&to.attrs, a) }
+
+// rare has what few nodes have, so that the others are small.
 type rare struct {
 	key       string
 	events    []event
@@ -39,7 +69,7 @@ type rare struct {
 }
 
 // extra returns the rare fields, to change them.
-func (n *Node) extra() *rare {
+func (n *content) extra() *rare {
 	if n.rare == nil {
 		n.rare = &rare{}
 	}
@@ -49,22 +79,23 @@ func (n *Node) extra() *rare {
 var noRare rare
 
 // getRare returns the rare fields, which must not be changed.
-func (n *Node) getRare() *rare {
+func (n *content) getRare() *rare {
 	if n.rare == nil {
 		return &noRare
 	}
 	return n.rare
 }
 
-// El returns an element.
+// El returns an element. It copies items, so that the caller can use the slice again, and
+// so that the compiler can put it on the stack.
 func El(tag string, items ...Item) Node {
-	n := Node{tag: tag}
+	n := newNode(tag, "", nil)
 	kids, attrs := 0, 0
 	for _, item := range items {
 		switch item.(type) {
 		case Node:
 			kids++
-		case attr:
+		case *attr:
 			attrs++
 		}
 	}
@@ -72,13 +103,13 @@ func El(tag string, items ...Item) Node {
 		n.kids = make([]Node, 0, kids)
 	}
 	if attrs > 0 {
-		n.attrs = make([]attr, 0, attrs)
+		n.attrs = make([]*attr, 0, attrs)
 	}
 	for _, item := range items {
 		switch item := item.(type) {
 		case Node:
 			n.kids = append(n.kids, item)
-		case attr:
+		case *attr:
 			n.attrs = append(n.attrs, item)
 		default:
 			item.add(&n)

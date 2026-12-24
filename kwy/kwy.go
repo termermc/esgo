@@ -71,8 +71,6 @@ func (n Node) add(to *Node) { meta.Push(&to.kids, n) }
 //js:ref
 type attr struct{ name, value string }
 
-func (a attr) add(to *Node) { meta.Push(&to.attrs, a) }
-
 //js:ref
 type event struct {
 	name string
@@ -118,7 +116,7 @@ func Component[P any](setup func(*Handle[P]) Render, props P, items ...Item) Nod
 //
 //js:readonly
 func newComponent[P any](setup func(*Handle[P]) Render, props *P) Node {
-	n := Node{}
+	n := newNode("", "", nil)
 	n.extra().component = &component{
 		setup: setup,
 		start: func(in *instance) {
@@ -213,7 +211,7 @@ func (f fallback) add(to *Node) {
 //
 //js:readonly
 func Frame(src string, items ...Item) Node {
-	n := Node{tag: frameTag}
+	n := newNode(frameTag, "", nil)
 	n.extra().frame = &frameSpec{src: src}
 	for _, item := range items {
 		item.add(&n)
@@ -236,12 +234,12 @@ func Fallback(n Node) Item { return fallback{n} }
 // name is the frame that the link or form is in.
 //
 //js:readonly
-func Target(name string) Item { return attr{"data-frame-target", name} }
+func Target(name string) Item { return newAttr("data-frame-target", name) }
 
 // Source makes a link with a Target load another URL than its href.
 //
 //js:readonly
-func Source(src string) Item { return attr{"data-frame-src", src} }
+func Source(src string) Item { return newAttr("data-frame-src", src) }
 
 // Unsent returns content of a form that is hidden, unless the form could not be sent.
 // This needs JavaScript; without it, the browser tells that itself.
@@ -259,7 +257,7 @@ func Unsent(items ...Item) Node {
 // need it, because the file is requested twice otherwise.
 //
 //js:readonly
-func FullLoad() Item { return attr{"data-full-load", ""} }
+func FullLoad() Item { return newAttr("data-full-load", "") }
 
 // Key identifies a node among its siblings, so that it keeps its state when their
 // order changes.
@@ -296,5 +294,5 @@ func Map[T any](s []T, f func(T) Node) Node {
 	for _, v := range s {
 		meta.Push(&kids, f(v))
 	}
-	return Node{kids: kids}
+	return newNode("", "", kids)
 }

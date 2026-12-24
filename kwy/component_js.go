@@ -31,6 +31,16 @@ type Node struct {
 	slot      *slot
 }
 
+// newNode returns a node that nothing else has.
+//
+//js:inline
+func newNode(tag, text string, kids []Node) Node { return Node{tag: tag, text: text, kids: kids} }
+
+//js:inline
+func newAttr(name, value string) Item { return attr{name, value} }
+
+func (a attr) add(to *Node) { meta.Push(&to.attrs, a) }
+
 // extra returns where the fields are that few nodes have. Outside of the browser, this is
 // not the node itself.
 //

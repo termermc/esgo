@@ -189,12 +189,15 @@ func isPlain(s string) bool {
 }
 
 func (r *renderer) writeAll(nodes []Node) {
-	for i := range nodes {
-		r.write(&nodes[i])
+	for _, n := range nodes {
+		r.write(n)
 	}
 }
 
-func (r *renderer) write(n *Node) {
+func (r *renderer) write(n Node) {
+	if n.node == nil {
+		return
+	}
 	if x := n.rare; x != nil {
 		switch {
 		case x.component != nil:
@@ -235,7 +238,7 @@ func (r *renderer) unsafe(html string) {
 	r.b.WriteString(endMark)
 }
 
-func (r *renderer) element(n *Node) {
+func (r *renderer) element(n Node) {
 	x := n.getRare()
 	if !validName(n.tag) {
 		r.problem(fmt.Errorf("%q is not a valid element name", n.tag))
@@ -281,6 +284,9 @@ func (r *renderer) element(n *Node) {
 	case "script", "style":
 		// Their content is not escaped, and cannot contain their end tag.
 		for _, kid := range n.kids {
+			if kid.node == nil {
+				continue
+			}
 			if strings.Contains(strings.ToLower(kid.text), "</"+n.tag) || strings.Contains(kid.text, "<!--") {
 				r.problem(fmt.Errorf("text in <%s> must not contain its end tag or <!--", n.tag))
 				continue
@@ -310,11 +316,21 @@ func (r *renderer) element(n *Node) {
 func selected(nodes []Node, value string) []Node {
 	out := slices.Clone(nodes)
 	for i, n := range out {
-		if n.tag == "option" && slices.Contains(n.attrs, attr{"value", value}) {
-			out[i].attrs = append(slices.Clone(n.attrs), attr{"selected", ""})
-		} else if n.tag == "optgroup" || n.tag == "" {
-			out[i].kids = selected(n.kids, value)
+		if n.node == nil {
+			continue
 		}
+		attrs, kids := n.attrs, n.kids
+		if n.tag == "option" && slices.ContainsFunc(n.attrs, func(a *attr) bool { return *a == attr{"value", value} }) {
+			attrs = append(slices.Clone(attrs), &attr{"selected", ""})
+		} else if n.tag == "optgroup" || n.tag == "" {
+			kids = selected(kids, value)
+		} else {
+			continue
+		}
+		// Others can have the same node.
+		change := newNode(n.tag, "", kids)
+		change.attrs, change.rare = attrs, n.rare
+		out[i] = change
 	}
 	return out
 }
@@ -329,19 +345,19 @@ func validName(s string) bool {
 	return s != ""
 }
 
-func (r *renderer) component(n *Node) {
+func (r *renderer) component(n Node) {
 	c := n.rare.component
-	in := &instance{children: Node{kids: n.kids}}
+	in := &instance{children: newNode("", "", n.kids)}
 	is := c.island
 	if is == nil || r.island {
-		content := r.render(c, in)
-		r.write(&content)
+		r.write(r.render(c, in))
 		return
 	}
 	var kids *slot
 	if len(n.kids) > 0 {
 		kids = &slot{kids: n.kids}
-		in.children = Node{rare: &rare{slot: kids}}
+		in.children = newNode("", "", nil)
+		in.children.extra().slot = kids
 	}
 	props, err := is.props()
 	if err != nil {
@@ -364,8 +380,7 @@ func (r *renderer) component(n *Node) {
 	r.b.Write(props)
 	r.b.WriteString("-->")
 	r.island = true
-	content := r.render(c, in)
-	r.write(&content)
+	r.write(r.render(c, in))
 	r.island = false
 	if kids != nil && !kids.used {
 		// The island may show them later.
@@ -456,12 +471,12 @@ func (r *renderer) frame(f *frameSpec) {
 	if own {
 		c, inner, island := r.c, r.inner, r.island
 		r.c, r.island = inner.c, false
-		r.write(&inner.node)
+		r.write(inner.node)
 		r.c, r.island = c, island
 	} else if sub != nil {
 		r.include(sub)
 	} else if f.fallback != nil {
-		r.write(f.fallback)
+		r.write(*f.fallback)
 	}
 	r.b.WriteString(endMark)
 	if state != "wait" {
@@ -523,15 +538,14 @@ func (r *renderer) contents(src string) {
 			r.b.Reset()
 			r.island = false
 			r.pending = nil
-			r.write(&n)
+			r.write(n)
 		}
 		r.failed = r.failed || r.c.Status >= 500
 		if r.mode == exporting && r.c.Status >= 400 && r.err == nil {
 			r.err = fmt.Errorf("the status of frame %s is %d", src, r.c.Status)
 		}
 	}()
-	n := r.load(src)
-	r.write(&n)
+	r.write(r.load(src))
 }
 
 // load runs the action for a frame, and sets r.c.
@@ -598,8 +612,7 @@ func (r *renderer) page(state, src string, write func()) {
 	r.writeAll(r.app.Head)
 	if len(r.c.Head) > 0 {
 		r.mark("p")
-		for i := range r.c.Head {
-			n := &r.c.Head[i]
+		for _, n := range r.c.Head {
 			if err := checkHead(n, false); err != nil {
 				r.problem(err)
 				continue
@@ -629,7 +642,10 @@ func (r *renderer) page(state, src string, write func()) {
 
 // checkHead returns an error if a node cannot be in Context.Head. A browser would end the
 // head at most elements, and what follows would be in the body.
-func checkHead(n *Node, noscript bool) error {
+func checkHead(n Node, noscript bool) error {
+	if n.node == nil {
+		return nil
+	}
 	x := n.getRare()
 	switch {
 	case x.component != nil || x.frame != nil || x.slot != nil || n.tag == textTag:
@@ -637,8 +653,8 @@ func checkHead(n *Node, noscript bool) error {
 	case n.tag == htmlTag:
 		return nil
 	case n.tag == "":
-		for i := range n.kids {
-			if err := checkHead(&n.kids[i], noscript); err != nil {
+		for _, kid := range n.kids {
+			if err := checkHead(kid, noscript); err != nil {
 				return err
 			}
 		}
@@ -648,7 +664,7 @@ func checkHead(n *Node, noscript bool) error {
 	case "title":
 		return errors.New("Context.Head cannot have a <title>; set Context.Title instead")
 	case "noscript":
-		return checkHead(&Node{kids: n.kids}, true)
+		return checkHead(newNode("", "", n.kids), true)
 	case "meta":
 		for _, a := range n.attrs {
 			if !noscript && strings.EqualFold(a.name, "http-equiv") && strings.EqualFold(a.value, "refresh") {
@@ -692,23 +708,24 @@ func (a *App) Export(assets *Assets, src string) (*Exported, error) {
 func (a *App) ExportShell(assets *Assets, loading Node) (string, error) {
 	c := &Context{ctx: context.Background()}
 	r := &renderer{b: newBuffer(), app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
-	r.page("load", "", func() { r.write(&loading) })
+	r.page("load", "", func() { r.write(loading) })
 	return r.b.String() + pageEnd, r.err
 }
 
 // layout writes the content of a page with the App's Layout around it.
 func (r *renderer) layout(page Node) {
-	n := r.app.layout(r.c, r.marked(page))
-	r.write(&n)
+	r.write(r.app.layout(r.c, r.marked(page)))
 }
 
 // marked returns the page's content with a mark around it, so that a frame can use
 // a whole page as its source.
 func (r *renderer) marked(page Node) Node {
-	return Node{rare: &rare{component: &component{start: func(in *instance) {
+	n := newNode("", "", nil)
+	n.extra().component = &component{start: func(in *instance) {
 		in.render = func() Node { return Node{} }
 		r.mark("c")
-		r.write(&page)
+		r.write(page)
 		r.b.WriteString(endMark)
-	}}}}
+	}}
+	return n
 }

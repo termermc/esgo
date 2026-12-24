@@ -62,3 +62,40 @@ func TestConcurrentPages(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Nodes are pointers, so using one again must not change it.
+func TestSharedNodes(t *testing.T) {
+	html := func(n Node) string {
+		r := &renderer{b: newBuffer(), app: &App{}}
+		r.write(n)
+		return r.b.String()
+	}
+	option := func(v string) Node { return El("option", Attr("value", v), Text(v)) }
+	options := Group(option("a"), Node{}, El("optgroup", option("b")))
+	pick := func(v string) string { return html(El("select", Attr("value", v), options)) }
+	const a, b = `<option value="a">`, `<option value="b">`
+	for range 2 {
+		if s := pick("a"); !strings.Contains(s, `<option value="a" selected="">`) || !strings.Contains(s, b) {
+			t.Error("wrong option: ", s)
+		}
+		if s := pick("b"); !strings.Contains(s, `<option value="b" selected="">`) || !strings.Contains(s, a) {
+			t.Error("wrong option: ", s)
+		}
+	}
+
+	items := []Item{ID("x"), Text("one")}
+	first := Div(items...)
+	items[0], items[1] = ID("y"), Text("two")
+	if s := html(Group(first, Div(items...), first)); s != `<div id="x">one</div><div id="y">two</div><div id="x">one</div>` {
+		t.Error("a node changed: ", s)
+	}
+
+	// The zero Node is nothing, wherever it is.
+	empty := El("script", Node{})
+	if s := html(Group(Node{}, empty, P(Node{}, If(false, Text("no"))))); s != "<script></script><p></p>" {
+		t.Error("wrong empty nodes: ", s)
+	}
+	if err := checkHead(Group(Node{}, empty), false); err != nil {
+		t.Error(err)
+	}
+}

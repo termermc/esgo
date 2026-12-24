@@ -8,12 +8,12 @@ import (
 // Group returns nodes without an element around them.
 //
 //js:readonly
-func Group(kids ...Node) Node { return Node{kids: kids} }
+func Group(kids ...Node) Node { return newNode("", "", kids) }
 
 // Text returns text. It is never treated as HTML.
 //
 //js:readonly
-func Text(s string) Node { return Node{tag: textTag, text: s} }
+func Text(s string) Node { return newNode(textTag, s, nil) }
 
 // UnsafeHTML returns HTML that is used as it is, such as the output of a Markdown
 // renderer. Kwy does not check it, so it must never contain what a user wrote, unless
@@ -24,7 +24,7 @@ func Text(s string) Node { return Node{tag: textTag, text: s} }
 // the HTML of a page that loads fully.
 //
 //js:readonly
-func UnsafeHTML(html string) Node { return Node{tag: htmlTag, text: html} }
+func UnsafeHTML(html string) Node { return newNode(htmlTag, html, nil) }
 
 var errMarks = errors.New("unsafe HTML must not contain comments that start with [ or ], so it was left out")
 
@@ -37,14 +37,14 @@ func hasMarks(html string) bool {
 // Attr returns an attribute.
 //
 //js:readonly
-func Attr(name, value string) Item { return attr{name, value} }
+func Attr(name, value string) Item { return newAttr(name, value) }
 
 // AttrIf returns an attribute without a value, such as disabled, if cond is true.
 //
 //js:readonly
 func AttrIf(name string, cond bool) Item {
 	if cond {
-		return attr{name, ""}
+		return newAttr(name, "")
 	}
 	return noItem{}
 }
@@ -61,14 +61,14 @@ func Class(names ...string) Item {
 		}
 		all += name
 	}
-	return attr{"class", all}
+	return newAttr("class", all)
 }
 
 //js:readonly
-func ID(id string) Item { return attr{"id", id} }
+func ID(id string) Item { return newAttr("id", id) }
 
 //js:readonly
-func Href(url string) Item { return attr{"href", url} }
+func Href(url string) Item { return newAttr("href", url) }
 
 //js:readonly
 func A(items ...Item) Node { return El("a", items...) }

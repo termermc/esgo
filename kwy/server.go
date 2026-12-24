@@ -279,7 +279,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		r.mode = partial
 	}
 	if framed {
-		r.write(&page)
+		r.write(page)
 		if urls := r.styleURLs(); urls != nil {
 			header.Set(stylesHeader, strings.Join(urls, " "))
 		}
