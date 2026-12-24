@@ -122,6 +122,23 @@ func TestDevelopmentChecks(t *testing.T) {
 	}
 }
 
+// TestLocked checks that locking a locked mutex panics instead of waiting.
+func TestLocked(t *testing.T) {
+	const locked, unlocked = "sync: already locked, and Lock cannot wait in JavaScript; use a channel to hold a lock while waiting\n", "sync: unlock of unlocked mutex\n"
+	want := "while waiting " + locked + "after ok\n1\nread " + locked + "write " + locked +
+		"write while reading " + locked + "read while reading ok\nread unlock " + unlocked + "write unlock " + unlocked + "unlock " + unlocked
+	res, err := Compile(Config{}, "./testdata/locked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeResult(t, dir, res)
+	got, err := exec.Command("node", filepath.Join(dir, res.Entries[0])).CombinedOutput()
+	if err != nil || string(got) != want {
+		t.Errorf("%v\n--- got\n%s--- want\n%s", err, got, want)
+	}
+}
+
 // TestDeterministic checks that compiling twice gives the same output.
 func TestDeterministic(t *testing.T) {
 	for _, dev := range []bool{false, true} {

@@ -59,6 +59,7 @@ type funcCtx struct {
 	state   *ir.Local // panic state, in a deferred function that recovers
 	jsArgs  *jsArgs
 	inline  bool
+	waits   map[ast.Node]string // what the function waits for
 	// rangeLoop is set for the body of a loop over an iterator function.
 	rangeLoop *rangeLoop
 }
@@ -534,6 +535,9 @@ func (l *lower) function(ctx *funcCtx, recv *ast.FieldList, typ *ast.FuncType, b
 		}
 	}
 	l.functionBody(ctx, block)
+	if len(ctx.waits) > 0 {
+		(&lockCheck{l, ctx.waits}).list(block.List, map[lockKey]*heldLock{})
+	}
 	f.Body = l.out
 	f.Async = ctx.facts.Async
 	return f
@@ -854,6 +858,10 @@ func (l *lower) markAsync(n ast.Node, callee string) {
 	if l.fn.sync {
 		l.errorf(n, "sync function %s calls async function %s", l.fn.name, callee)
 	}
+	if l.fn.waits == nil {
+		l.fn.waits = map[ast.Node]string{}
+	}
+	l.fn.waits[n] = callee
 	if !l.fn.facts.Async {
 		l.fn.facts.Async = true
 		l.changed = true

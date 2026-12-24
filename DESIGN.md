@@ -440,6 +440,14 @@ Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `err
 
 **Proposed.** JavaScript has one thread, so `sync.Pool`, `sync.Once`, and `sync/atomic` are plain values with the same methods.
 
+**Decided.** `sync.Mutex` and `sync.RWMutex` do not wait. `Lock` panics if the mutex is already locked.
+
+- Only one goroutine runs at a time, until it waits. A mutex can therefore only be locked already if some code waits while it holds it, and most code does not.
+- If `Lock` could wait, every function that uses a mutex would be async, and could not be called from sync code. Even locking a free mutex would let other code run, because `await` always does.
+- It is a compile error if a function clearly waits between locking and unlocking a mutex. This looks at one function at a time, and does not follow branches that could have unlocked it. The panic covers what it misses, such as a caller that holds the lock.
+- To hold a lock while waiting, use a channel with room for one value: `c.busy <- struct{}{}` locks, and `<-c.busy` unlocks. This also works in Go.
+- GopherJS's `nosync.Mutex` does the same, C# does not allow `await` in a `lock` statement, and Tokio recommends a mutex that is not async unless it must be held while waiting.
+
 **Proposed.** `//go:embed` puts one file in a `string` or `[]byte`. Several files and `embed.FS` are not supported.
 
 **Decided.** `fmt` is not supported. It depends on runtime type information, and is a classic cause of bloated WebAssembly builds, which esgo exists to avoid.

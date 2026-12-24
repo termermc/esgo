@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -295,4 +296,107 @@ func loads() bool {
 	_, async := v.(load2)
 	_, other := v.(interface{ Load() int })
 	return async && other
+}
+
+type cache struct {
+	mu   sync.Mutex
+	rw   sync.RWMutex
+	m    map[string]int
+	c    chan int
+	next *cache
+}
+
+func (c *cache) load() int { return <-c.c }
+
+func (c *cache) deferred() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m != nil {
+		time.Sleep(1) // want "time.Sleep waits while c.mu is locked; unlock it first, or use a channel with room for one value as the lock"
+	}
+	return c.load() // want "cache.load waits while c.mu is locked; unlock it first, or use a channel with room for one value as the lock"
+}
+
+func (c *cache) direct(cond bool) {
+	c.rw.RLock()
+	if cond {
+		c.rw.RUnlock()
+		time.Sleep(1)
+		return
+	}
+	c.c <- 1        // want "channel send waits while c.rw is locked; unlock it first, or use a channel with room for one value as the lock"
+	for range c.c { // want "channel receive waits while c.rw is locked; unlock it first, or use a channel with room for one value as the lock"
+	}
+	select { // want "select waits while c.rw is locked; unlock it first, or use a channel with room for one value as the lock"
+	case <-c.c:
+	case c.c <- 1:
+	}
+	c.rw.RUnlock()
+	time.Sleep(1)
+}
+
+func (c *cache) literal() {
+	defer func() {
+		c.mu.Unlock()
+	}()
+	func() {
+		c.next.mu.Lock()
+		defer func() { c.next.mu.Unlock() }()
+		<-c.c // want "channel receive waits while c.next.mu is locked; unlock it first, or use a channel with room for one value as the lock"
+	}()
+}
+
+// These do not wait while they hold the lock.
+
+func (c *cache) before() {
+	n := c.load()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m["a"] = n
+	go c.load()
+	go func() { time.Sleep(1) }()
+	select {
+	case <-c.c:
+	default:
+	}
+}
+
+func (c *cache) between(cond bool) {
+	c.mu.Lock()
+	for c.m == nil {
+		c.mu.Unlock()
+		time.Sleep(1)
+		c.mu.Lock()
+	}
+	c.mu.Unlock()
+	for {
+		c.mu.Lock()
+		if cond {
+			c.mu.Unlock()
+			break
+		}
+		c.mu.Unlock()
+		time.Sleep(1)
+	}
+	time.Sleep(1)
+}
+
+func (c *cache) maybe(cond bool) {
+	c.mu.Lock()
+	switch {
+	case cond:
+		c.mu.Unlock()
+	default:
+		c.mu.Unlock()
+	}
+	time.Sleep(1)
+	c.mu.Lock()
+	c.waitLocked()
+	c.mu.Unlock()
+}
+
+func (c *cache) waitLocked() {
+	c.mu.Unlock()
+	defer c.mu.Lock()
+	time.Sleep(1)
 }

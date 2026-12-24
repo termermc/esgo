@@ -1,6 +1,86 @@
 // Package sync is esgo's version of the standard library package.
 package sync
 
+type Locker interface {
+	Lock()
+	Unlock()
+}
+
+// Mutex does not wait, so that functions that use it need not be async. Only code that
+// waits while it holds the lock can cause a panic, since nothing else runs in between.
+type Mutex struct{ locked bool }
+
+func (m *Mutex) TryLock() bool {
+	free := !m.locked
+	m.locked = true
+	return free
+}
+
+func (m *Mutex) Lock() {
+	if !m.TryLock() {
+		panic(isLocked)
+	}
+}
+
+func (m *Mutex) Unlock() {
+	if !m.locked {
+		panic(notLocked)
+	}
+	m.locked = false
+}
+
+const (
+	isLocked  = "sync: already locked, and Lock cannot wait in JavaScript; use a channel to hold a lock while waiting"
+	notLocked = "sync: unlock of unlocked mutex"
+)
+
+// RWMutex does not wait either.
+type RWMutex struct {
+	readers int // or -1 if it is locked for writing
+}
+
+func (m *RWMutex) TryLock() bool {
+	if m.readers != 0 {
+		return false
+	}
+	m.readers = -1
+	return true
+}
+
+func (m *RWMutex) Lock() {
+	if !m.TryLock() {
+		panic(isLocked)
+	}
+}
+
+func (m *RWMutex) Unlock() {
+	if m.readers >= 0 {
+		panic(notLocked)
+	}
+	m.readers = 0
+}
+
+func (m *RWMutex) TryRLock() bool {
+	if m.readers < 0 {
+		return false
+	}
+	m.readers++
+	return true
+}
+
+func (m *RWMutex) RLock() {
+	if !m.TryRLock() {
+		panic(isLocked)
+	}
+}
+
+func (m *RWMutex) RUnlock() {
+	if m.readers <= 0 {
+		panic(notLocked)
+	}
+	m.readers--
+}
+
 type Once struct{ done bool }
 
 func (o *Once) Do(f func()) {
