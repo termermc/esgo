@@ -434,7 +434,9 @@ func Split(s, sep string) []string {
 - `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
 - Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, or `[]byte` yet.
 - `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
-- `errors.AsType` returns nil when it finds nothing, even if the type is a struct. `errors.As` is not supported.
+- `errors.AsType` works for every type that can be checked for. In a generic function that calls it with its own type parameter, that parameter must be a pointer to a struct.
+- `errors.As(err, &nf)` works for every type that can be checked for. The compiler passes two functions instead of the target, so that `nf` stays a normal variable: `errors.As(err, (e) => e instanceof notFound, (e) => { nf = e })`.
+- Neither calls `As` methods of errors, since those need a pointer to the target.
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
 - `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.

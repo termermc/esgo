@@ -111,6 +111,14 @@ func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) 
 		if v == nil || v.Kind() != constant.String || constant.StringVal(v) == "" {
 			return l.unsupported(call, displayName(l.src, fn)+" with a separator that is empty or not constant"), true
 		}
+	case "errors.AsType":
+		if x := l.errorsAsType(call); x != nil {
+			return x, true
+		}
+	case "errors.As":
+		if !l.src.std { // it calls itself with a function
+			return l.errorsAs(call, fn), true
+		}
 	case "encoding/json.Unmarshal":
 		return l.unmarshal(call), true
 	case "encoding/json.Marshal":
@@ -1368,6 +1376,95 @@ func (l *lower) jsFunc(e ast.Expr) ir.Expr {
 	l.fn, l.out = outer, outerOut
 	f.Async = ctx.facts.Async
 	return f
+}
+
+// asTarget returns x for errors.As(err, &x), or nil for other targets.
+func asTarget(call *ast.CallExpr) ast.Expr {
+	if len(call.Args) == 2 {
+		if u, ok := ast.Unparen(call.Args[1]).(*ast.UnaryExpr); ok && u.Op == token.AND {
+			return u.X
+		}
+	}
+	return nil
+}
+
+// errorsAs lowers errors.As, whose target can be a pointer to any type. esgo's version
+// gets two functions instead: one checks the type of an error, and one sets the target.
+func (l *lower) errorsAs(call *ast.CallExpr, fn *types.Func) ir.Expr {
+	if len(call.Args) != 2 {
+		return l.unsupported(call, "passing several results to errors.As")
+	}
+	t, isPtr := deref(l.info.TypeOf(call.Args[1]))
+	if !isPtr {
+		return l.unsupported(call.Args[1], "errors.As with a target that is not a pointer")
+	}
+	checked, e := &ir.Local{Name: "e"}, &ir.Local{Name: "e"}
+	test := l.typeTest(&ir.LocalRef{Local: checked}, t, call.Args[1])
+	value := l.unwrap(&ir.LocalRef{Local: e}, t)
+	if tp := typeParam(t); tp != nil {
+		if facts, i := l.tparamIndex(tp); facts != nil {
+			l.setInt(facts.Stores, i)
+		}
+	} else if l.copied(t) {
+		value = &ir.Copy{X: value, Type: t}
+	}
+	outer := l.out
+	l.out = nil
+	if x := asTarget(call); x != nil {
+		l.assignTo(x, value)
+	} else if ptr := l.expr(call.Args[1]); typeParam(t) != nil {
+		l.emit(&ir.SetPtr{Ptr: ptr, X: value, Boxed: l.boxFlag(t)})
+	} else if l.structType(t) != nil {
+		l.emit(&ir.Replace{Target: ptr, X: value})
+	} else {
+		l.emit(&ir.Assign{Op: "=", Target: l.deref(ptr, t), X: value})
+	}
+	set := l.out
+	l.out = outer
+	for _, s := range set {
+		// The target is evaluated for each error that matches, instead of once before.
+		pure := true
+		ir.Walk(s, func(n any) bool {
+			if x, ok := n.(ir.Expr); ok {
+				pure = pure && isPure(x)
+			}
+			return pure
+		})
+		if !pure {
+			return l.unsupported(call.Args[1], "errors.As with a target that calls a function; use a variable")
+		}
+	}
+	return &ir.Call{Fun: l.funcRef(fn), Args: []ir.Expr{
+		l.convert(call.Args[0], l.expr(call.Args[0]), fn.Signature().Params().At(0).Type()),
+		&ir.Func{Params: []*ir.Local{checked}, Body: []ir.Stmt{&ir.Return{X: test}}, OneLine: true},
+		&ir.Func{Params: []*ir.Local{e}, Body: set, OneLine: true},
+	}}
+}
+
+// errorsAsType lowers errors.AsType for types that its generic code cannot check for or
+// copy. It returns nil for others, which are pointers to structs and type parameters.
+func (l *lower) errorsAsType(call *ast.CallExpr) ir.Expr {
+	results, ok := l.info.TypeOf(call).(*types.Tuple)
+	if !ok {
+		return nil
+	}
+	t := results.At(0).Type()
+	if _, isPtr := deref(t); isPtr || typeParam(t) != nil {
+		return nil
+	}
+	checked, e := &ir.Local{Name: "e"}, &ir.Local{Name: "e"}
+	test := l.typeTest(&ir.LocalRef{Local: checked}, t, call)
+	value := l.unwrap(&ir.LocalRef{Local: e}, t)
+	if l.copied(t) {
+		value = &ir.Copy{X: value, Type: t}
+	}
+	as := l.sources["errors"].types.Scope().Lookup("asType").(*types.Func)
+	return &ir.Call{Fun: l.funcRef(as), Args: []ir.Expr{
+		l.convert(call.Args[0], l.expr(call.Args[0]), types.Universe.Lookup("error").Type()),
+		&ir.Func{Params: []*ir.Local{checked}, Body: []ir.Stmt{&ir.Return{X: test}}, OneLine: true},
+		&ir.Func{Params: []*ir.Local{e}, Body: []ir.Stmt{&ir.Return{X: value}}, OneLine: true},
+		l.zero(t, call),
+	}}
 }
 
 // unmarshal lowers json.Unmarshal, which needs a decoder for the target's type.

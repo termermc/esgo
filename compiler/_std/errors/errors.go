@@ -70,7 +70,7 @@ func Is(err, target error) bool {
 	return target == nil
 }
 
-// AsType returns nil if it finds nothing, even if E is a struct.
+// AsType is only used for pointers to structs. See asType.
 func AsType[E error](err error) (E, bool) {
 	for err != nil {
 		if e, ok := err.(E); ok {
@@ -87,4 +87,46 @@ func AsType[E error](err error) (E, bool) {
 		err = Unwrap(err)
 	}
 	return meta.As[E](js.Null()), false
+}
+
+// asType is what the compiler calls instead of AsType for other types. is reports
+// whether an error has the type, and get returns its value.
+func asType[E any](err error, is func(error) bool, get func(error) E, zero E) (E, bool) {
+	for err != nil {
+		if is(err) {
+			return get(err), true
+		}
+		if u, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, err := range u.Unwrap() {
+				if e, ok := asType(err, is, get, zero); ok {
+					return e, true
+				}
+			}
+			break
+		}
+		err = Unwrap(err)
+	}
+	return zero, false
+}
+
+// As gets two functions from the compiler, instead of the target. is reports whether an
+// error has the target's type, and set changes the target. As methods of errors are not
+// called.
+func As(err error, is func(error) bool, set func(error)) bool {
+	for err != nil {
+		if is(err) {
+			set(err)
+			return true
+		}
+		if u, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, err := range u.Unwrap() {
+				if As(err, is, set) {
+					return true
+				}
+			}
+			return false
+		}
+		err = Unwrap(err)
+	}
+	return false
 }

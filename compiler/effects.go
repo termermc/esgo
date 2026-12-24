@@ -553,6 +553,13 @@ func (l *lower) changesIn(fn ast.Node) []change {
 			switch l.builtinName(n) {
 			case "":
 				changes = append(changes, change{at: n.End(), path: slices.Clone(path), call: n})
+				if fn := calledFunc(l.info, n); fn != nil && funcKey(fn) == "errors.As" {
+					if x := asTarget(n); x != nil {
+						write(n.End(), x)
+					} else {
+						add(n.End(), effects{any: true})
+					}
+				}
 			case "copy", "clear":
 				if s, ok := core(l.info.TypeOf(n.Args[0])).(*types.Slice); ok {
 					if places := objectParts(s.Elem()); len(places) > 0 {

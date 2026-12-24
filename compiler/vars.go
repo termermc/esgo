@@ -262,6 +262,18 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 				a.noAddr[ast.Unparen(n.Args[0])] = true
 			case "encoding/json.Unmarshal":
 				a.noAddr[ast.Unparen(n.Args[len(n.Args)-1])] = true
+			case "errors.As":
+				// A nested function assigns the target. See errorsAs.
+				if x := asTarget(n); x != nil {
+					a.noAddr[ast.Unparen(n.Args[1])] = true
+					if v, direct := rootVar(a.info, x); v != nil && direct {
+						a.get(v).assigns++
+						a.get(v).captured = true
+						a.assign(v, nil)
+					} else if v != nil {
+						a.get(v).written = true
+					}
+				}
 			}
 		}
 	case *ast.SelectorExpr:

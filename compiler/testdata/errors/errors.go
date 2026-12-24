@@ -3,6 +3,7 @@ package errors
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -460,3 +461,32 @@ func (c *cache) deferredWait(wg *sync.WaitGroup) {
 	defer c.mu.Unlock()
 	defer wg.Wait() // want "sync.WaitGroup.Wait waits while c.mu is locked; unlock it first, or use a channel with room for one value as the lock"
 }
+
+type numberError int
+
+func (n numberError) Error() string { return "" }
+
+func targets(err error, target any) {
+	errors.As(err, target) // want "errors.As with a target that is not a pointer is not supported yet"
+	var g Getter
+	errors.As(err, &g)
+	var n numberError
+	errors.As(err, &n)
+	var pn *numberError
+	errors.As(err, &pn) // want "cannot check for type *numberError"
+}
+
+func asGeneric[E error](err error) bool {
+	_, ok := errors.AsType[E](err)
+	return ok
+}
+
+func asTypes(err error) {
+	asGeneric[*notFoundError](err)
+	asGeneric[numberError](err) // want "checking for numberError in a generic function is not supported yet"
+	errors.AsType[numberError](err)
+}
+
+type notFoundError struct{}
+
+func (e *notFoundError) Error() string { return "" }
