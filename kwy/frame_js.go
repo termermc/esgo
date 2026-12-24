@@ -5,6 +5,7 @@ package kwy
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"syscall/js"
@@ -58,7 +59,7 @@ func (f *FrameHandle) Reload() error { return f.Load(f.src) }
 // Load shows the content of another URL in the frame. The address bar does not
 // change.
 func (f *FrameHandle) Load(src string) error {
-	_, err := f.load(&load{method: "GET", src: src})
+	_, err := f.load(&load{method: http.MethodGet, src: src})
 	return err
 }
 
@@ -66,7 +67,7 @@ func (f *FrameHandle) Load(src string) error {
 func (f *FrameHandle) loadSoon(src string) {
 	go func() {
 		err := f.Load(src)
-		if err == nil || err == errReplaced {
+		if err == nil || errors.Is(err, errReplaced) {
 			return
 		}
 		if showFailed != nil && !f.loaded {
@@ -385,7 +386,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		"headers": meta.Object(map[string]string{requestHeader: kind}),
 		"signal":  abort.Get("signal"),
 	}
-	if l.method != "GET" {
+	if l.method != http.MethodGet {
 		options["body"] = l.body
 		if !l.multipart {
 			options["body"] = js.Global().Get("URLSearchParams").New(l.body)
@@ -400,7 +401,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 	out := &result{src: src, status: res.Get("status").Int(), html: true}
 	kindOf := res.Get("headers").Call("get", "Content-Type")
 	if kindOf.IsNull() || !strings.HasPrefix(kindOf.String(), "text/html") {
-		if f.top && l.method == "GET" {
+		if f.top && l.method == http.MethodGet {
 			openPage(src)
 			return nil, errReplaced
 		}
@@ -429,7 +430,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 			}
 		}
 		if mark.IsNull() {
-			if f.top && l.method == "GET" {
+			if f.top && l.method == http.MethodGet {
 				openPage(src) // it is not a page of this app
 				return nil, errReplaced
 			}
@@ -437,7 +438,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		}
 		out.first, out.last = mark.Get("nextSibling"), endOf(mark)
 	}
-	if exists(version) && version.String() != ownVersion() && l.method == "GET" && ctx.Err() == nil {
+	if exists(version) && version.String() != ownVersion() && l.method == http.MethodGet && ctx.Err() == nil {
 		// The app was updated, and new code cannot work with this page's.
 		if f.top {
 			openPage(src)

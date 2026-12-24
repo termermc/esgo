@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -50,7 +51,12 @@ type Options struct {
 	// Development shows mistakes and errors on the page, instead of only reporting
 	// them with App.OnError.
 	Development bool
+	// MaxForm is how many bytes a form can have, including its files. The default is
+	// 10 MB. Larger ones get the status 413.
+	MaxForm int64
 }
+
+const defaultMaxForm = 10 << 20
 
 // headers of requests from the browser part of Kwy, and of responses to them.
 const (
@@ -82,10 +88,26 @@ func (a *App) Handler(o Options) http.Handler {
 	})
 }
 
+// parseForm reads the form in the body of a request.
+func parseForm(req *http.Request) error {
+	// ParseMultipartForm would hide this error, so an incomplete form would look like
+	// one with empty fields. An error that is only about the URL's query does not matter,
+	// as for other requests.
+	if err := req.ParseForm(); err != nil {
+		if _, bad := url.ParseQuery(req.URL.RawQuery); bad == nil || err.Error() != bad.Error() {
+			return err
+		}
+	}
+	if err := req.ParseMultipartForm(32 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		return err
+	}
+	return nil
+}
+
 func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	c := &Context{
 		Method: req.Method, Path: req.URL.EscapedPath(), Framed: req.Header.Get(requestHeader) == "frame",
-		ctx: req.Context(), query: values{req.URL.Query()}, native: request{req, w.Header()},
+		ctx: req.Context(), query: values{req.URL.Query()}, rawQuery: req.URL.RawQuery, native: request{req, w.Header()},
 	}
 	header := w.Header()
 	switch req.Method {
@@ -93,8 +115,17 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		c.Method = http.MethodGet
 	case http.MethodGet:
 	case http.MethodPost:
-		if err := req.ParseMultipartForm(32 << 20); err != nil && err != http.ErrNotMultipart {
+		limit := o.MaxForm
+		if limit == 0 {
+			limit = defaultMaxForm
+		}
+		req.Body = http.MaxBytesReader(w, req.Body, limit)
+		if err := parseForm(req); err != nil {
 			header.Set("Cache-Control", "no-store")
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				http.Error(w, "the form is too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "invalid form", http.StatusBadRequest)
 			return
 		}
@@ -108,7 +139,13 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	header.Add("Vary", requestHeader)
 	framed := c.Framed
 	outer := ""
-	if route, params := a.find(c.Method, c.Path); !framed && route != nil && route.inside != "" {
+	route, params := a.find(c.Method, c.Path)
+	if route == nil {
+		if allowed := a.methods(c.Path); len(allowed) > 0 {
+			header.Set("Allow", strings.Replace(strings.Join(allowed, ", "), "GET", "GET, HEAD", 1))
+		}
+	}
+	if !framed && route != nil && route.inside != "" {
 		outer = route.page(params)
 		c.Framed = true
 	}
@@ -169,6 +206,9 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 		r.pending = r.pending[1:]
 		select {
 		case sub := <-p.done:
+			if sub.panicked != nil {
+				panic(sub.panicked) // net/http ends the connection
+			}
 			if sub.err != nil {
 				a.report(sub.err)
 				sub.b.Reset()

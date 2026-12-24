@@ -4,7 +4,9 @@ package kwy
 
 import (
 	"errors"
+	"net/http"
 	"syscall/js"
+	"time"
 
 	"pkg.termer.net/esgo/meta"
 	//js:dynamic
@@ -72,7 +74,7 @@ type visit struct {
 // source is a link, a form, or a button of a form, if there is one. data is a
 // FormData if the method is POST.
 func newVisit(url, source, data js.Value) *visit {
-	v := &visit{f: page, l: &load{method: "GET", src: pathOf(url)}, form: js.Null(), el: js.Null(), from: address()}
+	v := &visit{f: page, l: &load{method: http.MethodGet, src: pathOf(url)}, form: js.Null(), el: js.Null(), from: address()}
 	if exists(source) {
 		if owner := source.Get("form"); exists(owner) {
 			v.form = owner
@@ -102,7 +104,7 @@ func newVisit(url, source, data js.Value) *visit {
 		}
 	}
 	if exists(data) {
-		v.l.method = "POST"
+		v.l.method = http.MethodPost
 		v.l.body = data
 		v.l.multipart = exists(v.form) && v.form.Get("enctype").String() == "multipart/form-data"
 	}
@@ -111,7 +113,7 @@ func newVisit(url, source, data js.Value) *visit {
 
 // keepsAddress reports whether the visit is not a navigation for the user, because
 // it only changes a part of the page.
-func (v *visit) keepsAddress() bool { return !v.f.top && v.l.method == "POST" }
+func (v *visit) keepsAddress() bool { return !v.f.top && v.l.method == http.MethodPost }
 
 func address() string {
 	location := js.Global().Get("location")
@@ -174,12 +176,11 @@ func handleNavigation() {
 				focused := document().Get("activeElement")
 				if !v.follow() && v.failed {
 					// The browser moves the focus soon, but the user has to try again.
-					js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
+					time.AfterFunc(0, func() {
 						if exists(focused) && focused.Get("isConnected").Bool() {
 							focused.Call("focus", js.Global().Get("JSON").Call("parse", `{"preventScroll":true}`))
 						}
-						return nil
-					}))
+					})
 					panic("the page did not load") // or it would scroll to the top
 				}
 				return struct{}{}
@@ -205,7 +206,7 @@ func (v *visit) follow() (ok bool) {
 	if !v.el.IsNull() {
 		defer showPending(v.el)()
 	}
-	sends := v.l.method != "GET" && exists(v.form)
+	sends := v.l.method != http.MethodGet && exists(v.form)
 	if sends {
 		v.form.Set("$sending", true)
 		showUnsent(v.form, false)
@@ -219,12 +220,12 @@ func (v *visit) follow() (ok bool) {
 		}()
 	}
 	res, err := v.f.load(v.l)
-	if err == errReplaced {
+	if errors.Is(err, errReplaced) {
 		return false
 	}
 	if err != nil {
 		logError(err)
-		if v.f.top && v.l.method == "GET" {
+		if v.f.top && v.l.method == http.MethodGet {
 			openPage(v.l.src) // the browser explains the problem
 			return false
 		}
@@ -239,7 +240,7 @@ func (v *visit) follow() (ok bool) {
 		}
 		return false
 	}
-	if v.l.method != "GET" && res.status < 400 && exists(v.form) && v.form.Get("isConnected").Bool() {
+	if v.l.method != http.MethodGet && res.status < 400 && exists(v.form) && v.form.Get("isConnected").Bool() {
 		v.form.Call("reset")
 	}
 	if sends && res.status >= 400 {

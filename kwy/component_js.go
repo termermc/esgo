@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"syscall/js"
+	"time"
 
 	"pkg.termer.net/esgo/meta"
 	"pkg.termer.net/kwy/dom"
@@ -130,11 +131,10 @@ var (
 func (in *instance) loops() bool {
 	if !inTask {
 		inTask = true
-		js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
+		time.AfterFunc(0, func() {
 			inTask = false
 			task++
-			return nil
-		}))
+		})
 	}
 	if in.task != task {
 		in.task = task

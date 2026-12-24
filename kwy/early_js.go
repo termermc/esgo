@@ -4,6 +4,7 @@ package kwy
 
 import (
 	"syscall/js"
+	"time"
 )
 
 // Before an island has started, it is only HTML. This file keeps what the user does
@@ -102,12 +103,11 @@ func (is *IslandRoot) catchUp() {
 	is.clicks = nil
 	for _, el := range clicks {
 		// Each is a task of its own, so that the page changes between them.
-		js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
+		time.AfterFunc(0, func() {
 			if el.Get("isConnected").Bool() {
 				el.Call("click")
 			}
-			return nil
-		}))
+		})
 	}
 }
 

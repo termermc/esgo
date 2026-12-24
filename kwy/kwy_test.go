@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/iotest"
 
 	"pkg.termer.net/kwy/dom"
 )
@@ -320,4 +321,138 @@ func TestPanics(t *testing.T) {
 	if res := get(t, a.Handler(Options{Assets: testAssets(t), Development: true}), "/", nil); res.StatusCode != 500 {
 		t.Errorf("development: %d", res.StatusCode)
 	}
+}
+
+func TestPatterns(t *testing.T) {
+	for _, pattern := range []string{"/a/{x...}/b", "/{}", "/{...}", "/{x}/{x}", "/{x}/{x...}", "/a{x}", "/{x", "/{x}y", "/a/{$}", "a"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("no panic for %s", pattern)
+				}
+			}()
+			(&App{}).Get(pattern, nil)
+		}()
+	}
+	(&App{}).Get("/a/{x}/{y...}", nil)
+}
+
+func TestMethodNotAllowed(t *testing.T) {
+	a := &App{}
+	ok := func(c *Context) (Node, error) { return Text("ok"), nil }
+	a.Get("/get", ok)
+	a.Post("/post/{x}", ok)
+	h := a.Handler(Options{Assets: testAssets(t)})
+	for _, test := range []struct {
+		method, path string
+		status       int
+		allow        string
+	}{
+		{"POST", "/get", 405, "GET, HEAD"},
+		{"GET", "/post/1", 405, "POST"},
+		{"HEAD", "/get", 200, ""},
+		{"GET", "/none", 404, ""},
+		{"POST", "/none", 404, ""},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(test.method, test.path, nil))
+		if w.Code != test.status || w.Header().Get("Allow") != test.allow {
+			t.Errorf("%s %s: status %d, Allow %q", test.method, test.path, w.Code, w.Header().Get("Allow"))
+		}
+	}
+}
+
+func TestMaxForm(t *testing.T) {
+	a := &App{}
+	a.Post("/", func(c *Context) (Node, error) { return Text(c.Form("t")), nil })
+	urlencoded := func(n int) (string, string) {
+		return "application/x-www-form-urlencoded", "t=" + strings.Repeat("x", n)
+	}
+	multipart := func(n int) (string, string) {
+		return "multipart/form-data; boundary=B", "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n" + strings.Repeat("x", n) + "\r\n--B--\r\n"
+	}
+	for _, test := range []struct {
+		body   func(int) (string, string)
+		size   int
+		max    int64
+		status int
+	}{
+		{urlencoded, 100, 1000, 200},
+		{urlencoded, 1001, 1000, 413},
+		{multipart, 100, 1000, 200},
+		{multipart, 1001, 1000, 413},
+		{multipart, 9 << 20, 0, 200},
+		{multipart, 10 << 20, 0, 413},
+		{urlencoded, 11 << 20, 20 << 20, 200},
+	} {
+		kind, body := test.body(test.size)
+		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", kind)
+		w := httptest.NewRecorder()
+		a.Handler(Options{Assets: testAssets(t), MaxForm: test.max}).ServeHTTP(w, req)
+		if w.Code != test.status {
+			t.Errorf("%s with %d bytes, at most %d: status %d", kind, test.size, test.max, w.Code)
+		}
+		if req.MultipartForm != nil {
+			req.MultipartForm.RemoveAll()
+		}
+	}
+}
+
+func TestPanicKeepsError(t *testing.T) {
+	sentinel := errors.New("sentinel")
+	var got error
+	a := &App{OnError: func(err error) { got = err }}
+	a.Get("/", func(c *Context) (Node, error) { panic(sentinel) })
+	a.Handler(Options{Assets: testAssets(t)}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if !errors.Is(got, sentinel) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestURL(t *testing.T) {
+	var got []string
+	a := &App{}
+	a.Get("/", func(c *Context) (Node, error) { return Frame("/frame?z=1&a=2&b=x+y~*"), nil })
+	a.Get("/frame", func(c *Context) (Node, error) { got = append(got, c.URL()); return Node{}, nil })
+	h := a.Handler(Options{Assets: testAssets(t)})
+	for _, path := range []string{"/", "/frame?z=1&a=2&b=x+y~*"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+	}
+	if len(got) != 2 || got[0] != "/frame?z=1&a=2&b=x+y~*" || got[1] != got[0] {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestIncompleteForm(t *testing.T) {
+	called := false
+	a := &App{}
+	a.Post("/", func(c *Context) (Node, error) { called = true; return Text(c.Form("t")), nil })
+	h := a.Handler(Options{Assets: testAssets(t)})
+	post := func(path string, body io.Reader) int {
+		called = false
+		req := httptest.NewRequest("POST", path, body)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := post("/", io.MultiReader(strings.NewReader("t=1"), iotest.ErrReader(io.ErrUnexpectedEOF))); code != 400 || called {
+		t.Errorf("status %d, called %t", code, called)
+	}
+	if code := post("/?q=100%", strings.NewReader("t=1")); code != 200 || !called {
+		t.Errorf("with an invalid query: status %d, called %t", code, called)
+	}
+}
+
+func TestAbortInLateFrame(t *testing.T) {
+	a := &App{}
+	a.Get("/", func(c *Context) (Node, error) { return Frame("/late", Fallback(Text("wait"))), nil })
+	a.Get("/late", func(c *Context) (Node, error) { panic(http.ErrAbortHandler) })
+	defer func() {
+		if v := recover(); v != http.ErrAbortHandler {
+			t.Errorf("recovered %v", v)
+		}
+	}()
+	a.Handler(Options{Assets: testAssets(t)}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
 }

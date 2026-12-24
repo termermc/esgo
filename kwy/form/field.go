@@ -2,6 +2,7 @@ package form
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -152,12 +153,10 @@ type Choice[T ~string] struct {
 // OneOf adds a field that has one of several values. Other values are not valid.
 func (f *Form) OneOf[T ~string](name string, options []T, rules ...Rule) *Choice[T] {
 	return &Choice[T]{f.add(name, "text", func(s string) (T, error) {
-		for _, o := range options {
-			if string(o) == s {
-				return o, nil
-			}
+		if !slices.Contains(options, T(s)) {
+			return "", errChoice
 		}
-		return "", errChoice
+		return T(s), nil
 	}, func(v T) string { return string(v) }, rules), options}
 }
 

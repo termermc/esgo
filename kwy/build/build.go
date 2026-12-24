@@ -11,6 +11,8 @@ import (
 	"go/types"
 	"hash/fnv"
 	"io/fs"
+	"maps"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -316,12 +318,7 @@ func findIslands(dir string, patterns []string) ([]island, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	var out []island
-	for _, is := range found {
-		out = append(out, is)
-	}
-	slices.SortFunc(out, func(a, b island) int { return strings.Compare(a.name(), b.name()) })
-	return out, nil
+	return slices.SortedFunc(maps.Values(found), func(a, b island) int { return strings.Compare(a.name(), b.name()) }), nil
 }
 
 func object(info *types.Info, e ast.Expr) types.Object {
@@ -366,7 +363,7 @@ func Pages(out string, app *kwy.App, assets *kwy.Assets, paths ...string) error 
 		if page.Redirect != "" {
 			return fmt.Errorf("kwy: %s cannot be a static file, because it redirects to %s", src, page.Redirect)
 		}
-		if page.Status != 200 {
+		if page.Status != http.StatusOK {
 			return fmt.Errorf("kwy: the status of page %s is %d", src, page.Status)
 		}
 		if err := writeFile(name, page.HTML); err != nil {

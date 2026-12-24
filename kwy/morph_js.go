@@ -3,6 +3,7 @@
 package kwy
 
 import (
+	"slices"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
@@ -81,8 +82,7 @@ func morph(parent, n, end, next, nextEnd js.Value) {
 	}
 	at := end
 	// From the end, so that at is always a node that stays.
-	for i := len(news) - 1; i >= 0; i-- {
-		u := news[i]
+	for i, u := range slices.Backward(news) {
 		if old := matches[i]; old != nil {
 			change(old, u)
 			u = old

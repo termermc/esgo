@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"syscall/js"
+	"time"
 )
 
 // Island nodes that the browser renders are ordinary components.
@@ -100,19 +101,17 @@ func (is *IslandRoot) stop() {
 
 // begin loads the island's code when it is time.
 func (is *IslandRoot) begin() {
-	idle := js.Global().Get("requestIdleCallback")
 	switch When(is.when) {
 	case WhenVisible:
 		is.cancel = whenVisible(is.start, is.end, is.load)
 	case WhenIdle:
-		f := js.FuncOf(func(js.Value, []js.Value) any {
-			is.load()
-			return nil
-		})
-		if idle.IsUndefined() {
-			js.Global().Call("setTimeout", f, 200)
+		if js.Global().Get("requestIdleCallback").IsUndefined() {
+			time.AfterFunc(200*time.Millisecond, func() { is.load() })
 		} else {
-			js.Global().Call("requestIdleCallback", f)
+			js.Global().Call("requestIdleCallback", js.FuncOf(func(js.Value, []js.Value) any {
+				is.load()
+				return nil
+			}))
 		}
 	default:
 		is.load()

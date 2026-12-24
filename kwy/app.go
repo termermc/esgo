@@ -2,6 +2,7 @@ package kwy
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 )
@@ -44,17 +45,17 @@ type route struct {
 }
 
 // Get adds a route for pages and frames. A pattern is a path, in which {name}
-// matches one segment, and {name...} matches the rest of the path. If several
+// matches one segment, and {name...} at the end matches the rest of the path. If several
 // patterns match, the most specific one is used. A slash at the end of the path
 // makes no difference.
 func (a *App) Get(pattern string, f Action, options ...RouteOption) {
-	a.handle("GET", pattern, f, options)
+	a.handle(http.MethodGet, pattern, f, options)
 }
 
 // Post adds a route for forms with method="post". It should respond with
 // Redirect, or with content that shows what is wrong.
 func (a *App) Post(pattern string, f Action, options ...RouteOption) {
-	a.handle("POST", pattern, f, options)
+	a.handle(http.MethodPost, pattern, f, options)
 }
 
 // Form adds the same action with Get and with Post, which is all that it does. The
@@ -109,6 +110,7 @@ func (a *App) handle(method, pattern string, f Action, options []RouteOption) {
 		panic("kwy: a pattern must start with a slash: " + pattern)
 	}
 	r := &route{method: method, pattern: pattern, segments: segments(pattern), action: f}
+	r.check()
 	for _, o := range options {
 		o(r)
 	}
@@ -118,6 +120,34 @@ func (a *App) handle(method, pattern string, f Action, options []RouteOption) {
 		}
 	}
 	a.routes = append(a.routes, r)
+}
+
+// check panics if the pattern has a mistake that would make it match other paths than
+// it seems to. http.ServeMux does not accept these either.
+func (r *route) check() {
+	var names []string
+	for i, segment := range r.segments {
+		if !strings.Contains(segment, "{") {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")
+		if len(name) != len(segment)-2 {
+			panic("kwy: a parameter must be a whole segment, such as {name}, in " + r.pattern)
+		}
+		if rest, ok := strings.CutSuffix(name, "..."); ok {
+			if i < len(r.segments)-1 {
+				panic("kwy: " + segment + " must be at the end of " + r.pattern)
+			}
+			name = rest
+		}
+		if name == "" || strings.ContainsAny(name, "{}.$") {
+			panic("kwy: " + segment + " is not a valid parameter in " + r.pattern)
+		}
+		if slices.Contains(names, name) {
+			panic("kwy: " + r.pattern + " has two parameters with the name " + name)
+		}
+		names = append(names, name)
+	}
 }
 
 func segments(path string) []string {
@@ -208,6 +238,17 @@ func (a *App) find(method, path string) (best *route, params map[string]string) 
 	return best, params
 }
 
+// methods returns the methods that have a route for a path.
+func (a *App) methods(path string) []string {
+	var out []string
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if r, _ := a.find(method, path); r != nil {
+			out = append(out, method)
+		}
+	}
+	return out
+}
+
 // Context is a request for a page or frame.
 type Context struct {
 	// Method is GET or POST.
@@ -224,6 +265,7 @@ type Context struct {
 	ctx      context.Context
 	params   map[string]string
 	query    values
+	rawQuery string // the query as it was sent
 	form     values
 	redirect string
 	native   request
@@ -232,10 +274,10 @@ type Context struct {
 // Context is canceled when the content is no longer needed.
 func (c *Context) Context() context.Context { return c.ctx }
 
-// URL returns the path and query of the URL.
+// URL returns the path and query of the URL, as they were sent.
 func (c *Context) URL() string {
-	if q := c.query.encode(); q != "" {
-		return c.Path + "?" + q
+	if c.rawQuery != "" {
+		return c.Path + "?" + c.rawQuery
 	}
 	return c.Path
 }
@@ -265,11 +307,14 @@ func (a *App) respond(c *Context) (n Node) {
 	r, params := a.find(c.Method, c.Path)
 	c.params = params
 	action := a.NotFound
-	c.Status = 200
+	c.Status = http.StatusOK
 	if r != nil {
 		action = r.action
+	} else if len(a.methods(c.Path)) > 0 {
+		c.Status = http.StatusMethodNotAllowed
+		return H1(Text("Method not allowed"))
 	} else {
-		c.Status = 404
+		c.Status = http.StatusNotFound
 		if action == nil {
 			return H1(Text("Not found"))
 		}
@@ -283,7 +328,7 @@ func (a *App) respond(c *Context) (n Node) {
 
 func (a *App) failed(c *Context, err error) Node {
 	c.redirect = ""
-	c.Status = 500
+	c.Status = http.StatusInternalServerError
 	a.report(err)
 	if a.Failed != nil {
 		return a.Failed(c, err)

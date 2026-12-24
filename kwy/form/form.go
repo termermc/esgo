@@ -15,6 +15,7 @@ package form
 
 import (
 	"net/http"
+	"slices"
 
 	"pkg.termer.net/kwy"
 )
@@ -112,12 +113,8 @@ func (f *Form) Problem(items ...kwy.Item) kwy.Node {
 
 // firstInvalid reports whether c is the first field with a problem.
 func (f *Form) firstInvalid(c *control) bool {
-	for _, other := range f.controls {
-		if other.problem != "" {
-			return other == c
-		}
-	}
-	return false
+	i := slices.IndexFunc(f.controls, func(c *control) bool { return c.problem != "" })
+	return i >= 0 && f.controls[i] == c
 }
 
 // Any is a field of any type, for components that show all kinds of them.

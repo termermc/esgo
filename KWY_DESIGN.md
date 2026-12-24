@@ -196,6 +196,10 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 - **Decided.** The fallback is a separate file, which only browsers that need it load. Until it is there, or if it does not load, links and forms load pages fully.
 - The fallback handles `click`, `submit`, and `popstate` events, and changes the address with the History API. It restores scroll positions and focus itself, but cannot show the browser's loading indicator. It is also used if events have no `sourceElement`, since `Target` and `FullLoad` need it.
 - The handler rejects forms from other sites, using `http.CrossOriginProtection`.
+- The handler rejects forms that are larger than `Options.MaxForm`, with the status 413. The default is 10 MB, including files.
+- A path that only has a route for another method gets the status 405 and an `Allow` header, and not `NotFound`.
+- Patterns are like those of `http.ServeMux`, and mistakes in them panic in the same way. Unlike there, two patterns may match the same path without one being more specific. The one that is more specific in the first segment that differs is used.
+- `Context.URL` has the query as it was sent, so it is the same on a server and in a browser.
 - A page that has a mistake or a failed frame cannot be exported.
 
 ### Safe defaults

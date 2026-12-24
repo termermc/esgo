@@ -2,10 +2,13 @@
 
 package kwy
 
-import "syscall/js"
+import (
+	"syscall/js"
+	"time"
+)
 
-// slowAfter is after how many milliseconds something that loads is slow.
-const slowAfter = 400
+// slowAfter is after how long something that loads is slow.
+const slowAfter = 400 * time.Millisecond
 
 // showPending marks an element while something loads for it, so that CSS can show
 // that. An element can have several loads at once.
@@ -20,12 +23,9 @@ func showPending(el js.Value) (done func()) {
 	}
 	count(1)
 	el.Call("setAttribute", "data-pending", "")
-	timer := js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
-		el.Call("setAttribute", "data-slow", "")
-		return nil
-	}), slowAfter)
+	timer := time.AfterFunc(slowAfter, func() { el.Call("setAttribute", "data-slow", "") })
 	return func() {
-		js.Global().Call("clearTimeout", timer)
+		timer.Stop()
 		if count(-1) == 0 {
 			el.Call("removeAttribute", "data-pending")
 			el.Call("removeAttribute", "data-slow")

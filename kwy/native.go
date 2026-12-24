@@ -86,8 +86,6 @@ type values struct{ v url.Values }
 
 func (v values) get(name string) string { return v.v.Get(name) }
 
-func (v values) encode() string { return v.v.Encode() }
-
 func escape(s string) string { return url.PathEscape(s) }
 
 func parseQuery(query string) values {
@@ -108,6 +106,9 @@ func logError(err error) { log.Print("kwy: ", err) }
 func panicked(v any) error {
 	if v == http.ErrAbortHandler {
 		panic(v)
+	}
+	if err, ok := v.(error); ok {
+		return fmt.Errorf("panic: %w\n%s", err, debug.Stack())
 	}
 	return fmt.Errorf("panic: %v\n%s", v, debug.Stack())
 }

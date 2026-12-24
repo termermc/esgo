@@ -4,6 +4,7 @@ package kwy
 
 import (
 	"context"
+	"net/http"
 	"syscall/js"
 )
 
@@ -87,11 +88,11 @@ func Run(app *App) {
 			if r == nil && !whole {
 				return nil
 			}
-			if r != nil && r.inside != "" && f.top && method == "GET" {
+			if r != nil && r.inside != "" && f.top && method == http.MethodGet {
 				// The page's frame loads the content.
 				path, query = r.page(params), ""
 			}
-			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, query: parseQuery(query), form: values{form}}
+			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, query: parseQuery(query), rawQuery: query, form: values{form}}
 			n := app.respond(c)
 			if c.redirect == "" {
 				if f.top {
@@ -103,9 +104,9 @@ func Run(app *App) {
 				}
 				return &result{src: src, status: c.Status, title: title, node: n}
 			}
-			src, method, form = c.redirect, "GET", js.Undefined()
+			src, method, form = c.redirect, http.MethodGet, js.Undefined()
 		}
-		return &result{src: src, status: 500, node: app.failed(&Context{Path: src, ctx: ctx}, errRedirects)}
+		return &result{src: src, status: http.StatusInternalServerError, node: app.failed(&Context{Path: src, ctx: ctx}, errRedirects)}
 	}
 	Start()
 }

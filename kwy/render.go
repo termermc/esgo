@@ -57,6 +57,7 @@ type renderer struct {
 	ids      *int
 	failed   bool  // a frame in it has an error
 	err      error // the first problem in development
+	panicked any   // what a frame in a goroutine panicked with, if contents did not handle it
 }
 
 // inner is the response for the frame of a page that was requested by the frame's URL.
@@ -318,8 +319,11 @@ func (r *renderer) frame(f *frameSpec) {
 	sub.ids = new(int)
 	*sub.ids = *r.ids * 1000 // it runs at the same time, so it needs its own IDs
 	go func() {
+		defer func() {
+			sub.panicked = recover() // it would stop the server here
+			p.done <- sub
+		}()
 		sub.contents(f.src)
-		p.done <- sub
 	}()
 }
 
@@ -374,7 +378,7 @@ func (r *renderer) load(src string) Node {
 	ctx := r.c.ctx
 	for range 10 {
 		path, query := split(src)
-		r.c = &Context{Method: "GET", Path: path, Framed: true, ctx: ctx, query: parseQuery(query), native: native}
+		r.c = &Context{Method: http.MethodGet, Path: path, Framed: true, ctx: ctx, query: parseQuery(query), rawQuery: query, native: native}
 		n := r.app.respond(r.c)
 		if r.c.redirect == "" {
 			return n
@@ -431,7 +435,7 @@ type Exported struct {
 // Export renders a page as a static file. Package build uses it.
 func (a *App) Export(assets *Assets, src string) (*Exported, error) {
 	path, query := split(src)
-	c := &Context{Method: "GET", Path: path, ctx: context.Background(), query: parseQuery(query), native: request{header: http.Header{}}}
+	c := &Context{Method: http.MethodGet, Path: path, ctx: context.Background(), query: parseQuery(query), rawQuery: query, native: request{header: http.Header{}}}
 	r := &renderer{app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
 	page := a.respond(c)
 	if c.redirect != "" {
