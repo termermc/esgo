@@ -140,6 +140,8 @@ type result struct {
 	hash        string // the fragment of a redirect
 	status      int
 	title       string
+	head        []Node   // see Context.Head
+	headMark    js.Value // the same in HTML, or null
 	node        Node
 	html        bool
 	whole       bool       // it is for the page, and not for the frame that requested it
@@ -248,8 +250,11 @@ func (f *FrameHandle) show(res *result) {
 	f.status = res.status
 	f.loaded = res.status < 500
 	f.sent = res.sent
-	if f.top && res.title != "" {
-		document().Set("title", res.title)
+	if f.top {
+		if res.title != "" {
+			document().Set("title", res.title)
+		}
+		res.showHead()
 	}
 	if res.html {
 		if res.status >= 500 && !f.top {
@@ -259,6 +264,49 @@ func (f *FrameHandle) show(res *result) {
 	} else {
 		f.showNode(res.node)
 	}
+}
+
+// pageHead has the nodes of Context.Head if a route in the browser made them.
+var pageHead *mounted
+
+// headMark returns the start of what the head of a document has only for its page, or null.
+func headMark(doc js.Value) js.Value {
+	n := doc.Get("head").Get("firstChild")
+	for !n.IsNull() && !marked(n, "p") {
+		n = n.Get("nextSibling")
+	}
+	return n
+}
+
+// showHead replaces what the head has for the page that was there before.
+func (res *result) showHead() {
+	start := headMark(document())
+	if start.IsNull() {
+		if len(res.head) == 0 && !exists(res.headMark) {
+			return
+		}
+		start = newComment("[p")
+		document().Get("head").Call("append", start, newComment("]"))
+	}
+	end := endOf(start)
+	if !res.html {
+		if pageHead == nil {
+			removeBetween(start, end)
+			pageHead = &mounted{region: &region{start: start, end: end, frame: page}, el: js.Null(), last: js.Null()}
+		}
+		pageHead.region.place(false).kids(pageHead, res.head)
+		return
+	}
+	if pageHead != nil {
+		pageHead.stop()
+		pageHead = nil
+		removeBetween(start, end)
+	}
+	first, last := js.Null(), js.Null()
+	if exists(res.headMark) {
+		first, last = res.headMark.Get("nextSibling"), endOf(res.headMark)
+	}
+	morph(document().Get("head"), start.Get("nextSibling"), end, first, last)
 }
 
 func (f *FrameHandle) showNode(n Node) {
@@ -559,6 +607,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		doc := js.Global().Get("DOMParser").New().Call("parseFromString", text, "text/html")
 		disableNoscript(doc)
 		out.title = doc.Get("title").String()
+		out.headMark = headMark(doc)
 		if gotPage != nil && top {
 			gotPage(doc)
 		}

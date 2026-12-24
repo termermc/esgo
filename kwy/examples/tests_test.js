@@ -214,6 +214,7 @@ const tests = {
   },
 
   async posts() {
+    const description = () => all("head meta[name=description]").map((el) => el.content).join()
     const running = () => until("the runtime started", () => {
       const walker = doc().createTreeWalker(doc().body, 128)
       return walker.nextNode().$part
@@ -265,6 +266,29 @@ const tests = {
     $("#loop").click()
     await until("a loop ends", () => errors.some((e) => e.includes("too many redirects")))
     errors.length = 0
+
+    // What the head has for one page.
+    await home()
+    const others = $("head").querySelectorAll("script, meta").length
+    check("nothing for this page", description() === "" && doc().title === "Posts")
+    $("#to-post").click()
+    await until("a link changes the head", () => description() === "A post" && $("link[rel=canonical]").getAttribute("href") === "/post" && doc().title === "Post")
+    check("without a refresh", all("head noscript").length === 1 && !$("meta[http-equiv]"))
+    send("#new")
+    await until("the form is sent", () => win().location.hash === "#c-7")
+    check("without copies", description() === "A post" && all("link[rel=canonical]").length === 1)
+    win().history.go(old ? -1 : -2) // only the Navigation API adds an entry for a form that goes to its own page
+    await until("it goes away", () => text("h1") === "Home" && description() === "" && !$("link[rel=canonical]") && !$("head noscript"))
+    check("and the rest stays", $("head").querySelectorAll("script, meta").length === others && sameDocument())
+    await open("/post")
+    check("also in HTML", description() === "A post")
+    await running()
+    const link = doc().createElement("a")
+    link.href = "/upload"
+    doc().body.append(link)
+    link.click()
+    await until("from one page to another", () => text("h1") === "Upload" && description() === "An upload" && !$("link[rel=canonical]"))
+    await until("with its frame", () => $("#frame")) // or opening the next page would interrupt it
 
     // The content of <noscript> does nothing, however it got here.
     const files = (id) => new (win().FormData)($(id)).getAll("file").join()
@@ -673,14 +697,18 @@ const tests = {
     await until("the frame gets its content from a route in the page", () => text("#visits") === "Visit 1")
     all("header a")[1].click()
     await until("page from a file", () => text("h1") === "About" && path() === "/about/")
+    const description = () => all("meta[name=description]").map((el) => el.content).join()
+    check("with its head", description() === "About")
     await until("its island works", () => { button("Toggle").click(); return $("[aria-pressed=true]") })
     all("header a")[2].click()
     await until("page from a route", () => text("h1") === "Account" && path() === "/account")
+    check("with its own head", description() === "Account")
     button("Toggle").click()
     await until("its component works", () => $("[aria-pressed=true]"))
     check("one layout", all("header").length === 1)
     all("header a")[0].click()
     await until("back to a file", () => text("h1") === "Home" && text("#visits") === "Visit 2")
+    check("without a head", description() === "")
 
     // Routes in the browser that redirect to files.
     const go = (url) => {

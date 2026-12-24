@@ -5,7 +5,13 @@ import { connect } from "./client.js"
 const run = performance.getEntriesByType("navigation")[0]?.serverTiming?.find((t) => t.name === "app")?.description
 
 /** The elements in a head that a server may change, apart from the title and what Kwy changes. */
-const headOf = (doc) => [...doc.head.querySelectorAll("style, meta, link:not([rel=modulepreload], [data-sheet])")]
+const headOf = (doc) => {
+  let own = false // between the marks of what is only for this page
+  return [...doc.head.childNodes].filter((n) => {
+    if (n.nodeType === 8) own = n.data === "[p" || (own && n.data !== "]")
+    return !own && n.nodeType === 1 && n.matches("style, meta, link:not([rel=modulepreload], [data-sheet])")
+  })
+}
 
 /** The HTML of elements, before restyle changed them. */
 const original = new WeakMap()

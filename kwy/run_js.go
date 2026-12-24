@@ -153,7 +153,7 @@ func Run(create func() *App) {
 				if title == "" {
 					title = app.Title
 				}
-				return &result{src: src, hash: hash, status: c.Status, title: title, node: n, whole: c.whole, sent: method != http.MethodGet}
+				return &result{src: src, hash: hash, status: c.Status, title: title, head: c.Head, node: n, whole: c.whole, sent: method != http.MethodGet}
 			}
 			src, hash = cutHash(c.redirect, hash)
 			method, form = http.MethodGet, js.Undefined()

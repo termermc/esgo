@@ -259,6 +259,11 @@ type Context struct {
 	Path string
 	// Title is the title of the page. An action can change it.
 	Title string
+	// Head has elements for the head of this page, after those of App.Head. An action or the
+	// layout can add some: meta, link, style, script, and noscript. They are replaced when
+	// the user goes to another page. For styles, package css is better, because pages wait
+	// for its sheets. For a frame, this does nothing.
+	Head []Node
 	// Status is the HTTP status of the response. An action can change it. With 204,
 	// what is on the page stays, and so does what was typed into a form that was sent.
 	// 205 is the same, but empties the form.
@@ -343,6 +348,7 @@ func (a *App) respond(c *Context) (n Node) {
 func (a *App) failed(c *Context, err error) Node {
 	c.redirect = ""
 	c.whole = false
+	c.Head = nil
 	c.Status = http.StatusInternalServerError
 	a.report(err)
 	if a.Failed != nil {

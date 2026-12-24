@@ -403,6 +403,39 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestHead(t *testing.T) {
+	var head []Node
+	a := &App{OnError: func(error) {}, Head: []Node{El("meta", Attr("name", "all"))}}
+	a.Get("/", func(c *Context) (Node, error) { c.Head = head; return Text("page"), nil })
+	a.Get("/fails", func(c *Context) (Node, error) { c.Head = head; return Node{}, errors.New("no") })
+	refresh := El("meta", Attr("http-equiv", "Refresh"), Attr("content", "3"))
+	for _, development := range []bool{false, true} {
+		h := a.Handler(Options{Assets: testAssets(t), Development: development})
+		head = nil
+		if got := body(get(t, h, "/", nil)); strings.Contains(got, "<!--[p") {
+			t.Errorf("marks without elements: %s", got)
+		}
+		head = []Node{Group(El("meta", Attr("name", "own")), Node{}), El("noscript", refresh), El("script", Attr("type", "application/ld+json"), Text(`{"a":1}`))}
+		want := `<meta name="all"><!--[p--><meta name="own"><noscript><meta http-equiv="Refresh" content="3"></noscript><script type="application/ld+json">{"a":1}</script><!--]-->`
+		if got := body(get(t, h, "/", nil)); !strings.Contains(got, want) {
+			t.Errorf("got %s", got)
+		}
+		if got := body(get(t, h, "/fails", nil)); strings.Contains(got, "own") {
+			t.Errorf("the page of an error has the head: %s", got)
+		}
+		if got := body(get(t, h, "/", func(r *http.Request) { r.Header.Set(requestHeader, "frame") })); got != "page" {
+			t.Errorf("frame: %s", got)
+		}
+		for _, n := range []Node{refresh, Text("x"), El("title", Text("x")), Div(), Group(El("noscript", Img())), Frame("/"), Component(box, boxProps{})} {
+			head = []Node{n}
+			res := get(t, h, "/", nil)
+			if got := body(res); (res.StatusCode == 500) != development || !development && !strings.Contains(got, "<!--[p--><!--]-->") {
+				t.Errorf("%v: status %d, %s", n.tag, res.StatusCode, got)
+			}
+		}
+	}
+}
+
 func TestTrustedOrigins(t *testing.T) {
 	a := &App{}
 	a.Post("/", func(c *Context) (Node, error) { return Text("sent"), nil })

@@ -24,6 +24,7 @@ import (
 //	<!--[s-->                        children of an island
 //	<!--[c-->                        a page's content, inside the layout
 //	<!--[h-->                        UnsafeHTML in an island
+//	<!--[p-->                        what the head has only for this page
 //
 // STATE is ok if the content is there, wait if a template with the ID follows,
 // load if the browser must load it, and lazy if it must do so once visible. If the
@@ -499,6 +500,17 @@ func (r *renderer) page(state, src string, write func()) string {
 	for _, n := range r.app.Head {
 		r.write(n)
 	}
+	if len(r.c.Head) > 0 {
+		r.b.WriteString(mark("p"))
+		for _, n := range r.c.Head {
+			if err := checkHead(n, false); err != nil {
+				r.problem(err)
+				continue
+			}
+			r.write(n)
+		}
+		r.b.WriteString(endMark)
+	}
 	// The runtime must be the same for all pages, or navigation loads the page fully.
 	r.preload(r.assets.runtime)
 	for _, path := range r.preloads {
@@ -514,6 +526,40 @@ func (r *renderer) page(state, src string, write func()) string {
 	r.b.WriteString(`<script type="module" async data-app` + later + ` src="` + html.EscapeString(r.assets.path+r.assets.runtime.File) + `"></script></head><body>`)
 	r.b.WriteString(mark("f", state, id, "", src) + body + endMark + "<template data-end></template>")
 	return r.b.String()
+}
+
+// checkHead returns an error if a node cannot be in Context.Head. A browser would end the
+// head at most elements, and what follows would be in the body.
+func checkHead(n Node, noscript bool) error {
+	switch {
+	case n.component != nil || n.frame != nil || n.slot != nil || n.tag == textTag:
+		return errors.New("Context.Head can only have elements")
+	case n.tag == htmlTag:
+		return nil
+	case n.tag == "":
+		for _, kid := range n.kids {
+			if err := checkHead(kid, noscript); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	switch n.tag {
+	case "title":
+		return errors.New("Context.Head cannot have a <title>; set Context.Title instead")
+	case "noscript":
+		return checkHead(Node{kids: n.kids}, true)
+	case "meta":
+		for _, a := range n.attrs {
+			if !noscript && strings.EqualFold(a.name, "http-equiv") && strings.EqualFold(a.value, "refresh") {
+				return errors.New("a <meta> that refreshes the page must be in a <noscript>, because browsers do so even after the user has left the page; use an island as well")
+			}
+		}
+	case "link", "style", "script":
+	default:
+		return fmt.Errorf("Context.Head cannot have a <%s>", n.tag)
+	}
+	return nil
 }
 
 const pageEnd = "</body></html>\n"

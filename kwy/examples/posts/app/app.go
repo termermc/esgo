@@ -46,10 +46,13 @@ func New() *App {
 	}
 	a.Get("/", func(c *Context) (Node, error) {
 		return Group(H1(Text("Home")), A(ID("permalink"), Href("/c/2"), Text("Comment")), A(ID("twice"), Href("/twice"), Text("Twice")),
-			A(ID("loop"), Href("/loop"), Text("Loop")), A(ID("upload"), Href("/upload"), Text("Upload")), form("other", "/new")), nil
+			A(ID("loop"), Href("/loop"), Text("Loop")), A(ID("upload"), Href("/upload"), Text("Upload")), A(ID("to-post"), Href("/post"), Text("Post")), form("other", "/new")), nil
 	})
 	a.Get("/post", func(c *Context) (Node, error) {
 		loads++
+		c.Title = "Post"
+		c.Head = []Node{El("meta", Attr("name", "description"), Attr("content", "A post")), El("link", Attr("rel", "canonical"), Attr("href", "/post")),
+			El("noscript", El("meta", Attr("http-equiv", "refresh"), Attr("content", "60")))}
 		return Group(H1(Text("Post")), P(ID("loads"), Text(strconv.Itoa(loads))), form("new", "/post"), form("whole", "/whole", Target("comments")),
 			Frame("/comments", Named("comments"))), nil
 	})
@@ -67,6 +70,7 @@ func New() *App {
 		return Form(ID(id), Input(Attr("type", "hidden"), Attr("name", "file"), Attr("value", "script")), islands.NoScript(id))
 	}
 	a.Get("/upload", func(c *Context) (Node, error) {
+		c.Head = []Node{El("meta", Attr("name", "description"), Attr("content", "An upload"))}
 		return Group(H1(Text("Upload")), fallback("page"), Frame("/upload/frame", InBrowser),
 			Form(ID("island"), Island(islands.Upload, islands.UploadProps{}, Div(ID("children"), islands.NoScript("children"))))), nil
 	})

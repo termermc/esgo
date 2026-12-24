@@ -139,6 +139,25 @@ Island(chart.Chart, props, WhenVisible)
 - Its classes do not load style sheets, because nothing looks for them. An element around it needs a class of the sheet.
 - Scripts in it only run on a page that loads fully, as with all HTML from Kwy.
 
+## The head of a page
+
+**Built.** `App.Head` is the same for all pages. An action or the layout can add elements for one page:
+
+```go
+c.Title = post.Title
+c.Head = []Node{
+	El("meta", Attr("name", "description"), Attr("content", post.Summary)),
+	El("link", Attr("rel", "canonical"), Attr("href", url)),
+}
+```
+
+- They follow those of `App.Head`, between marks. When the user goes to another page, the runtime changes only what is between the marks. This also works for routes in the browser and for static files.
+- They can be `<meta>`, `<link>`, `<style>`, `<script>`, `<noscript>`, and unsafe HTML, which is not checked. Browsers end the head at most other elements. Anything else is an error during development, and is left out in production.
+- `<meta http-equiv="refresh">` must be in a `<noscript>`, because browsers still refresh after the element is gone. A page that needs it also needs an island that does the same.
+- Scripts only run when the page loads fully, as in the content of pages. Data such as JSON-LD works.
+- Pages do not wait for style sheets that are linked here. Those of package `css` do not have this problem.
+- An error page does not have the elements of the action that failed. In frames, `Context.Head` does nothing.
+
 ## Mixins
 
 **Decided.** Kwy needs mixins, as in Remix: behavior that is attached to an element, whose HTML comes from the server and is not rendered again in the browser. Remix's tabs, menus, popovers, and tooltips are made of them. An island for such things has code for rendering HTML that is already there.
@@ -219,6 +238,7 @@ If the new HTML is from a version of the app with another runtime or island code
 <!--[s-->…<!--]-->                       children of an island
 <!--[c-->…<!--]-->                       content of a page, inside the layout
 <!--[h-->…<!--]-->                       unsafe HTML in an island
+<!--[p-->…<!--]-->                       what the head has only for this page
 ```
 
 `STATE` is `ok`, `wait`, `load`, or `lazy`, or the HTTP status of content that is not a success. Frames that follow the page are in templates:
@@ -581,7 +601,7 @@ Medium:
 
 - [x] [Unsafe HTML](#unsafe-html). **Built.**
 - [x] **Bug:** a redirect to a URL with a fragment, such as `/posts/1#comment-5`, lost the fragment. **Fixed**, see [responses](#responses).
-- [ ] Elements for the `<head>` of one page, which also change during navigation.
+- [x] `Context.Head`: elements for the `<head>` of one page, which also change during navigation. **Built**, see [the head](#the-head-of-a-page).
 - [ ] A wider `dom` package: dialogs, timers, requests, progress of uploads, and custom events. Added when an island needs it.
 
 Large, and each needs a design first:
@@ -676,7 +696,7 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,700 |
+| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,900 |
 | Fallback for browsers without the Navigation API, which only they load | 1,400 |
 | Each small island, besides code it shares with others | 200 |
 | All of `friends`, which has no server, without the fallback | 14,900 |

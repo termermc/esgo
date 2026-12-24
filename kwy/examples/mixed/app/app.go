@@ -19,6 +19,7 @@ func Pages() *App {
 		return Group(H1(Text("Home")), Frame("/visits", InBrowser, Fallback(P(Text("Counting…"))))), nil
 	})
 	a.Get("/about", func(c *Context) (Node, error) {
+		c.Head = []Node{El("meta", Attr("name", "description"), Attr("content", "About"))}
 		return Group(H1(Text("About")), Island(Toggle, ToggleProps{}), part()), nil
 	})
 	return a
@@ -38,6 +39,7 @@ func Live() *App {
 		return P(ID("visits"), Text("Visit "+strconv.Itoa(visits))), nil
 	})
 	a.Get("/account", func(c *Context) (Node, error) {
+		c.Head = []Node{El("meta", Attr("name", "description"), Attr("content", "Account"))}
 		return Group(H1(Text("Account")), Component(Toggle, ToggleProps{}), part()), nil
 	})
 	// These redirect to a page that is only a file.
