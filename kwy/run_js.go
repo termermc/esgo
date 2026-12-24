@@ -106,6 +106,9 @@ func Run(app *App) {
 			path, query := split(src)
 			r, params := app.find(method, path)
 			if r == nil && !whole {
+				if src != l.src || method != l.method {
+					l.next = src
+				}
 				return nil
 			}
 			if r != nil && r.inside != "" && f.top && method == http.MethodGet {

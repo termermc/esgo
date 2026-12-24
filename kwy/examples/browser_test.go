@@ -211,7 +211,7 @@ func TestMixed(t *testing.T) {
 					os.WriteFile(name, []byte(strings.Replace(string(page), `.js"></script>`, `.js?new"></script>`, 1)), 0o644)
 				}
 			})
-			return mux
+			return unreliable(mux)
 		})
 	})
 }

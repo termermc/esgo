@@ -236,7 +236,7 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 | Server | `app.Handler` | an `http.Handler` |
 | Static pages | `build.Pages` | a file for each path, and for each lazy frame in them |
 | Browser | `kwy.Run(app)` and `build.Shell` | `index.html` and scripts |
-| Mix | `kwy.Run(app)` and `build.Pages` | static pages. Paths with a route in the browser use it, and others load a file. |
+| Mix | `kwy.Run(app)` and `build.Pages` | static pages. Paths with a route in the browser use it, and others load a file. A route can also redirect to a file. |
 
 - **Decided.** Navigation uses the [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) of the browser's Navigation API, and only falls back to something else without it.
 - **Decided.** The fallback is a separate file, which only browsers that need it load. Until it is there, or if it does not load, links and forms load pages fully.

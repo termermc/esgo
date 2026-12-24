@@ -554,7 +554,40 @@ const tests = {
     check("one layout", all("header").length === 1)
     all("header a")[0].click()
     await until("back to a file", () => text("h1") === "Home" && text("#visits") === "Visit 2")
+
+    // Routes in the browser that redirect to files.
+    const go = (url) => {
+      const link = doc().createElement("a")
+      link.href = url
+      doc().body.append(link)
+      link.click()
+    }
+    go("/old")
+    await until("a route redirects to a file", () => text("h1") === "About" && path() === "/about/")
+    go("/framed")
+    await until("also in a frame", () => text("#framed h1") === "About" && path() === "/framed")
+    go("/form")
+    await until("a page with forms", () => text("h1") === "Form")
+    $("#page button").click()
+    await until("a form redirects to a file", () => text("h1") === "About" && path() === "/about/")
+    go("/form")
+    await until("it was handled once", () => text("#saved") === "1")
+    $("#inside button").click()
+    await until("a form in a frame does too", () => all("h1")[1]?.textContent === "About" && path() === "/form")
     check("nothing loaded fully", sameDocument())
+
+    // The form was handled, although the file does not load.
+    let sent = 0
+    $("#inside").addEventListener("sent", () => sent++)
+    await fetch("/@offline")
+    $("#inside button").click()
+    await until("reported", () => errors.length > 0)
+    await until("a handled form counts as sent", () => sent === 1)
+    check("and does not ask to send it again", $("#inside [data-unsent]").hidden)
+    errors.length = 0
+    await fetch("/@online")
+    all("header a")[0].click()
+    await until("back to a file again", () => text("h1") === "Home")
     await fetch("/@deploy")
     all("header a")[1].click()
     await until("a new version of the site loads fully", () => text("h1") === "About" && path() === "/about/" && !sameDocument())

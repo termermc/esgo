@@ -107,6 +107,9 @@ type load struct {
 	multipart   bool
 	visit       bool // the user followed a link or sent a form
 	push        bool // and the address did not change yet
+	// next is set if a route in the browser has handled the request, and redirected to
+	// this URL, which only a server has.
+	next string
 }
 
 // result is the content for a frame, as either a node or HTML.
@@ -122,7 +125,7 @@ type result struct {
 }
 
 // router responds to a request in the browser. It returns nil if a server must do
-// it.
+// it, and sets l.next if that is a request for another URL.
 //
 //js:async
 type router func(ctx context.Context, f *FrameHandle, l *load) *result
@@ -148,6 +151,9 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 		res = inPage(ctx, f, l)
 	}
 	if res == nil && f.latest == this {
+		if l.next != "" {
+			l = &load{method: http.MethodGet, src: l.next, visit: l.visit, push: l.push}
+		}
 		res, err = fetch(ctx, f, l)
 	}
 	if f.latest != this || f.stopped {

@@ -34,8 +34,21 @@ func Live() *App {
 	a.Get("/account", func(c *Context) (Node, error) {
 		return Group(H1(Text("Account")), Component(Toggle, ToggleProps{})), nil
 	})
+	// These redirect to a page that is only a file.
+	toAbout := func(c *Context) (Node, error) { c.Redirect("/about/"); return Node{}, nil }
+	a.Get("/old", toAbout)
+	a.Get("/framed", func(c *Context) (Node, error) { return Div(ID("framed"), Frame("/old", Named("old"))), nil })
+	a.Get("/form", func(c *Context) (Node, error) {
+		form := func(id string, items ...Item) Node {
+			return Form(append(items, ID(id), Attr("method", "post"), Attr("action", "/save"), Button(Text("Save")), Unsent(Text("Not sent.")))...)
+		}
+		return Group(H1(Text("Form")), P(ID("saved"), Text(strconv.Itoa(saved))), form("page"), form("inside", Target("box")), Frame("/visits", Named("box"))), nil
+	})
+	a.Post("/save", func(c *Context) (Node, error) { saved++; return toAbout(c) })
 	return a
 }
+
+var saved int
 
 type ToggleProps struct{}
 

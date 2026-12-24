@@ -240,19 +240,24 @@ func (v *visit) follow() (ok bool) {
 		}()
 	}
 	res, err := v.f.load(v.l)
+	received = v.l.next != "" // a route in the browser has handled it
 	if errors.Is(err, errReplaced) {
 		return false
 	}
 	if err != nil {
 		logError(err)
-		if v.f.top && v.l.method == http.MethodGet {
-			openPage(v.l.src) // the browser explains the problem
+		if v.f.top && (v.l.method == http.MethodGet || received) {
+			src := v.l.src
+			if received {
+				src = v.l.next
+			}
+			openPage(src) // the browser explains the problem
 			return false
 		}
 		// Nothing changed. The user decides whether to send a form again, because the
 		// server may have received it.
 		v.failed = true
-		if sends {
+		if sends && !received {
 			showUnsent(v.form, true)
 		}
 		if !v.keepsAddress() {
