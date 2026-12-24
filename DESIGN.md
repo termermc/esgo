@@ -414,6 +414,12 @@ func Split(s, sep string) []string {
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
 - `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.
+- The functions given to `context.AfterFunc` and `time.AfterFunc` cannot wait, but can start a goroutine that does.
+- `time.Time` is a number of milliseconds since 1970, so most of its methods become arithmetic: `time.Now()` is `Date.now()`, and `t.Add(time.Second)` is `t + 1000`. Comparing times with `==` and using them as map keys also works.
+  - The zero value is the year 1, as in Go. The compiler writes it as `-621355968e5`.
+  - Browsers only tell whole milliseconds. Other times are exact to about a microsecond, and `UnixNano` is rounded, because larger integers do not fit in a JavaScript number.
+  - `Since` and `Until` use the system clock, so they are wrong if it is changed in between. Go's use a separate clock for this.
+  - Formatting, parsing, and dates are not supported yet, and neither are time zones. See [Time zones](#time-zones).
 
 Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `errors`, `iter`, `maps`, `math`, `slices`, `strconv`, `strings`, `sync`, `sync/atomic`, `time`, `unicode/utf8`.
 
@@ -721,6 +727,24 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - **Hydration:** `Hydrate` keeps the elements that the server rendered. It replaces elements and text that differ, but does not check attributes.
 - **Limits:** no SVG, and moving one item from the start of a list to the end moves all the others instead.
 
+### Time zones
+
+**Open.** Time zones are important, and have to be designed before `Format`, `Hour`, `Date`, and similar methods are added. Until then, `UTC`, `In`, and `Local` are compile errors. Ignoring them would silently give a wrong hour.
+
+A `time.Time` is only a number, so it cannot remember its zone, as Go's does. Ideas so far:
+
+- **Only use zones directly.** `t.UTC().Hour()` and `t.In(zone).Format(…)` compile, but storing the result of `UTC` or `In` is an error. This is simple and never silently wrong, but Go does not have this limit.
+- **Two forms of `time.Time`.** A local time is a number, and one with a zone is an object whose `valueOf` returns the milliseconds, so that `<` and `-` work for both. `Add`, `==`, and map keys need more than that. This has not been tried.
+
+The browser has the zone data in both cases, so programs do not have to include it:
+
+- [`Temporal`](https://tc39.es/proposal-temporal/docs/) fits Go's model well. Chrome has it since version 144 and Firefox since 139, but Safari only since 27.3, from December 2026.
+- `Intl.DateTimeFormat` works in much older browsers, but its results have to be put together from parts.
+
+A `Temporal` object is not a good form for every `time.Time`. It would need a very new browser even for `time.Now`, throws an error for `<`, and is compared by identity.
+
+### Other open questions
+
 **Open.** Several of these have no good translation yet, and are left for later. The compiler reports an error for each, apart from integer overflow, which is an accepted difference.
 
 - **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a small `dom` package with native versions that panic. esgo or the framework needs to provide this.
@@ -748,4 +772,5 @@ The [examples](examples/README.md) pair Go with the JavaScript we want. Writing 
 - [ ] Decode JSON into everything that can be encoded, such as `*int` and arrays.
 - [x] An optional bundler for production builds.
 - [x] `select`, iterator functions, small integers, and `defer` with early returns.
+- [ ] [Time zones](#time-zones), and then formatting and parsing times.
 - [ ] Array comparison, and more of the standard library.

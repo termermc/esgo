@@ -377,10 +377,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		kind = "page"
 	}
 	abort := js.Global().Get("AbortController").New()
-	go func() {
-		<-ctx.Done()
-		abort.Call("abort")
-	}()
+	context.AfterFunc(ctx, func() { abort.Call("abort") })
 	options := map[string]any{
 		"method":  l.method,
 		"headers": meta.Object(map[string]string{requestHeader: kind}),

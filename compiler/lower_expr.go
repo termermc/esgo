@@ -997,6 +997,12 @@ func (l *lower) structLit(e *ast.CompositeLit, t types.Type, s *types.Struct, la
 		l.errorf(e, "type %s is not supported by esgo", l.typeName(t))
 		return &ir.Undefined{}
 	}
+	if l.stdType(t) != t {
+		// esgo's version has other fields, or is not a struct.
+		if s = l.structType(t); s == nil {
+			return l.zero(t, e)
+		}
+	}
 	ti := l.typeInfo(t)
 	c := &ir.Construct{Type: ti, Fields: make([]ir.Expr, s.NumFields())}
 	last, impure := -1, 0
@@ -1089,6 +1095,15 @@ func (l *lower) tupleValue(e ast.Expr) ir.Expr {
 	return l.expr(e)
 }
 
+// zeroTime is the start of the year 1, which is Go's zero time.Time, in
+// milliseconds since 1970. Package time has the same number.
+const zeroTime = "-621355968e5"
+
+func isTime(t types.Type) bool {
+	n := namedType(t)
+	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time" && n.Obj().Name() == "Time"
+}
+
 // zero returns the zero value of t.
 func (l *lower) zero(t types.Type, n ast.Node) ir.Expr {
 	if tp := typeParam(t); tp != nil {
@@ -1103,6 +1118,8 @@ func (l *lower) zero(t types.Type, n ast.Node) ir.Expr {
 	switch u := l.stdType(t).Underlying().(type) {
 	case *types.Basic:
 		switch {
+		case isTime(t):
+			return &ir.Lit{Text: zeroTime}
 		case u.Info()&types.IsString != 0:
 			return &ir.StrLit{}
 		case u.Info()&types.IsBoolean != 0:

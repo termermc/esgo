@@ -103,3 +103,26 @@ func WithTimeout(parent Context, timeout time.Duration) (Context, CancelFunc) {
 		c.cancel(Canceled)
 	}
 }
+
+// AfterFunc calls f in a goroutine once ctx is done, unless stop was called before.
+func AfterFunc(ctx Context, f func()) (stop func() bool) {
+	c := newCanceler(ctx)
+	called := false
+	run := func() {
+		called = true
+		go f()
+	}
+	if c.err != nil {
+		run()
+	} else {
+		c.close = run
+	}
+	return func() bool {
+		if called || c.err != nil {
+			return false
+		}
+		c.close = nil
+		c.cancel(Canceled)
+		return true
+	}
+}
