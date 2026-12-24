@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"pkg.termer.net/esgo/weburl"
 )
 
 // Action responds to a request with content. It can load data first.
@@ -92,10 +94,10 @@ func (r *route) page(params map[string]string) string {
 		case 0:
 			path += "/" + segment
 		case 1:
-			path += "/" + escape(params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")])
+			path += "/" + weburl.EscapeComponent(params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")])
 		case 2:
 			for _, part := range strings.Split(params[strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "...}")], "/") {
-				path += "/" + escape(part)
+				path += "/" + weburl.EscapeComponent(part)
 			}
 		}
 	}
@@ -264,7 +266,6 @@ type Context struct {
 
 	ctx      context.Context
 	params   map[string]string
-	query    values
 	rawQuery string // the query as it was sent
 	form     values
 	redirect string
@@ -287,7 +288,7 @@ func (c *Context) Param(name string) string { return c.params[name] }
 
 // Query returns the first value of a parameter in the URL's query, or an empty
 // string.
-func (c *Context) Query(name string) string { return c.query.get(name) }
+func (c *Context) Query(name string) string { return weburl.ParseSearch(c.rawQuery).Get(name) }
 
 // Form returns the first value of a field in the form that was submitted, or an
 // empty string.
@@ -354,6 +355,14 @@ func (a *App) layout(c *Context, page Node) (n Node) {
 		return page
 	}
 	return a.Layout(c, page)
+}
+
+// unescape decodes a part of a path. If that is not possible, it returns the part.
+func unescape(s string) string {
+	if out, err := weburl.UnescapeComponent(s); err == nil {
+		return out
+	}
+	return s
 }
 
 // split separates a URL without an origin into its path and query.

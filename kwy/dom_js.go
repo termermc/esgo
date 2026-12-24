@@ -118,7 +118,7 @@ func whenVisible(start, end js.Value, f func()) (cancel func()) {
 	return func() { observer.Call("disconnect") }
 }
 
-type values struct{ v js.Value } // URLSearchParams or FormData
+type values struct{ v js.Value } // a FormData, or undefined
 
 func (v values) get(name string) string {
 	if v.v.IsUndefined() {
@@ -129,21 +129,6 @@ func (v values) get(name string) string {
 		return "" // missing, or a file
 	}
 	return value.String()
-}
-
-func escape(s string) string { return js.Global().Call("encodeURIComponent", s).String() }
-
-func parseQuery(query string) values {
-	return values{js.Global().Get("URLSearchParams").New(query)}
-}
-
-func unescape(s string) (out string) {
-	defer func() {
-		if recover() != nil {
-			out = s
-		}
-	}()
-	return js.Global().Call("decodeURIComponent", s).String()
 }
 
 type request struct{}

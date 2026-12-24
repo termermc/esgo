@@ -68,7 +68,7 @@ func TestRoutes(t *testing.T) {
 	}
 	h := a.Handler(Options{Assets: testAssets(t)})
 	for path, want := range map[string]string{
-		"/": "/  ", "/a/": "/a  ", "/a/new": "/a/new  ", "/a/7?q=x%20y": "/a/{id} 7 x y", "/a/b%2Fc": "/a/{id} b/c ",
+		"/": "/  ", "/a/": "/a  ", "/a/new": "/a/new  ", "/a/7?q=x%20y": "/a/{id} 7 x y", "/a/8?q=x;y&q=z": "/a/{id} 8 x;y", "/a/b%2Fc": "/a/{id} b/c ",
 		"/a/7/edit": "/a/{id}/edit 7 ", "/a/7/other": "/a/{rest...} 7/other ", "/files/x/y%20z": "/files/{path...} x/y z ", "/files": "/files/{path...}  ",
 	} {
 		res := get(t, h, path, func(r *http.Request) { r.Header.Set(requestHeader, "frame") })

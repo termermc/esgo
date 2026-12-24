@@ -86,20 +86,6 @@ type values struct{ v url.Values }
 
 func (v values) get(name string) string { return v.v.Get(name) }
 
-func escape(s string) string { return url.PathEscape(s) }
-
-func parseQuery(query string) values {
-	v, _ := url.ParseQuery(query)
-	return values{v}
-}
-
-func unescape(s string) string {
-	if u, err := url.PathUnescape(s); err == nil {
-		return u
-	}
-	return s
-}
-
 func logError(err error) { log.Print("kwy: ", err) }
 
 // panicked returns the error for a recovered value.

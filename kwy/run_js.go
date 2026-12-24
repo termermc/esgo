@@ -92,7 +92,7 @@ func Run(app *App) {
 				// The page's frame loads the content.
 				path, query = r.page(params), ""
 			}
-			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, query: parseQuery(query), rawQuery: query, form: values{form}}
+			c := &Context{Method: method, Path: path, Framed: !f.top, ctx: ctx, rawQuery: query, form: values{form}}
 			n := app.respond(c)
 			if c.redirect == "" {
 				if f.top {

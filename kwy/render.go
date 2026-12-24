@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"html"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+
+	"pkg.termer.net/esgo/weburl"
 )
 
 // The HTML has comments that tell the browser where the parts of a page are. Each
@@ -87,7 +88,7 @@ func (r *renderer) problem(err error) {
 func mark(kind string, fields ...string) string {
 	s := "<!--[" + kind
 	for _, f := range fields {
-		s += " " + strings.ReplaceAll(url.PathEscape(f), "%2F", "/")
+		s += " " + strings.ReplaceAll(weburl.EscapeComponent(f), "%2F", "/")
 	}
 	return s + "-->"
 }
@@ -378,7 +379,7 @@ func (r *renderer) load(src string) Node {
 	ctx := r.c.ctx
 	for range 10 {
 		path, query := split(src)
-		r.c = &Context{Method: http.MethodGet, Path: path, Framed: true, ctx: ctx, query: parseQuery(query), rawQuery: query, native: native}
+		r.c = &Context{Method: http.MethodGet, Path: path, Framed: true, ctx: ctx, rawQuery: query, native: native}
 		n := r.app.respond(r.c)
 		if r.c.redirect == "" {
 			return n
@@ -435,7 +436,7 @@ type Exported struct {
 // Export renders a page as a static file. Package build uses it.
 func (a *App) Export(assets *Assets, src string) (*Exported, error) {
 	path, query := split(src)
-	c := &Context{Method: http.MethodGet, Path: path, ctx: context.Background(), query: parseQuery(query), rawQuery: query, native: request{header: http.Header{}}}
+	c := &Context{Method: http.MethodGet, Path: path, ctx: context.Background(), rawQuery: query, native: request{header: http.Header{}}}
 	r := &renderer{app: a, assets: assets, development: true, mode: exporting, c: c, ids: new(int)}
 	page := a.respond(c)
 	if c.redirect != "" {

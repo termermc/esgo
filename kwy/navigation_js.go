@@ -71,10 +71,10 @@ type visit struct {
 }
 
 // newVisit returns the visit for a navigation, or nil if the browser must do it.
-// source is a link, a form, or a button of a form, if there is one. data is a
+// src is a path with its query. source is a link, a form, or a button of a form, if there is one. data is a
 // FormData if the method is POST.
-func newVisit(url, source, data js.Value) *visit {
-	v := &visit{f: page, l: &load{method: http.MethodGet, src: pathOf(url)}, form: js.Null(), el: js.Null(), from: address()}
+func newVisit(src string, source, data js.Value) *visit {
+	v := &visit{f: page, l: &load{method: http.MethodGet, src: src}, form: js.Null(), el: js.Null(), from: address()}
 	if exists(source) {
 		if owner := source.Get("form"); exists(owner) {
 			v.form = owner
@@ -98,8 +98,8 @@ func newVisit(url, source, data js.Value) *visit {
 			if v.f == nil {
 				return nil
 			}
-			if src := el.Call("getAttribute", "data-frame-src"); !src.IsNull() {
-				v.l.src = src.String()
+			if other := el.Call("getAttribute", "data-frame-src"); !other.IsNull() {
+				v.l.src = other.String()
 			}
 		}
 	}
@@ -130,8 +130,8 @@ func handleNavigation() {
 		// Until this has loaded, or if it does not, the browser loads pages fully.
 		go func() {
 			err := meta.Dyn(func() {
-				history.Handle(&history.Options{Open: openPage, NewVisit: func(url, source, data js.Value) *history.Visit {
-					v := newVisit(url, source, data)
+				history.Handle(&history.Options{Open: openPage, NewVisit: func(src string, source, data js.Value) *history.Visit {
+					v := newVisit(src, source, data)
 					if v == nil {
 						return nil
 					}
@@ -152,7 +152,7 @@ func handleNavigation() {
 		if leaving || !e.Get("canIntercept").Bool() || e.Get("hashChange").Bool() || !e.Get("downloadRequest").IsNull() || e.Get("navigationType").String() == "reload" {
 			return
 		}
-		v := newVisit(js.Global().Get("URL").New(e.Get("destination").Get("url")), e.Get("sourceElement"), e.Get("formData"))
+		v := newVisit(pathOf(js.Global().Get("URL").New(e.Get("destination").Get("url"))), e.Get("sourceElement"), e.Get("formData"))
 		if v == nil {
 			return
 		}

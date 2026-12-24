@@ -4,11 +4,12 @@ package form
 
 import (
 	"crypto/rand"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"pkg.termer.net/esgo/weburl"
 )
 
 func newID() string { return rand.Text() }
@@ -67,7 +68,7 @@ func notEmail() check {
 }
 
 func notURL() check {
-	return ifSet("Enter a complete URL.", func(s string) bool { u, err := url.Parse(s); return err != nil || u.Scheme == "" })
+	return ifSet("Enter a complete URL.", func(s string) bool { _, err := weburl.Parse(s); return err != nil })
 }
 
 func mismatch(expr, hint string) check {

@@ -107,7 +107,7 @@ func parseForm(req *http.Request) error {
 func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	c := &Context{
 		Method: req.Method, Path: req.URL.EscapedPath(), Framed: req.Header.Get(requestHeader) == "frame",
-		ctx: req.Context(), query: values{req.URL.Query()}, rawQuery: req.URL.RawQuery, native: request{req, w.Header()},
+		ctx: req.Context(), rawQuery: req.URL.RawQuery, native: request{req, w.Header()},
 	}
 	header := w.Header()
 	switch req.Method {
@@ -154,7 +154,7 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	if outer != "" && c.redirect == "" {
 		inner := &inner{c: c, node: page}
 		r.inner = inner
-		c = &Context{Method: http.MethodGet, Path: outer, ctx: c.ctx, query: parseQuery(""), native: c.native}
+		c = &Context{Method: http.MethodGet, Path: outer, ctx: c.ctx, native: c.native}
 		page = a.respond(c)
 		if c.Status < 400 {
 			c.Status = inner.c.Status

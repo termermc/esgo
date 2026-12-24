@@ -429,6 +429,29 @@ Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `err
 
 **Decided.** `fmt` is not supported. It depends on runtime type information, and is a classic cause of bloated WebAssembly builds, which esgo exists to avoid.
 
+### URLs
+
+**Decided.** `net/url` is not supported, and using it is an error that refers to package `weburl`. Of 37 URLs, `url.Parse` and a browser's `URL` only treated 9 the same: a browser normalizes hosts and paths, and rejects relative URLs, while Go keeps the text as it was. A `url.URL` on top of the browser's would be wrong in many small ways, and a Go parser compiled to JavaScript would be larger, and disagree with the browser that it runs in.
+
+Instead, `weburl` has the browser's API in Go, for shared code:
+
+```go
+u, err := weburl.ParseRef("https://example.com/a/", "../b")
+u.SetSearch("q=1")
+u.SearchParams().Append("q", "2")
+```
+
+```js
+const [u, err] = weburl.ParseRef("https://example.com/a/", "../b")
+u.search = "q=1"
+u.searchParams.append("q", "2")
+```
+
+- In JavaScript, a `weburl.URL` is a `URL`. Only parsing needs a function, to return an error.
+- Natively, it uses a reduced copy of `whatwg-url` in `weburl/internal/whatwg`, which needs `golang.org/x/net/idna` for hosts that are not ASCII.
+- The native version passes the parser and setter tests of web-platform-tests, which are in `weburl/testdata/wpt`.
+- `URL` is not a pointer, but copies of it are the same URL, as with other JavaScript objects. `Clone` makes a separate one.
+
 ## Packages and build tags
 
 **Decided.**

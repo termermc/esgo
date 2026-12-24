@@ -199,7 +199,7 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 - The handler rejects forms that are larger than `Options.MaxForm`, with the status 413. The default is 10 MB, including files.
 - A path that only has a route for another method gets the status 405 and an `Allow` header, and not `NotFound`.
 - Patterns are like those of `http.ServeMux`, and mistakes in them panic in the same way. Unlike there, two patterns may match the same path without one being more specific. The one that is more specific in the first segment that differs is used.
-- `Context.URL` has the query as it was sent, so it is the same on a server and in a browser.
+- `Context.URL` has the query as it was sent, so it is the same on a server and in a browser. `Context.Query` and the escaping of paths use package `weburl`, so they follow the rules of browsers on servers too. For example, `;` does not separate parameters.
 - A page that has a mistake or a failed frame cannot be exported.
 
 ### Safe defaults

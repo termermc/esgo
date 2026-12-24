@@ -4,6 +4,7 @@ package errors
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -261,4 +262,13 @@ func encodes(v any) {
 	_, _ = json.Marshal(json.RawMessage(nil)) // want "encoding JSON with MarshalJSON is not supported yet"
 	marshals(anyJSON{})                       // want "encoding an interface as JSON (use a struct instead) is not supported yet"
 	marshals(1)
+}
+
+func urls(u *url.URL, v url.Values) {
+	_, _ = url.Parse("/a")  // want "url.Parse is not supported by esgo; use pkg.termer.net/esgo/weburl"
+	_ = u.Query()           // want "url.URL.Query is not supported by esgo; use pkg.termer.net/esgo/weburl"
+	_ = v.Get("a")          // want "url.Values.Get is not supported by esgo; use pkg.termer.net/esgo/weburl"
+	_ = &url.URL{Path: "a"} // want "type url.URL is not supported by esgo; use pkg.termer.net/esgo/weburl"
+	var zero url.URL        // want "type url.URL is not supported by esgo; use pkg.termer.net/esgo/weburl"
+	_ = zero.Path
 }

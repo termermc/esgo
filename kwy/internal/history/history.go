@@ -8,6 +8,7 @@ import (
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
+	"pkg.termer.net/esgo/weburl"
 )
 
 // Visit is a navigation that Kwy does instead of the browser.
@@ -27,7 +28,8 @@ type Follow func(redirected func(src string)) bool
 // Options connects this package to Kwy, which it cannot import.
 type Options struct {
 	// NewVisit returns the visit for a navigation, or nil if the browser must do it.
-	NewVisit func(url, source, data js.Value) *Visit
+	// src is a path with its query.
+	NewVisit func(src string, source, data js.Value) *Visit
 	// Open loads a page fully.
 	Open func(url string)
 }
@@ -45,8 +47,9 @@ var (
 
 func entries() js.Value { return js.Global().Get("history") }
 
-func currentURL() js.Value {
-	return js.Global().Get("URL").New(js.Global().Get("location").Get("href"))
+func currentURL() weburl.URL {
+	url, _ := weburl.Parse(js.Global().Get("location").Get("href").String())
+	return url
 }
 
 // Handle makes links and forms load pages without starting over.
@@ -70,15 +73,15 @@ func Handle(o *Options) {
 		if link.IsNull() || link.Call("hasAttribute", "download").Bool() || !isOwnTarget(link.Call("getAttribute", "target")) {
 			return
 		}
-		url := resolve(link.Call("getAttribute", "href"))
-		if url.IsNull() {
+		url, ok := resolve(link.Call("getAttribute", "href"))
+		if !ok {
 			return
 		}
-		if url.Get("hash").String() != "" && pathOf(url) == address {
+		if url.Hash() != "" && pathOf(url) == address {
 			savePosition() // the browser scrolls to the element
 			return
 		}
-		if v := kwy.NewVisit(url, link, js.Null()); v != nil {
+		if v := kwy.NewVisit(pathOf(url), link, js.Null()); v != nil {
 			e.Call("preventDefault")
 			begin(v, url, false)
 		}
@@ -99,8 +102,8 @@ func Handle(o *Options) {
 		if m := attribute("method"); !m.IsNull() {
 			method = m.Call("toLowerCase").String()
 		}
-		url := resolve(attribute("action"))
-		if url.IsNull() || method == "dialog" || !isOwnTarget(attribute("target")) {
+		url, ok := resolve(attribute("action"))
+		if !ok || method == "dialog" || !isOwnTarget(attribute("target")) {
 			return
 		}
 		data := js.Global().Get("FormData").New(form)
@@ -110,9 +113,9 @@ func Handle(o *Options) {
 		body := data
 		if method != "post" {
 			body = js.Null()
-			url.Set("search", js.Global().Get("URLSearchParams").New(data).Call("toString"))
+			url.SetSearch(js.Global().Get("URLSearchParams").New(data).Call("toString").String())
 		}
-		if v := kwy.NewVisit(url, form, body); v != nil {
+		if v := kwy.NewVisit(pathOf(url), form, body); v != nil {
 			e.Call("preventDefault")
 			begin(v, url, false)
 		}
@@ -131,7 +134,7 @@ func Handle(o *Options) {
 			return
 		}
 		address = pathOf(url)
-		run(kwy.NewVisit(url, js.Null(), js.Null()), url)
+		run(kwy.NewVisit(pathOf(url), js.Null(), js.Null()), url)
 	})
 }
 
@@ -139,24 +142,16 @@ func isOwnTarget(target js.Value) bool {
 	return target.IsNull() || target.String() == "" || target.String() == "_self"
 }
 
-// resolve returns the URL that an attribute refers to, or null if it is on another
-// site or not valid. Without the attribute, it is the page's own URL.
-func resolve(value js.Value) (url js.Value) {
-	defer func() {
-		if recover() != nil {
-			url = js.Null()
-		}
-	}()
+// resolve returns the URL that an attribute refers to, unless it is on another site
+// or not valid. Without the attribute, it is the page's own URL.
+func resolve(value js.Value) (url weburl.URL, ok bool) {
 	if value.IsNull() || value.String() == "" {
 		url = currentURL()
-		url.Set("hash", "")
-		return url
+		url.SetHash("")
+		return url, true
 	}
-	url = js.Global().Get("URL").New(value, document().Get("baseURI"))
-	if !url.Get("origin").Equal(js.Global().Get("location").Get("origin")) {
-		return js.Null()
-	}
-	return url
+	url, err := weburl.ParseRef(document().Get("baseURI").String(), value.String())
+	return url, err == nil && url.Origin() == js.Global().Get("location").Get("origin").String()
 }
 
 // nameEntry gives the current history entry a new number.
@@ -174,13 +169,14 @@ func savePosition() {
 	positions[entry] = &position{js.Global().Get("scrollX").Float(), js.Global().Get("scrollY").Float()}
 }
 
-func restorePosition(url js.Value) {
+func restorePosition(url weburl.URL) {
 	if p := positions[entry]; p != nil {
 		js.Global().Call("scrollTo", p.x, p.y)
 		return
 	}
-	if hash := url.Get("hash").String(); hash != "" {
-		if el := document().Call("getElementById", js.Global().Call("decodeURIComponent", hash[1:])); !el.IsNull() {
+	if hash := url.Hash(); hash != "" {
+		id, _ := weburl.UnescapeComponent(hash[1:])
+		if el := document().Call("getElementById", id); !el.IsNull() {
 			el.Call("scrollIntoView")
 			return
 		}
@@ -190,12 +186,12 @@ func restorePosition(url js.Value) {
 
 // GoTo is kwy.Navigate and kwy.ReplaceURL.
 func GoTo(to string, replace bool) {
-	url := resolve(js.ValueOf(to))
-	if url.IsNull() {
+	url, ok := resolve(js.ValueOf(to))
+	if !ok {
 		kwy.Open(to)
 		return
 	}
-	if url.Get("hash").String() != "" && pathOf(url) == address {
+	if url.Hash() != "" && pathOf(url) == address {
 		savePosition()
 		if replace {
 			js.Global().Get("location").Call("replace", to)
@@ -204,11 +200,11 @@ func GoTo(to string, replace bool) {
 		}
 		return
 	}
-	begin(kwy.NewVisit(url, js.Null(), js.Null()), url, replace)
+	begin(kwy.NewVisit(pathOf(url), js.Null(), js.Null()), url, replace)
 }
 
 // begin changes the address, and starts the visit.
-func begin(v *Visit, url js.Value, replace bool) {
+func begin(v *Visit, url weburl.URL, replace bool) {
 	if v.KeepsAddress {
 		go v.Follow(func(string) {})
 		return
@@ -217,16 +213,16 @@ func begin(v *Visit, url js.Value, replace bool) {
 	lastEntry++
 	entry = lastEntry
 	method := "pushState"
-	if replace || url.Get("href").Equal(js.Global().Get("location").Get("href")) {
+	if replace || url.Href() == js.Global().Get("location").Get("href").String() {
 		method = "replaceState"
 	}
-	setEntry(method, url.Get("href").String())
+	setEntry(method, url.Href())
 	address = pathOf(url)
 	run(v, url)
 }
 
 // run loads the content for the current history entry.
-func run(v *Visit, url js.Value) {
+func run(v *Visit, url weburl.URL) {
 	this := entry
 	redirected := func(src string) {
 		if entry == this {
@@ -253,9 +249,7 @@ func run(v *Visit, url js.Value) {
 	}()
 }
 
-func pathOf(url js.Value) string {
-	return url.Get("pathname").String() + url.Get("search").String()
-}
+func pathOf(url weburl.URL) string { return url.Pathname() + url.Search() }
 
 func listen(target js.Value, name string, f func(e js.Value)) {
 	target.Call("addEventListener", name, js.FuncOf(func(_ js.Value, args []js.Value) any {

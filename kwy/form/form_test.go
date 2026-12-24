@@ -53,7 +53,7 @@ func TestRules(t *testing.T) {
 		{"length", func(f *form.Form) form.Any { return f.Text("x", form.MinLength(2), form.MaxLength(5)) }, []string{"", "ab", "éèêëā", "😀", "a\r\nb\r\nc"},
 			map[string]string{"a": "Use at least 2 characters.", long: "Use at most 5 characters.", "😀😀😀": "Use at most 5 characters."}},
 		{"email", func(f *form.Form) form.Any { return f.Text("x", form.Email) }, []string{"a@b", "a.b+c@d.example"}, map[string]string{"a": "Enter an email address.", "a@b c": "Enter an email address."}},
-		{"url", func(f *form.Form) form.Any { return f.Text("x", form.URL) }, []string{"https://a.b/c", "tel:1"}, map[string]string{"a.b": "Enter a complete URL."}},
+		{"url", func(f *form.Form) form.Any { return f.Text("x", form.URL) }, []string{"https://a.b/c", "tel:1"}, map[string]string{"a.b": "Enter a complete URL.", "https://a b": "Enter a complete URL.", "https://": "Enter a complete URL."}},
 		{"pattern", func(f *form.Form) form.Any { return f.Text("x", form.Pattern("a|b", "Type a or b.")) }, []string{"a", "b"}, map[string]string{"ab": "Type a or b."}},
 		{"message", func(f *form.Form) form.Any {
 			return f.Text("x", form.Message(form.Required, "Who?"), form.MaxLength(1))
@@ -187,7 +187,7 @@ func TestInside(t *testing.T) {
 	h := handler(t, a)
 
 	status, page, _ := send(h, "/albums/a%20b/reviews?page=2", nil, false)
-	for _, want := range []string{"<title>Album a b</title>", "<main><!--[c--><h1>a b</h1><!--[f ok 2  /albums/a%2520b/reviews%3Fpage=2-->page 2<form"} {
+	for _, want := range []string{"<title>Album a b</title>", "<main><!--[c--><h1>a b</h1><!--[f ok 2  /albums/a%2520b/reviews%3Fpage%3D2-->page 2<form"} {
 		if status != 200 || !strings.Contains(page, want) {
 			t.Errorf("missing %s in %d %s", want, status, page)
 		}

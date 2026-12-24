@@ -468,7 +468,7 @@ func (l *lower) selector(e *ast.SelectorExpr) ir.Expr {
 		switch obj := l.info.ObjectOf(e.Sel).(type) {
 		case *types.Var:
 			if s := l.sources[obj.Pkg().Path()]; s == nil || s.std && s.types.Scope().Lookup(obj.Name()) == nil {
-				l.errorf(e, "%s.%s is not supported by esgo", obj.Pkg().Name(), obj.Name())
+				l.errorf(e, "%s.%s is not supported by esgo%s", obj.Pkg().Name(), obj.Name(), instead(obj.Pkg()))
 				return &ir.Undefined{}
 			}
 			return &ir.SymRef{Sym: l.varSym(obj)}
@@ -557,8 +557,17 @@ func (l *lower) checkStd(n ast.Node, fn *types.Func) bool {
 			return true
 		}
 	}
-	l.errorf(n, "%s is not supported by esgo", displayName(l.src, fn))
+	l.errorf(n, "%s is not supported by esgo%s", displayName(l.src, fn), instead(fn.Pkg()))
 	return false
+}
+
+// instead returns the end of an error about a standard library package, which
+// tells what to use if there is a replacement.
+func instead(pkg *types.Package) string {
+	if pkg.Path() == "net/url" {
+		return "; use pkg.termer.net/esgo/weburl"
+	}
+	return ""
 }
 
 func (l *lower) binary(e *ast.BinaryExpr) ir.Expr {
@@ -994,7 +1003,7 @@ func (l *lower) composite(e *ast.CompositeLit, t types.Type) ir.Expr {
 
 func (l *lower) structLit(e *ast.CompositeLit, t types.Type, s *types.Struct, layout ir.Layout, elem func(ast.Expr, types.Type) ir.Expr) ir.Expr {
 	if l.isStdWithoutVersion(t) {
-		l.errorf(e, "type %s is not supported by esgo", l.typeName(t))
+		l.errorf(e, "type %s is not supported by esgo%s", l.typeName(t), instead(namedType(t).Obj().Pkg()))
 		return &ir.Undefined{}
 	}
 	if l.stdType(t) != t {
@@ -1132,7 +1141,7 @@ func (l *lower) zero(t types.Type, n ast.Node) ir.Expr {
 		return &ir.Array{}
 	case *types.Struct:
 		if l.isStdWithoutVersion(t) {
-			l.errorf(n, "type %s is not supported by esgo", l.typeName(t))
+			l.errorf(n, "type %s is not supported by esgo%s", l.typeName(t), instead(namedType(t).Obj().Pkg()))
 			return &ir.Undefined{}
 		}
 		c := &ir.Construct{Type: l.typeInfo(t)}
