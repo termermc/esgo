@@ -33,6 +33,7 @@ type watchedFile struct {
 	// For Go files.
 	islands []string // code of calls to Island
 	embeds  []string // patterns
+	styles  *styleSource
 }
 
 // islandCall matches a call to kwy.Island up to its first argument, or something that
@@ -83,6 +84,7 @@ func (w *watcher) findRoots() {
 type changes struct {
 	any     bool
 	islands bool // islands may have been added or removed
+	removed bool // files
 	files   []string
 }
 
@@ -112,6 +114,9 @@ func (w *watcher) scan() changes {
 				return // it was removed
 			}
 			text := string(data)
+			if mayHaveStyles(text) {
+				f.styles = &styleSource{file: name, text: text}
+			}
 			f.islands = islandCall.FindAllString(text, -1)
 			for _, m := range embedLine.FindAllStringSubmatch(text, -1) {
 				f.embeds = append(f.embeds, strings.Fields(m[1])...)
@@ -191,7 +196,7 @@ func (w *watcher) scan() changes {
 	}
 	for name, old := range w.files {
 		if files[name] == nil {
-			c.any = true
+			c.any, c.removed = true, true
 			c.files = append(c.files, name)
 			c.islands = c.islands || old.islands != nil
 		}

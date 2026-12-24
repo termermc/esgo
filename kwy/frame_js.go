@@ -121,10 +121,11 @@ type result struct {
 	title       string
 	node        Node
 	html        bool
-	whole       bool     // it is for the page, and not for the frame that requested it
-	leave       string   // the page must go to this URL instead
-	sent        bool     // it is the response to a form
-	first, last js.Value // the HTML is between these, or up to the end if last is null
+	whole       bool       // it is for the page, and not for the frame that requested it
+	leave       string     // the page must go to this URL instead
+	sent        bool       // it is the response to a form
+	first, last js.Value   // the HTML is between these, or up to the end if last is null
+	styles      []js.Value // see loadStyles
 }
 
 // router responds to a request in the browser. It returns nil if a server must do
@@ -159,6 +160,10 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 		}
 		res, err = fetch(ctx, f, l)
 	}
+	if res != nil {
+		awaitStyles(res.styles)
+	}
+	await(codeStyles)
 	if f.latest != this || f.stopped {
 		return nil, errReplaced
 	}
@@ -319,10 +324,16 @@ func (f *FrameHandle) begin() {
 	case "lazy":
 		f.unwatch = whenVisible(f.start, f.end, func() { f.loadSoon(f.src) })
 	case "wait":
-		if !receiving {
+		if !receiving && f.template().IsNull() {
 			f.loadSoon(f.src) // the server stopped before sending it
 		}
 	}
+}
+
+// template returns the element with the content of a frame that the server sends after
+// the page, or null if it is not there.
+func (f *FrameHandle) template() js.Value {
+	return document().Call("querySelector", `template[data-frame="`+f.id+`"]`)
 }
 
 // addFrame puts a frame of a component on the page.
@@ -489,6 +500,10 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		return nil, err
 	}
 	version := header("X-App-Version")
+	var styles []string
+	if list := header("X-App-Styles"); exists(list) {
+		styles = strings.Fields(list.String())
+	}
 	if !strings.HasPrefix(strings.ToLower(text[:min(len(text), 100)]), "<!doctype") {
 		template := document().Call("createElement", "template")
 		template.Set("innerHTML", text)
@@ -499,7 +514,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		if gotPage != nil && top {
 			gotPage(doc)
 		}
-		script := doc.Call("querySelector", "script[data-app]")
+		script := appScript(doc)
 		mark := js.Null()
 		if !script.IsNull() {
 			version = script.Call("getAttribute", "src")
@@ -517,6 +532,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 			return nil, errors.New("" + src + " has no content for a frame")
 		}
 		out.first, out.last = mark.Get("nextSibling"), endOf(mark)
+		styles = receiveStyles(doc)
 	}
 	if exists(version) && version.String() != ownVersion() && l.method == http.MethodGet && ctx.Err() == nil {
 		// The app was updated, and new code cannot work with this page's.
@@ -527,6 +543,7 @@ func fetch(ctx context.Context, f *FrameHandle, l *load) (*result, error) {
 		}
 		return nil, errReplaced
 	}
+	out.styles = loadStyles(styles)
 	return out, nil
 }
 
@@ -559,7 +576,7 @@ func leave(url string, l *load) error {
 }
 
 func ownVersion() string {
-	return document().Call("querySelector", "script[data-app]").Call("getAttribute", "src").String()
+	return appScript(document()).Call("getAttribute", "src").String()
 }
 
 func findMark(doc js.Value, kind string) js.Value {

@@ -25,8 +25,20 @@ func AttrIf(name string, cond bool) Item {
 	return noItem{}
 }
 
+// Class returns the class attribute. It leaves out empty names. Package css creates
+// classes with styles.
+//
 //js:readonly
-func Class(names string) Item { return attr{"class", names} }
+func Class(names ...string) Item {
+	all := ""
+	for _, name := range names {
+		if all != "" && name != "" {
+			all += " "
+		}
+		all += name
+	}
+	return attr{"class", all}
+}
 
 //js:readonly
 func ID(id string) Item { return attr{"id", id} }

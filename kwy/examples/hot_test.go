@@ -133,6 +133,21 @@ func TestDev(t *testing.T) { testDev(t, "dev", false) }
 // TestDevYaegi does the same with the interpreter.
 func TestDevYaegi(t *testing.T) { testDev(t, "devYaegi", true) }
 
+func TestHotStyles(t *testing.T) {
+	t.Parallel()
+	runChrome(t, "hotStyles", func(t *testing.T) http.Handler {
+		dir := copyModule(t)
+		shop, _ := app.Open()
+		a := shop.App()
+		shop.Delay = func() {}
+		return editable(dir, evalCSP, a.Handler(kwy.Options{Assets: develop(t, build.Config{Dir: dir, Packages: []string{"./examples/shop/..."}}), Development: true}))
+	})
+}
+
+func TestDevStyles(t *testing.T) { testDev(t, "devStyles", false) }
+
+func TestDevStylesYaegi(t *testing.T) { testDev(t, "devStyles", true) }
+
 func testDev(t *testing.T, scenario string, interpret bool) {
 	t.Parallel()
 	runChrome(t, scenario, func(t *testing.T) http.Handler {

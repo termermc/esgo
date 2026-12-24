@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"syscall/js"
 )
 
@@ -20,6 +21,7 @@ var (
 // Start runs the browser part of Kwy for pages that are HTML. Package build
 // generates a program that calls it.
 func Start() {
+	takeStyles()
 	var observer js.Value
 	check := func() {
 		receiving = document().Get("readyState").String() == "loading"
@@ -55,12 +57,27 @@ func receiveFrames() {
 			if f.state != "wait" || f.stopped {
 				continue
 			}
-			template := document().Call("querySelector", `template[data-frame="`+f.id+`"]`)
+			template := f.template()
 			if !template.IsNull() && (!receiving || !template.Get("nextSibling").IsNull()) {
 				f.state = "ok"
 				template.Call("remove")
-				if f.latest == 0 { // nothing newer is loading
-					f.receiveLate(template)
+				var waiting []js.Value
+				if s := template.Call("getAttribute", "data-styles"); !s.IsNull() {
+					waiting = loadStyles(strings.Fields(s.String()))
+				}
+				show := func() {
+					if f.latest == 0 && !f.stopped { // nothing newer is loading
+						f.receiveLate(template)
+					}
+				}
+				if len(waiting) == 0 {
+					show()
+				} else {
+					go func() {
+						awaitStyles(waiting)
+						show()
+						receiveFrames()
+					}()
 				}
 				again = true // it can have frames too
 				break

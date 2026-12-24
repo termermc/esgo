@@ -22,10 +22,11 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 | Package | Contents |
 | --- | --- |
 | `kwy` | Components, islands, frames, and routes. Without the `js` tag it has the HTML renderer and HTTP handler, and with it the browser runtime. |
+| `kwy/css` | Style sheets. See [Styles](#styles). It does not import Kwy. |
 | `kwy/dom` | Typed browser APIs that shared components can mention. |
 | `kwy/build` | Compiles islands and browser programs, and writes static pages. Apps call it from a small Go program, so there is no configuration format. |
 
-`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), and `forms`.
+`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), a site where things go wrong (`failures`), pages with different style sheets (`styles`), and `forms`.
 
 ## Components
 
@@ -209,6 +210,8 @@ If the new HTML is from a version of the app with another runtime or island code
 <template data-frame="ID" data-status="500">…</template><!---->
 ```
 
+Style sheets are `<link rel="stylesheet" data-sheet>`. The runtime's script has the sheets for code that may load later in `data-sheets`. Frames that follow the page name theirs in `data-styles`, and other frames in the header `X-App-Styles`.
+
 ### Neutral output
 
 **Decided.** It must be possible for production output to have no references to Kwy.
@@ -265,6 +268,35 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 
 - A link loads its page early if it has `Prefetch`: once the pointer rests on it, or when it is pressed. This is not the default, because it runs actions for pages that may never be opened. The next navigation uses the page that was loaded, which Remix leaves to the browser's cache. A `POST` discards it, and so does a short time.
 - The title of a new page is announced to screen readers.
+
+## Styles
+
+**Decided.** Styles are in Go code, as plain CSS. There is no preprocessing and no code generation.
+
+```go
+var card = css.Class("card", `
+	padding: 1rem;
+	&:hover { background: var(--hover) }
+	@media (width < 40rem) { padding: 0 }
+`)
+
+Div(Class(card), …)
+```
+
+- A class is a string with the name as written, so HTML has readable names. `Class` takes several, and skips empty ones. Names must be unique in the whole app, and a duplicate stops the program at the start.
+- `css.Class`, `css.Keyframes`, and `css.FontFace` add to `css.Global`, which is on every page. `css.Raw` is for rules without a class, such as for `:root` and `body`, and only exists for that sheet: `var _ = css.Raw(…)`.
+- `css.New("editor")` returns another sheet, for large styles that few pages need. It has the same methods, apart from `Raw`. Pages that need to style something outside of them can use `body:has(&) { … }` in a class.
+- `css.Vendor("codemirror", text)` returns a sheet that starts with CSS from elsewhere, such as an embedded file. It loads with any class that is added to it.
+- Styles must be package variables, and CSS must be constant. Builds fail otherwise. Values that change belong in attributes or CSS variables.
+
+**Decided.** Sheets are files, such as `/_app/styles-xxxxxxxx.css`, with a hash of the content in the name. Browsers cache them forever.
+
+- The native program has the CSS. Servers serve the sheets from memory, and `build.Assets` writes them for static sites. Code for the browser only has the names of classes.
+- Pages link the sheets of the classes in them, in `<head>`, so styles need no JavaScript. They also link those of their islands, since islands can show other classes later.
+- Frames, pages from links, and code that loads later name the sheets that they need. The browser loads those before it shows the content. It also replaces sheets that have a new version.
+- Sheets stay once they have loaded. Those other than the global one only have classes, so they do not affect other pages.
+- The global sheet is first. The order of the others is undefined, so styles should not depend on it.
+- A program that serves an app must import the packages with its styles. If one is missing, pages are errors that name it. This matters for apps that run entirely in the browser.
 
 ## Forms
 
@@ -544,7 +576,7 @@ func (s *Server) Close() error                            // optional
 - `dev.Handler` combines these, so the program for production can use them in the same way.
 - The command compiles the code for the browser itself, and the server is another process behind a proxy. So islands and routes in the browser change right away, and the server follows.
 - The old server answers until the new one is built. It stops before the new one opens, because they could need the same database file or port. Only then do requests wait.
-- Then open pages load their content again. Islands, inputs, and children of islands keep their state, as with `FrameHandle.Reload`. The head changes too, and style sheets load again. A page that is the response to a form stays, since loading it again would send the form again.
+- Then open pages load their content again. Islands, inputs, and children of islands keep their state, as with `FrameHandle.Reload`. The head changes too, and style sheets that are files of the server load again. A page that is the response to a form stays, since loading it again would send the form again.
 - Errors from both compilers are on the page, and so is the output of a server that does not start.
 - State in the server's memory is lost when it restarts.
 - The proxy adds `'unsafe-eval'` to the site's `Content-Security-Policy`.
@@ -578,7 +610,17 @@ The interpreter can be replaced:
 - That module has a copy of one package of Yaegi with small changes. `yaegi/update.sh` applies them to other versions. A new version of Go needs one of Yaegi that supports it.
 - `TestDev` and `TestDevYaegi` run the same scenario.
 
-**Open:** constants and variables without a restart, which matters for styles in Go code.
+**Built:** [styles](#styles) change without waiting for the server.
+
+- The command reads the CSS from the Go source, and serves the sheets itself. Pages replace only the sheet that changed, once the new one has loaded. Islands, focus, and typed text stay, and so does the page's HTML.
+- If only CSS changed, the server is not built again. The next build includes those changes, so it can take longer: 12.5 s after CSS in a package that all components use.
+- With 200,000 lines, an edit arrives after 30 to 150 ms, also in a package that all components use. Before, that took 9 to 13 s.
+- Adding a style does not load the page again, because `hot` can add package variables that are never assigned and have a simple value. In the browser, a class is only its name.
+- CSS that uses constants waits for the server. So does removing a style, and the first use of a new sheet in an island.
+- Mistakes such as a missing `}` are on the page, which keeps the last good styles.
+- `build.Develop` without the command does the same. Its styles are those of the program that calls it, plus the changes.
+
+**Open:** other constants and variables without a restart.
 
 **Open:** `Options.MaxForm` is always the default with `kwy dev`.
 
@@ -588,10 +630,10 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation | 11,300 |
+| Runtime: islands, frames, HTML diffing, navigation, loading style sheets | 12,100 |
 | Fallback for browsers without the Navigation API, which only they load | 1,400 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server, without the fallback | 14,100 |
+| All of `friends`, which has no server, without the fallback | 14,900 |
 
 ## Known limits
 
@@ -607,7 +649,6 @@ Besides the [order of work](#order-of-work):
 
 - **Open.** [Mixins](#mixins).
 - **Open.** Showing frames while a page from a link is still loading. The browser now requests each slow frame separately. One response would need fewer requests, but also a parser for incomplete HTML in the runtime.
-- **Open.** CSS, including styles that only apply to one component. Remix's way is preferred so far, but other options must be compared first.
 - **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
 - Faster hot reloading of what a server renders. See [Development](#development).
 - Setting query parameters without writing the whole URL.

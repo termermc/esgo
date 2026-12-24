@@ -3,10 +3,12 @@
 package dev
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 
 	"pkg.termer.net/kwy"
+	"pkg.termer.net/kwy/css"
 )
 
 // Site is what an app needs to run with "kwy dev". It can also have these methods:
@@ -55,8 +57,19 @@ func (p *Program) Handler(manifest []byte) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Handler(p.site, kwy.Options{Assets: assets, Development: true}), nil
+	h := Handler(p.site, kwy.Options{Assets: assets, Development: true})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The command asks for this itself, and never sends such requests of browsers.
+		if r.URL.Path == assets.Path()+StylesPath {
+			json.NewEncoder(w).Encode(css.Rules())
+			return
+		}
+		h.ServeHTTP(w, r)
+	}), nil
 }
+
+// StylesPath is where a Program has its styles, after the path of the assets.
+const StylesPath = "@css"
 
 // Close closes the site.
 func (p *Program) Close() error {

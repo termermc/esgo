@@ -1,11 +1,11 @@
 // Loads an app during development, and changes the page when its code does.
 import { connect } from "./client.js"
 
-// The proxy of the dev command sends which run of the server made the page.
+// The proxy of the dev command sends which run of the server made the page, and the styles.
 const run = performance.getEntriesByType("navigation")[0]?.serverTiming?.find((t) => t.name === "app")?.description
 
-/** The elements in a head that a server may change, apart from the title. */
-const headOf = (doc) => [...doc.head.querySelectorAll("style, meta, link:not([rel=modulepreload])")]
+/** The elements in a head that a server may change, apart from the title and what Kwy changes. */
+const headOf = (doc) => [...doc.head.querySelectorAll("style, meta, link:not([rel=modulepreload], [data-sheet])")]
 
 /** The HTML of elements, before restyle changed them. */
 const original = new WeakMap()
@@ -25,37 +25,55 @@ const updateHead = (doc) => {
   for (const old of olds.slice(news.length)) old.remove()
 }
 
-/** Loads the style sheets of the site again, since files can be part of the server. */
-const restyle = (state) => {
-  for (const old of document.head.querySelectorAll("link[rel=stylesheet]")) {
-    const url = new URL(old.href)
-    if (url.origin !== location.origin) continue
-    const el = old.cloneNode()
-    original.set(el, html(old))
-    url.searchParams.set("@run", state)
-    el.href = url.href
-    // The old one stays until the new one is there, so that the page does not flicker.
-    el.addEventListener("load", () => old.remove())
-    el.addEventListener("error", () => old.remove())
-    old.after(el)
+/** Loads a style sheet again. */
+const reloadSheet = (old, version) => {
+  const url = new URL(old.href)
+  if (url.origin !== location.origin) return
+  const el = old.cloneNode()
+  original.set(el, html(old))
+  url.searchParams.set("@run", version)
+  el.setAttribute("href", url.pathname + url.search) // as in HTML, where the runtime looks for it
+  // The old one stays until the new one is there, so that the page does not flicker.
+  el.addEventListener("load", () => old.remove())
+  el.addEventListener("error", () => old.remove())
+  old.after(el)
+}
+
+/** Splits a state into that of the server, and the hashes of the sheets by name. */
+const parse = (state) => {
+  const [run, ...sheets] = state.split("~")
+  return { run, sheets: new Map(sheets.map((s) => s.split("."))) }
+}
+
+/** Shows the current style sheets, given the old and new state. It leaves out those that are the same. */
+const restyle = (from, to) => {
+  for (const link of document.head.querySelectorAll("link[rel=stylesheet]")) {
+    const name = "sheet" in link.dataset && /([^/]+)-dev\.css/.exec(link.href)?.[1]
+    if (!name) {
+      // Files can be part of the server.
+      if (from.run !== to.run) reloadSheet(link, to.run)
+    } else if (from.sheets.get(name) !== to.sheets.get(name)) reloadSheet(link, to.sheets.get(name) ?? "")
   }
 }
 
 /**
  * Starts the app. version is the version of its modules, or empty if it never compiled,
- * and the rest are paths of modules in it.
+ * and the rest are paths of modules in it, apart from the state for a page without one.
  */
-export const start = async ({ version, islands, kwy, runtime }) => {
+export const start = async ({ version, islands, kwy, runtime, state = "" }) => {
   let app
+  state = run ?? state
   const base = new URL("../@" + version + "/", import.meta.url).href
   connect({
     version,
-    state: run,
+    state,
     updated: ({ latest, stale }) => app?.Refresh(latest, stale),
-    changed: (state) => {
-      if (!app) return location.reload()
-      restyle(state)
-      app.ServerChanged(updateHead)
+    changed: (next) => {
+      const [from, to] = [parse(state), parse(next)]
+      state = next
+      if (from.run !== to.run && !app) return location.reload()
+      restyle(from, to)
+      if (from.run !== to.run) app.ServerChanged(updateHead)
     },
   })
   if (!version) return

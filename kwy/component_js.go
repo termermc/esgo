@@ -83,7 +83,14 @@ func (in *instance) update() meta.Promise[struct{}] {
 	if len(queue) == 0 {
 		// Wait, so that several updates in a row only render once.
 		start := js.Global().Get("Promise").Call("resolve")
+		render := js.FuncOf(func(js.Value, []js.Value) any {
+			flush()
+			return nil
+		})
 		flushed = meta.As[meta.Promise[struct{}]](start.Call("then", js.FuncOf(func(js.Value, []js.Value) any {
+			if exists(codeStyles) {
+				return codeStyles.Call("then", render)
+			}
 			flush()
 			return nil
 		})))

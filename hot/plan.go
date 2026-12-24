@@ -175,7 +175,8 @@ type Keep struct {
 // empty string if it can.
 //
 // Functions can always be replaced, unless they only run when the program starts.
-// Types and variables cannot, because existing values would not match.
+// Types and variables cannot, because existing values would not match. A new variable can
+// be added if it is a simple value that never changes.
 func NeedsReload(c compiler.Change) string {
 	d := c.New
 	if d == nil {
@@ -205,8 +206,8 @@ func NeedsReload(c compiler.Change) string {
 			return ""
 		}
 	case compiler.VarDecl:
-		if c.New == nil {
-			return "" // nothing uses it
+		if c.New == nil || c.Old == nil && fixed(d) {
+			return "" // nothing uses it yet, or any more
 		}
 	case compiler.InitDecl:
 		return "code that runs at the start changed"
@@ -214,6 +215,15 @@ func NeedsReload(c compiler.Change) string {
 		return "exports changed"
 	}
 	return fmt.Sprintf("%s %s changed", d.Kind, name)
+}
+
+// fixedValue matches a variable that is never assigned, and whose value is a string,
+// number, boolean, or null.
+var fixedValue = regexp.MustCompile(`^(?:export )?const [\w$]+ = (?:"(?:[^"\\\n]|\\.)*"|-?[\d.]+(?:e[+-]?\d+)?|true|false|null);?\s*$`)
+
+// fixed reports whether a declaration can be added like a constant.
+func fixed(d *compiler.Decl) bool {
+	return d.Kind == compiler.ConstDecl || d.Kind == compiler.VarDecl && fixedValue.MatchString(d.Code)
 }
 
 // Plan returns how to turn a program into its next version. The program loaded one
@@ -242,7 +252,7 @@ func Plan(loaded, applied, next *compiler.Result, needsReload func(compiler.Chan
 		had := names(old)
 		for i := range f.Decls {
 			d := &f.Decls[i]
-			if d.JS != "" && d.Code != "" && d.Kind != compiler.ImportDecl && d.Kind != compiler.VarDecl && (had[d.JS] == nil || had[d.JS].Kind != d.Kind) {
+			if d.JS != "" && d.Code != "" && d.Kind != compiler.ImportDecl && (d.Kind != compiler.VarDecl || fixed(d)) && (had[d.JS] == nil || had[d.JS].Kind != d.Kind) {
 				if added[path] == nil {
 					added[path] = map[string]*compiler.Decl{}
 				}
@@ -254,7 +264,7 @@ func Plan(loaded, applied, next *compiler.Result, needsReload func(compiler.Chan
 	var m *Module
 	for _, c := range changes {
 		d := c.New
-		if d == nil || d.JS == "" || d.Code == "" || d.Kind == compiler.VarDecl {
+		if d == nil || d.JS == "" || d.Code == "" || d.Kind == compiler.VarDecl && !fixed(d) {
 			continue
 		}
 		if d.Kind == compiler.ImportDecl {
@@ -291,6 +301,9 @@ func Plan(loaded, applied, next *compiler.Result, needsReload func(compiler.Chan
 			m.addScope(before, after[c.Path], next, added)
 		}
 		p := Part{Name: d.JS, Added: added[c.Path][d.JS] != nil, Kind: d.Kind, Code: wrap(d)}
+		if fixed(d) {
+			p.Kind = compiler.ConstDecl
+		}
 		if d.Kind == compiler.FuncDecl {
 			p.Keep = keep(d)
 		}
@@ -335,7 +348,7 @@ func (m *Module) addScope(before map[string]*compiler.File, f *compiler.File, ne
 				m.Imports = append(m.Imports, path)
 			}
 		case added[f.Path][d.JS] == nil:
-		case d.Kind == compiler.ConstDecl:
+		case fixed(d):
 			add(d.JS, "%s", d.Code)
 		case d.Kind == compiler.TypeDecl:
 			// There must only be one, or instanceof would not work.

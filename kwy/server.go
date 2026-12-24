@@ -21,12 +21,15 @@ type Assets struct {
 	runtime     assetFile
 	islands     map[string]assetFile
 	development bool
+	styles      string   // where the files handler has the current styles during development
+	styled      []string // packages with styles whose code is for the browser
 }
 
 type assetFile struct {
 	File    string   `json:"file"`
 	ID      string   `json:"id,omitempty"`      // of an island, in HTML
 	Imports []string `json:"imports,omitempty"` // what else to preload
+	Styles  []string `json:"styles,omitempty"`  // packages with styles in these files
 }
 
 // LoadAssets returns the assets of an earlier build. files has the files that the
@@ -43,6 +46,8 @@ func NewAssets(files http.Handler, manifest []byte) (*Assets, error) {
 		Runtime     assetFile            `json:"runtime"`
 		Islands     map[string]assetFile `json:"islands"`
 		Development bool                 `json:"development"`
+		Styles      string               `json:"styles"`
+		Styled      []string             `json:"styled"`
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		return nil, fmt.Errorf("kwy: invalid manifest: %w", err)
@@ -50,7 +55,7 @@ func NewAssets(files http.Handler, manifest []byte) (*Assets, error) {
 	if len(m.Path) < 3 || m.Path[0] != '/' || m.Path[len(m.Path)-1] != '/' || m.Runtime.File == "" {
 		return nil, errors.New("kwy: the manifest is not from this version of Kwy")
 	}
-	return &Assets{files: files, path: m.Path, runtime: m.Runtime, islands: m.Islands, development: m.Development}, nil
+	return &Assets{files: files, path: m.Path, runtime: m.Runtime, islands: m.Islands, development: m.Development, styles: m.Styles, styled: m.Styled}, nil
 }
 
 // Path returns the path of the URLs of the files, with a slash at both ends.
@@ -68,6 +73,9 @@ func (a *Assets) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	} else {
 		// The names contain a hash.
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	if a.serveStyles(w, strings.TrimPrefix(req.URL.Path, a.path)) {
+		return
 	}
 	http.StripPrefix(a.path, a.files).ServeHTTP(w, req)
 }
@@ -95,6 +103,9 @@ const (
 	// locationHeader has a URL that the whole page must go to. The status is 204, because
 	// scripts never see the Location of a redirect, and cannot follow it to other sites.
 	locationHeader = "X-App-Location"
+	// stylesHeader has the URLs of the style sheets for the content of a frame. Pages
+	// have them in their HTML.
+	stylesHeader = "X-App-Styles"
 )
 
 // Handler returns an HTTP handler for the app and its assets. It rejects forms from
@@ -253,6 +264,9 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 	if framed {
 		r.write(page)
 		text = r.b.String()
+		if urls := r.styleURLs(); urls != nil {
+			header.Set(stylesHeader, strings.Join(urls, " "))
+		}
 	} else {
 		state := "ok"
 		if s := c.status(); s != "" {
@@ -320,6 +334,9 @@ func (a *App) serve(w http.ResponseWriter, req *http.Request, o Options) {
 				attrs = ` data-location="` + html.EscapeString(sub.location) + `"`
 			} else if status != "" {
 				attrs = ` data-status="` + status + `"`
+			}
+			if len(sub.styles) > 0 {
+				attrs += ` data-styles="` + html.EscapeString(strings.Join(sub.styleURLs(), " ")) + `"`
 			}
 			io.WriteString(w, `<template data-frame="`+f.id+`"`+attrs+`>`+sub.b.String()+"</template><!---->")
 			wait(sub.pending)

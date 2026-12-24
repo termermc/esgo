@@ -3,11 +3,13 @@ package build
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,8 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"pkg.termer.net/kwy/css"
+	"pkg.termer.net/kwy/dev"
 	"pkg.termer.net/kwy/dev/process"
 )
 
@@ -80,7 +84,8 @@ func NewDevServer(cfg Config, app string) (*DevServer, error) {
 	assets.hot.Status = func() (string, []string) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return d.state(), d.errs
+		styles, errs := d.assets.styles.status()
+		return d.state() + styles, append(slices.Clip(d.errs), errs...)
 	}
 	d.runner, err = newRebuilder(dir, assets.gen, d.app)
 	return d, err
@@ -129,6 +134,7 @@ func (d *DevServer) Run(ctx context.Context) {
 		}
 	}()
 	d.watch.scan()
+	d.assets.styles.see(d.watch.files, nil)
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -140,6 +146,13 @@ func (d *DevServer) Run(ctx context.Context) {
 			start := time.Now()
 			c := d.watch.scan()
 			if c.any {
+				c.files = d.assets.styles.see(d.watch.files, c.files)
+				d.mu.Lock()
+				failed := d.failed // styles can be the reason
+				d.mu.Unlock()
+				if len(c.files) == 0 && !c.islands && !c.removed && !failed {
+					continue // pages get the styles from here
+				}
 				cancel() // what is being built is outdated
 				<-done
 				d.islands = d.islands || c.islands
@@ -160,6 +173,7 @@ func (d *DevServer) Run(ctx context.Context) {
 // rebuild makes the server match the source code.
 func (d *DevServer) rebuild(ctx context.Context) {
 	start := time.Now()
+	source := d.assets.styles.source()
 	d.update(func() { d.failed = false })
 	var islandsErr error
 	scanned := make(chan struct{})
@@ -198,6 +212,11 @@ func (d *DevServer) rebuild(ctx context.Context) {
 		default:
 			changed := r.Changed || !bytes.Equal(d.manifest, manifest)
 			d.files, d.manifest = nil, manifest
+			if changed {
+				if err := d.followStyles(ctx, old, source); err != nil {
+					d.Log.Print("kwy: ", err)
+				}
+			}
 			d.update(func() {
 				d.errs = nil
 				if changed {
@@ -265,6 +284,10 @@ func (d *DevServer) rebuild(ctx context.Context) {
 	if err == nil {
 		opened, err = next.send(ctx, process.Command{Manifest: manifest})
 	}
+	if err == nil {
+		next.addr = opened.Addr
+		err = d.followStyles(ctx, next, source)
+	}
 	if err != nil {
 		if next != nil {
 			next.stop()
@@ -296,6 +319,25 @@ func (d *DevServer) rebuild(ctx context.Context) {
 			d.Log.Print("kwy: the server stopped, and starts again when its code changes")
 		}
 	}()
+}
+
+// followStyles gets the styles of a server that was built from source.
+func (d *DevServer) followStyles(ctx context.Context, s *server, source map[string]*styleSource) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.addr+d.assets.urlPath+dev.StylesPath, nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var rules []css.Rule
+	if err := json.NewDecoder(res.Body).Decode(&rules); err != nil {
+		return fmt.Errorf("the server did not send its styles: %w", err)
+	}
+	d.assets.styles.follow(rules, source)
+	return nil
 }
 
 // fallBack compiles the server from now on, because another runner cannot run the app.
@@ -352,7 +394,8 @@ func (d *DevServer) findIslands(ctx context.Context) ([]island, error) {
 			}
 		})
 	}
-	return findIslands(d.assets.dir, patterns)
+	islands, _, err := findIslands(d.assets.dir, patterns)
+	return islands, err
 }
 
 // ServeHTTP implements http.Handler.
@@ -365,6 +408,8 @@ func (d *DevServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		d.mu.Lock()
 		s, failed, errs, state, changed := d.current, d.failed, d.errs, d.state(), d.changed
 		d.mu.Unlock()
+		styles, _ := d.assets.styles.status()
+		state += styles
 		if s != nil {
 			s.proxy.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), stateKey{}, state)))
 			return

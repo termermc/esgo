@@ -85,5 +85,5 @@ func TestWatcher(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
 		t.Fatal(err)
 	}
-	step("removed", changes{any: true, islands: true})
+	step("removed", changes{any: true, islands: true, removed: true})
 }

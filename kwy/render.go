@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"pkg.termer.net/esgo/weburl"
+	"pkg.termer.net/kwy/css"
 )
 
 // The HTML has comments that tell the browser where the parts of a page are. Each
@@ -29,7 +30,11 @@ import (
 //
 // A template that follows has the content in <template data-frame="ID">. It has
 // data-status for a status that is not a success, and data-location if the whole page
-// must go to another URL.
+// must go to another URL, and data-styles with the style sheets that it needs.
+//
+// The style sheets of a page are <link rel="stylesheet" data-sheet>. For those of code
+// that loads later, the runtime's script has data-sheets, which is a JSON object with the
+// URLs for each package that has its own.
 //
 // Nothing that a production build sends mentions Kwy, or the paths of the app's Go
 // packages.
@@ -59,6 +64,7 @@ type renderer struct {
 	b        strings.Builder
 	island   bool // inside an island, where handlers work
 	preloads []string
+	styles   []string // names of sheets, without the global one
 	pending  []*pending
 	lazy     []string // sources of lazy frames
 	ids      *int
@@ -161,6 +167,11 @@ func (r *renderer) element(n Node) {
 			value = a.value // there is no such attribute
 			continue
 		}
+		if a.name == "class" {
+			for name := range strings.FieldsSeq(a.value) {
+				r.style(css.SheetOf(name))
+			}
+		}
 		r.b.WriteString(" " + a.name + `="` + html.EscapeString(a.value) + `"`)
 	}
 	r.b.WriteString(">")
@@ -231,6 +242,7 @@ func (r *renderer) component(n Node) {
 	src, id := "", ""
 	if f, ok := r.assets.islands[is.name]; ok {
 		src, id = r.assets.path+f.File, f.ID
+		r.stylesOf(f)
 		if is.when == WhenLoaded {
 			r.preload(f)
 		}
@@ -371,6 +383,9 @@ func (r *renderer) include(sub *renderer) {
 			r.preloads = append(r.preloads, path)
 		}
 	}
+	for _, name := range sub.styles {
+		r.style(name)
+	}
 	r.pending = append(r.pending, sub.pending...)
 	r.lazy = append(r.lazy, sub.lazy...)
 	r.failed = r.failed || sub.failed
@@ -448,6 +463,8 @@ func (r *renderer) page(state, src string, write func()) string {
 	*r.ids++
 	id := strconv.Itoa(*r.ids)
 	write()
+	r.stylesOf(r.assets.runtime)
+	r.checkStyles()
 	body := r.b.String()
 	r.b.Reset()
 	lang := ""
@@ -459,6 +476,10 @@ func (r *renderer) page(state, src string, write func()) string {
 		title = r.app.Title
 	}
 	r.b.WriteString("<!doctype html>\n<html" + lang + `><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>` + html.EscapeString(title) + "</title>")
+	// They are first, so that Head can have styles that change them.
+	for _, url := range r.styleURLs() {
+		r.b.WriteString(`<link rel="stylesheet" data-sheet href="` + html.EscapeString(url) + `">`)
+	}
 	for _, n := range r.app.Head {
 		r.write(n)
 	}
@@ -470,7 +491,11 @@ func (r *renderer) page(state, src string, write func()) string {
 		}
 	}
 	// With async, islands work before slow frames arrive.
-	r.b.WriteString(`<script type="module" async data-app src="` + html.EscapeString(r.assets.path+r.assets.runtime.File) + `"></script></head><body>`)
+	later := ""
+	if s := r.assets.laterStyles(); s != "" {
+		later = ` data-sheets="` + html.EscapeString(s) + `"`
+	}
+	r.b.WriteString(`<script type="module" async data-app` + later + ` src="` + html.EscapeString(r.assets.path+r.assets.runtime.File) + `"></script></head><body>`)
 	r.b.WriteString(mark("f", state, id, "", src) + body + endMark + "<template data-end></template>")
 	return r.b.String()
 }

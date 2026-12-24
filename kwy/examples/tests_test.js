@@ -4,6 +4,11 @@ const edit = async (...edits) => {
   if (!res.ok) throw new Error(await res.text())
 }
 
+// sheets returns the names of the style sheets of package css.
+const sheets = () => all("head link[data-sheet]").map((l) => /([^/]+)-[^-]+\.css/.exec(l.href)[1]).filter((n, i, list) => n !== list[i - 1]).join(" ")
+const color = (selector) => win().getComputedStyle($(selector)).color
+const background = () => win().getComputedStyle(doc().body).backgroundColor
+
 const tests = {
   async server() {
     await fetch("/@hold")
@@ -670,7 +675,7 @@ const tests = {
     check("without loading the page", sameDocument())
     await edit([app, "Ten songs about travel.", "Nine songs."], [app, "max-width: 40rem", "max-width: 41rem"], [app, `Title: "Shop"`, `Title: "Store"`])
     await until("children of an island change", () => text(".about") === "Nine songs.")
-    check("so does the head", win().getComputedStyle(doc().body).maxWidth === "656px" && all("head style").length === 1)
+    await until("so does the head", () => win().getComputedStyle(doc().body).maxWidth === "656px" && all("head link[data-sheet]").length === 2)
 
     await edit([app, "H1(Text(a.title", "H1(Text(b.title"])
     await until("errors are shown", () => text("#esgo-errors")?.includes("undefined: b"))
@@ -783,6 +788,168 @@ const tests = {
     await pause(100)
     check("the problem is still there", text("[role=alert]") === "a server needs a name")
     check("without loading the page", sameDocument())
+  },
+
+  // Pages and frames wait for their style sheets, and nothing is without styles meanwhile.
+  async styles() {
+    await open("/")
+    await until("only the sheets of the page", () => sheets() === "styles panel") // the island's too
+    await until("global styles", () => color("h1") === "rgb(1, 2, 3)" && background() === "rgb(1, 1, 1)")
+    await until("the island works", () => { if (!$(".panel")) button("Panel").click(); return $(".panel") })
+    check("with styles", color(".panel") === "rgb(22, 23, 24)")
+
+    await fetch("/@hold")
+    all("nav a")[1].click()
+    await until("another sheet starts loading", () => sheets() === "styles panel editor")
+    await pause(100)
+    check("the page waits for it", text("h1") === "Home")
+    await fetch("/@release")
+    await until("and then changes", () => text("h1") === "Editor")
+    check("with styles", color("h1") === "rgb(4, 5, 6)")
+    check("another sheet can change the global one", color("p") === "rgb(10, 11, 12)")
+    check("a class can style the page", background() === "rgb(7, 8, 9)")
+
+    all("nav a")[0].click()
+    await until("back home", () => text("h1") === "Home")
+    check("the other sheet has no effect", color("h1") === "rgb(1, 2, 3)" && background() === "rgb(1, 1, 1)" && sheets() === "styles panel editor")
+
+    await fetch("/@hold")
+    $("#open").click()
+    await until("a frame's sheet starts loading", () => sheets().endsWith("box"))
+    await pause(100)
+    check("the frame waits for it", !$(".box"))
+    await fetch("/@release")
+    await until("and then changes", () => $(".box"))
+    check("with styles", color(".box") === "rgb(16, 17, 18)")
+    check("without loading the page", sameDocument())
+
+    // New versions.
+    await fetch("/@deploy")
+    $("#open").click()
+    await until("a frame brings a new version of a sheet", () => color("h1") === "rgb(50, 50, 50)")
+    await until("which replaces the old one", () => sheets() === "styles panel editor box" && all("link[data-sheet]").filter((l) => l.href.includes("styles")).length === 1)
+    check("without loading the page", sameDocument())
+
+    // A frame that follows the page, and has another one that does too.
+    await fetch("/@late")
+    await fetch("/@hold")
+    await open("/late", true)
+    check("the frame is not there yet", sheets() === "styles" && text("main p") === "Loading…")
+    await fetch("/@ready")
+    await until("its sheet starts loading", () => sheets() === "styles late")
+    await pause(100)
+    check("the frame waits for it", text("main p") === "Loading…")
+    await fetch("/@release")
+    await until("and then shows", () => $(".late"))
+    check("with styles", color(".late") === "rgb(13, 14, 15)")
+    await until("so does the one in it", () => $(".box") && color(".box") === "rgb(16, 17, 18)")
+
+    await open("/vendor")
+    await until("other rules", () => color(".cm-line") === "rgb(19, 20, 21)")
+  },
+
+  async stylesStatic() {
+    await open("/")
+    await until("sheets", () => sheets() === "styles panel" && color("h1") === "rgb(1, 2, 3)")
+    await until("the island works", () => { if (!$(".panel")) button("Panel").click(); return $(".panel") })
+    $("#open").click()
+    await until("a frame with another file", () => $(".box") && color(".box") === "rgb(16, 17, 18)")
+    all("nav a")[1].click()
+    await until("a page with another file", () => text("h1") === "Editor")
+    check("with styles", color("h1") === "rgb(4, 5, 6)")
+    check("without loading it fully", sameDocument())
+  },
+
+  // An app without a server, with code that loads later.
+  async stylesBrowser() {
+    await open("/", true)
+    await until("page", () => $("h1"))
+    check("which has styles at once", color("h1") === "rgb(1, 2, 3)" && color(".side") === "rgb(28, 29, 30)" && sheets() === "styles side")
+    await fetch("/@hold")
+    button("More").click()
+    await until("the sheet loads with the code", () => sheets() === "styles side heavy")
+    await pause(100)
+    check("the component waits for it", !$(".chart"))
+    await fetch("/@release")
+    await until("and then changes", () => $(".chart"))
+    check("with styles", color(".chart") === "rgb(25, 26, 27)")
+
+    await open("/", true)
+    await until("page", () => $("h1"))
+    all("a")[0].click()
+    await until("a route loads code and a sheet", () => $(".chart") && !$("h1"))
+    check("with styles", color(".chart") === "rgb(25, 26, 27)" && sheets() === "styles side heavy" && sameDocument())
+  },
+
+  // CSS changes during development.
+  async hotStyles() {
+    const islands = "examples/shop/islands/islands.go"
+    await open("/albums/blue")
+    await until("island works", () => { button("Likes").click(); return Number(text("header button").slice(7)) > 2 })
+    const likes = text("header button")
+    const border = () => win().getComputedStyle($("header button")).borderTopWidth
+    check("with styles", border() === "1px")
+    $("input[name=text]").value = "typed"
+    await edit([islands, "border: 1px solid", "border: 3px solid"])
+    await until("CSS changes", () => border() === "3px")
+    check("the island keeps its state", text("header button") === likes)
+    await until("the old sheet is gone", () => all("link[data-sheet]").length === 2)
+    await edit([islands, "border: 3px solid var(--accent);", "border: 3px solid var(--accent); }"])
+    await until("mistakes are shown", () => text("#esgo-errors")?.includes("there is a } without a {"))
+    check("with the last good styles", border() === "3px")
+    await edit([islands, "border: 3px solid var(--accent); }", "border: 4px solid var(--accent);"])
+    await until("and fixed", () => border() === "4px" && !$("#esgo-errors"))
+
+    // A new class, in a component that keeps its state.
+    await edit([islands, "var counter =", 'var loud = css.Class("loud", "letter-spacing: 5px")\n\nvar counter ='], [islands, "Class(counter)", "Class(counter, loud)"])
+    await until("a new class works", () => win().getComputedStyle($("header button")).letterSpacing === "5px")
+    check("the island still keeps its state", text("header button") === likes)
+    await edit([islands, "letter-spacing: 5px", "letter-spacing: 6px"])
+    await until("and changes", () => win().getComputedStyle($("header button")).letterSpacing === "6px")
+    check("typed text stays", $("input[name=text]").value === "typed")
+    check("without loading the page", sameDocument())
+  },
+
+  // The same with the command kwy dev, whose server is another program.
+  async devStyles() {
+    const app = "examples/shop/app/app.go"
+    const islands = "examples/shop/islands/islands.go"
+    await tests.hotStyles()
+    const run = async () => (await fetch("/")).headers.get("server-timing").match(/"(.*?)~/)[1]
+    const width = () => win().getComputedStyle(doc().body).maxWidth
+    // The server has all of that soon.
+    await until("the server follows", () => win().fetch("/").then((r) => r.text()).then((t) => { win().found = t.includes("counter loud") }) && win().found)
+    await pause(500)
+    const before = await run()
+    win().mark = $("h1").firstChild
+    await edit([app, "max-width: 40rem", "max-width: 41rem"])
+    await until("rules without a class change", () => width() === "656px")
+    await edit([app, "max-width: 41rem", "max-width: 42rem"])
+    await until("again", () => width() === "672px")
+    await edit([app, "border-left: 3px", "border-left: 7px"])
+    await until("disclosure is interactive", () => { if (!$(".about")) button("About").click(); return $(".about") })
+    await until("another sheet changes", () => win().getComputedStyle($(".about")).borderLeftWidth === "7px")
+    await pause(500)
+    check("the server is still the same", (await run()) === before)
+    check("the page's HTML too", $("h1").firstChild === win().mark)
+
+    await edit([app, `css.Class("tall", "height: 150vh")`, `css.Class("tall", "height: "+size)\n\nconst size = "160vh"`])
+    await until("a constant needs the server", () => win().fetch("/_app/@css/styles-dev.css").then((r) => r.text()).then((t) => { win().found = t.includes("height: 160vh") }) && win().found)
+    check("which has the other changes", width() === "672px")
+    await edit([app, `Class("tall",`, `Class("high",`])
+    await until("a class can get another name", () => win().fetch("/_app/@css/styles-dev.css").then((r) => r.text()).then((t) => { win().found = t.includes(".high {") && !t.includes(".tall") }) && win().found)
+    check("without loading the page", sameDocument())
+    await until("each sheet is there once", () => all("link[data-sheet]").length === 2)
+
+    // A new sheet, for an island that is there.
+    const kept = text("header button")
+    await edit([islands, "var counter =", 'var extra = css.New("extra").Class("extra", "word-spacing: 9px")\n\nvar counter ='], [islands, "Class(counter, loud)", "Class(counter, loud, extra)"])
+    await until("a new sheet works", () => win().getComputedStyle($("header button")).wordSpacing === "9px")
+    await edit([islands, "word-spacing: 9px", "word-spacing: 8px"])
+    await until("and changes", () => win().getComputedStyle($("header button")).wordSpacing === "8px")
+    await until("each sheet is still there once", () => all("link[data-sheet]").length === 3)
+    check("the island still keeps its state", text("header button") === kept)
+    check("still without loading the page", sameDocument())
   },
 
   // The file with the fallback does not load.

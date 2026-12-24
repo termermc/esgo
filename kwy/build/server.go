@@ -25,6 +25,7 @@ type server struct {
 	program os.FileInfo
 	conn    net.Conn
 	replies chan process.Reply // closed when the connection ends
+	addr    string             // of the app
 	proxy   *httputil.ReverseProxy
 	idle    func()
 	exited  chan struct{}

@@ -6,8 +6,15 @@ import (
 	"strconv"
 
 	. "pkg.termer.net/kwy"
+	"pkg.termer.net/kwy/css"
 	"pkg.termer.net/kwy/dom"
 )
+
+var counter = css.Class("counter", `
+	border: 3px solid var(--accent);
+	border-radius: 4px;
+	&:hover { background: #eee }
+`)
 
 type CounterProps struct {
 	Label   string `json:"label"`
@@ -19,7 +26,7 @@ type CounterProps struct {
 func Counter(h *Handle[CounterProps]) Render {
 	count := h.Props().Initial
 	return func() Node {
-		return Button(Class("counter"),
+		return Button(Class(counter),
 			On("click", func(ctx context.Context, e dom.Event) {
 				count++
 				h.Update()
@@ -27,6 +34,10 @@ func Counter(h *Handle[CounterProps]) Render {
 			Text(h.Props().Label+": "+strconv.Itoa(count)))
 	}
 }
+
+var disclosure = css.Class("disclosure", `
+	[aria-expanded="true"] { font-weight: bold }
+`)
 
 type DisclosureProps struct {
 	Title string `json:"title"`
@@ -37,7 +48,7 @@ type DisclosureProps struct {
 func Disclosure(h *Handle[DisclosureProps]) Render {
 	open := false
 	return func() Node {
-		return Section(Class("disclosure"),
+		return Section(Class(disclosure),
 			Button(
 				Attr("aria-expanded", strconv.FormatBool(open)),
 				On("click", func(ctx context.Context, e dom.Event) {
@@ -57,7 +68,7 @@ type ReloadProps struct {
 func Reload(h *Handle[ReloadProps]) Render {
 	busy := false
 	return func() Node {
-		return Button(Class("reload"), AttrIf("disabled", busy),
+		return Button(AttrIf("disabled", busy),
 			On("click", func(ctx context.Context, e dom.Event) {
 				busy = true
 				h.Update()

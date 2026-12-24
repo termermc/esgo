@@ -124,7 +124,14 @@ func (is *IslandRoot) load() {
 	}
 	is.wanted = true
 	if f := setups[is.name]; f != nil {
-		f(is)
+		if codeStyles.IsUndefined() {
+			f(is)
+			return
+		}
+		go func() {
+			await(codeStyles)
+			is.load()
+		}()
 		return
 	}
 	if is.url == "" || requested[is.name] != "" {

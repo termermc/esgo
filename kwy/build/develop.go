@@ -13,16 +13,21 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"pkg.termer.net/esgo/compiler"
 	"pkg.termer.net/esgo/hot"
 	"pkg.termer.net/kwy"
+	"pkg.termer.net/kwy/css"
 )
 
 // Develop is like Assets, but for development: the code is compiled when a browser asks
 // for it, and changes to it appear on open pages without loading them again. Only what
 // runs in the browser changes, which is islands and routes of kwy.Run. New islands need
 // a new call.
+//
+// Styles change on open pages too, if their CSS is a literal. The first ones are those of
+// this program, so it must import the packages that have them.
 //
 // It writes nothing to cfg.Out, and ignores cfg.Manifest and cfg.Development. A
 // Content-Security-Policy must allow 'unsafe-eval' for scripts, or pages load again
@@ -32,7 +37,26 @@ func Develop(cfg Config) (*kwy.Assets, error) {
 	if err != nil {
 		return nil, err
 	}
-	islands, err := findIslands(d.dir, cfg.Packages)
+	// The styles of this program, with changes that are found while a page is open.
+	watch := newWatcher(d.dir)
+	watch.scan()
+	d.styles.see(watch.files, nil)
+	d.styles.follow(css.Rules(), d.styles.source())
+	var mu sync.Mutex
+	var next time.Time
+	d.hot.Status = func() (string, []string) {
+		mu.Lock()
+		if start := time.Now(); start.After(next) {
+			if c := watch.scan(); c.any {
+				d.styles.see(watch.files, c.files)
+			}
+			next = time.Now().Add(max(watchInterval, 20*time.Since(start)))
+		}
+		mu.Unlock()
+		return d.styles.status()
+	}
+	d.alone = true
+	islands, _, err := findIslands(d.dir, cfg.Packages)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +80,13 @@ func newDeveloper(cfg Config) (*developer, error) {
 		// The packages must stay. Another program that uses the same directory writes the
 		// same ones, unless its islands are different.
 		gen: ".kwy/dev-" + shortHash(cfg.Browser+"\n"+strings.Join(cfg.Packages, "\n")),
-		hot: hot.NewServer(compiler.Config{Dir: dir, SourceMaps: true}),
+		hot: hot.NewServer(compiler.Config{Dir: dir, SourceMaps: true, Output: func(f *compiler.File) error {
+			// Whether a package has styles can change, and pages ignore others.
+			if f.Package != "" && f.Code != "" {
+				f.Code += announce([]string{f.Package})
+			}
+			return nil
+		}}),
 	}, nil
 }
 
@@ -69,11 +99,11 @@ func (d *developer) setIslands(islands []island) error {
 	if err := removeOthers(filepath.Join(d.dir, d.gen), append(slices.Clone(ids), "runtime", "server", "yaegi")); err != nil {
 		return err
 	}
-	paths, err := importPaths(d.dir, patterns)
+	paths, styled, err := importPaths(d.dir, patterns)
 	if err != nil {
 		return err
 	}
-	m := manifest{Path: d.urlPath, Runtime: asset{File: startPath}, Islands: map[string]asset{}, Development: true}
+	m := manifest{Path: d.urlPath, Runtime: asset{File: startPath}, Islands: map[string]asset{}, Development: true, Styles: stylesPath, Styled: styled}
 	files := map[string]string{}
 	for i, is := range islands {
 		m.Islands[is.name()] = asset{ID: ids[i]}
@@ -123,11 +153,16 @@ func removeOthers(dir string, keep []string) error {
 // startPath is the script that each page loads.
 const startPath = "@hot/start.js"
 
+// stylesPath is where the current style sheets are. See Assets.styleURL in package kwy.
+const stylesPath = "@css/"
+
 // developer serves the code for the browser during development.
 type developer struct {
 	dir, gen, urlPath, browser string
 
-	hot *hot.Server
+	hot    *hot.Server
+	styles liveStyles
+	alone  bool // there is no DevServer, which adds the state to pages
 
 	mu      sync.Mutex
 	runtime string            // import path
@@ -140,7 +175,14 @@ var developJS string
 
 func (d *developer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	text := developJS
-	switch strings.TrimPrefix(req.URL.Path, "/") {
+	path := strings.TrimPrefix(req.URL.Path, "/")
+	if name, ok := strings.CutPrefix(path, stylesPath); ok {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, d.styles.text(strings.TrimSuffix(name, "-dev.css")))
+		return
+	}
+	switch path {
 	case startPath:
 		text = d.start()
 	case "@hot/develop.js":
@@ -175,9 +217,11 @@ func (d *developer) start() string {
 			paths[id] = files[pkg]
 		}
 	}
-	return fmt.Sprintf("import { start } from \"./develop.js\"\nawait start(%s)\n", quote(map[string]any{
-		"version": version, "islands": paths, "kwy": files[kwyPath], "runtime": files[runtime],
-	}))
+	options := map[string]any{"version": version, "islands": paths, "kwy": files[kwyPath], "runtime": files[runtime]}
+	if d.alone {
+		options["state"], _ = d.styles.status()
+	}
+	return fmt.Sprintf("import { start } from \"./develop.js\"\nawait start(%s)\n", quote(options))
 }
 
 func quote(v any) string {

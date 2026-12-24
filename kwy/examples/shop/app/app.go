@@ -13,6 +13,7 @@ import (
 	"time"
 
 	. "pkg.termer.net/kwy"
+	"pkg.termer.net/kwy/css"
 	"pkg.termer.net/kwy/examples/shop/islands"
 	"pkg.termer.net/kwy/form"
 )
@@ -42,7 +43,7 @@ func Open() (*Shop, error) {
 
 // App returns the pages.
 func (s *Shop) App() *App {
-	a := &App{Title: "Shop", Lang: "en", Layout: layout, Head: []Node{El("style", Text(style))}}
+	a := &App{Title: "Shop", Lang: "en", Layout: layout}
 	a.Get("/", s.home)
 	a.Get("/albums/{id}", s.album)
 	a.Get("/albums/{id}/recommended", s.recommended)
@@ -66,8 +67,28 @@ func (s *Shop) Handler(pages http.Handler) http.Handler {
 	return mux
 }
 
-const style = `body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }
-.tall { height: 150vh }`
+var _ = css.Raw(`
+:root { --accent: teal }
+body {
+	font: 16px/1.5 system-ui;
+	max-width: 40rem;
+	margin: 2rem auto;
+	padding: 0 1rem;
+}
+`)
+
+var tall = css.Class("tall", "height: 150vh")
+
+// Only the pages of albums use these.
+var (
+	albumStyles = css.New("album")
+
+	about = albumStyles.Class("about", `
+		padding-left: 1rem;
+		border-left: 3px solid var(--accent);
+	`)
+	loads = albumStyles.Class("loads", "color: gray")
+)
 
 func layout(c *Context, page Node) Node {
 	return Group(
@@ -84,7 +105,7 @@ func (s *Shop) home(c *Context) (Node, error) {
 		Ul(Map(albums, func(a album) Node {
 			return Li(Key(a.id), A(Href("/albums/"+a.id), Text(a.title)))
 		})),
-		Div(Class("tall")),
+		Div(Class(tall)),
 		Island(islands.Counter, islands.CounterProps{Label: "At the bottom"}, WhenVisible, Key("bottom")),
 		Frame("/time", Lazy, Fallback(P(Text("Loading the time…"))))), nil
 }
@@ -107,7 +128,7 @@ func (s *Shop) album(c *Context) (Node, error) {
 	return Group(
 		H1(Text(a.title)),
 		Island(islands.Disclosure, islands.DisclosureProps{Title: "About"},
-			P(Class("about"), Text(a.about)),
+			P(Class(about), Text(a.about)),
 			Island(islands.Counter, islands.CounterProps{Label: "Useful"})),
 		Frame("/albums/"+a.id+"/reviews", Named("reviews")),
 		Frame("/albums/"+a.id+"/recommended", Named("recommended"), Fallback(P(Text("Loading recommendations…")))),
@@ -121,7 +142,7 @@ func (s *Shop) recommended(c *Context) (Node, error) {
 	s.loads++
 	return Section(ID("recommended"),
 		H2(Text("Recommended")),
-		P(Class("loads"), Text("Loaded "+strconv.Itoa(s.loads)+" times")),
+		P(Class(loads), Text("Loaded "+strconv.Itoa(s.loads)+" times")),
 		Island(islands.Counter, islands.CounterProps{Label: "Agree"}),
 		Ul(Map(albums, func(a album) Node {
 			return If(a.id != c.Param("id"), Li(Key(a.id), A(Href("/albums/"+a.id), Text(a.title))))

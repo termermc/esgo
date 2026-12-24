@@ -132,7 +132,8 @@ func TestIslandHTML(t *testing.T) {
 	text := body(get(t, a.Handler(Options{Assets: testAssets(t), Development: true}), "/", nil))
 	for _, want := range []string{
 		`<title>&lt;T&gt;</title>`,
-		`<link rel="modulepreload" href="/js/box.js"><link rel="modulepreload" href="/js/shared.js"><script type="module" async data-app src="/js/run.js">`,
+		`<link rel="modulepreload" href="/js/box.js"><link rel="modulepreload" href="/js/shared.js"><script type="module" async data-app data-sheets="`,
+		` src="/js/run.js">`,
 		`<!--[i now /js/box.js box_1 a%20b {"text":"--\u003e\u003cscript\u003e"}--><div>--&gt;&lt;script&gt;<!--[s-->kid<!--[i idle /js/box.js box_1  {"text":"in"}--><div>in</div><!--]--><!--]--></div><!--]-->`,
 	} {
 		if !strings.Contains(text, want) {

@@ -9,7 +9,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"hash/fnv"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -25,6 +24,7 @@ import (
 
 	"pkg.termer.net/esgo/compiler"
 	"pkg.termer.net/kwy"
+	"pkg.termer.net/kwy/css"
 )
 
 const kwyPath = "pkg.termer.net/kwy"
@@ -66,12 +66,15 @@ type manifest struct {
 	Runtime     asset            `json:"runtime"`
 	Islands     map[string]asset `json:"islands"`
 	Development bool             `json:"development,omitempty"`
+	Styles      string           `json:"styles,omitempty"` // only for Develop
+	Styled      []string         `json:"styled,omitempty"`
 }
 
 type asset struct {
 	File    string   `json:"file"`
 	ID      string   `json:"id,omitempty"`
 	Imports []string `json:"imports,omitempty"`
+	Styles  []string `json:"styles,omitempty"`
 }
 
 // urlPath returns the URL path of the files, with a slash at both ends.
@@ -138,7 +141,7 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 	if err := checkOwned(assets); err != nil {
 		return nil, err
 	}
-	islands, err := findIslands(dir, cfg.Packages)
+	islands, checked, err := findIslands(dir, cfg.Packages)
 	if err != nil {
 		return nil, err
 	}
@@ -158,11 +161,30 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 		return nil, err
 	}
 
-	paths, err := importPaths(dir, patterns)
+	paths, styled, err := importPaths(dir, patterns)
 	if err != nil {
 		return nil, err
 	}
-	res, err := compiler.Compile(compiler.Config{Dir: dir, Bundle: !cfg.Development, Development: cfg.Development, SourceMaps: cfg.Development}, patterns...)
+	if err := checkStyles(dir, styled, checked); err != nil {
+		return nil, err
+	}
+	stylesIn := func(f *compiler.File) []string {
+		return slices.DeleteFunc(append(slices.Clone(f.Packages), f.Package), func(p string) bool {
+			return !slices.Contains(styled, p)
+		})
+	}
+	output := func(f *compiler.File) error {
+		pkgs := slices.Compact(slices.Sorted(slices.Values(stylesIn(f))))
+		switch {
+		case len(pkgs) == 0:
+		case cfg.Development:
+			f.Code += announce(pkgs) // at the end, because of source maps
+		default:
+			f.Code = announce(pkgs) + f.Code
+		}
+		return nil
+	}
+	res, err := compiler.Compile(compiler.Config{Dir: dir, Bundle: !cfg.Development, Development: cfg.Development, SourceMaps: cfg.Development, Output: output}, patterns...)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +211,11 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 		a := asset{File: file}
 		seen := map[string]bool{file: true}
 		for list := []string{file}; len(list) > 0; list = list[1:] {
+			for _, pkg := range stylesIn(files[list[0]]) {
+				if !slices.Contains(a.Styles, pkg) {
+					a.Styles = append(a.Styles, pkg)
+				}
+			}
 			for _, imp := range files[list[0]].Imports {
 				if files[imp.Path] != nil && !imp.Dynamic && !seen[imp.Path] {
 					seen[imp.Path] = true
@@ -199,7 +226,7 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 		}
 		return a, nil
 	}
-	manifest := manifest{Path: urlPath, Islands: map[string]asset{}, Development: cfg.Development}
+	manifest := manifest{Path: urlPath, Islands: map[string]asset{}, Development: cfg.Development, Styled: styled}
 	if manifest.Runtime, err = find(paths[0]); err != nil {
 		return nil, err
 	}
@@ -229,6 +256,12 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 			}
 		}
 	}
+	// Only those that this program has. A server sends its own.
+	for _, f := range css.Files() {
+		if err := writeFile(filepath.Join(assets, f.Name()), f.Text); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.Manifest != "" {
 		name := cfg.Manifest
 		if !filepath.IsAbs(name) {
@@ -243,11 +276,14 @@ func Assets(cfg Config) (*kwy.Assets, error) {
 
 var validPath = regexp.MustCompile(`^[A-Za-z0-9/._~-]+$`)
 
+// styleFile matches the name of a sheet. See css.File.
+var styleFile = regexp.MustCompile(`-[a-z2-7]{8}\.css$`)
+
 // checkOwned returns an error if a directory has files that are not from a build,
 // because a new build removes it.
 func checkOwned(dir string) error {
 	err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".js.map") {
+		if err != nil || d.IsDir() || strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".js.map") || styleFile.MatchString(name) {
 			return err
 		}
 		return fmt.Errorf("kwy: %s is not from a build; use another Config.Path, or remove it", name)
@@ -258,11 +294,7 @@ func checkOwned(dir string) error {
 	return err
 }
 
-func shortHash(s string) string {
-	h := fnv.New32a()
-	h.Write([]byte(s))
-	return strconv.FormatUint(uint64(h.Sum32()), 36)
-}
+func shortHash(s string) string { return kwy.PackageID(s) }
 
 // writeFile only writes files that change, so that nothing that watches them reacts.
 func writeFile(name, content string) error {
@@ -275,12 +307,12 @@ func writeFile(name, content string) error {
 	return os.WriteFile(name, []byte(content), 0o644)
 }
 
-// importPaths returns the import path of each pattern, which matches one package.
-func importPaths(dir string, patterns []string) ([]string, error) {
-	var out []string
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedFiles, Dir: dir, Env: append(os.Environ(), "GOOS=js", "GOARCH=wasm")}, patterns...)
+// importPaths returns the import path of each pattern, which matches one package. It also
+// returns which packages have styles, out of these and all that they import.
+func importPaths(dir string, patterns []string) (out, styled []string, err error) {
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps, Dir: dir, Env: append(os.Environ(), "GOOS=js", "GOARCH=wasm")}, patterns...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, pattern := range patterns {
 		full := filepath.Join(dir, filepath.FromSlash(pattern))
@@ -288,25 +320,34 @@ func importPaths(dir string, patterns []string) ([]string, error) {
 			return p.PkgPath == pattern || len(p.GoFiles) > 0 && filepath.Dir(p.GoFiles[0]) == full
 		})
 		if i < 0 {
-			return nil, fmt.Errorf("kwy: %s is not a package", pattern)
+			return nil, nil, fmt.Errorf("kwy: %s is not a package", pattern)
 		}
 		out = append(out, pkgs[i].PkgPath)
 	}
-	return out, nil
+	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		if p.Imports[cssPath] != nil {
+			styled = append(styled, p.PkgPath)
+		}
+	})
+	slices.Sort(styled)
+	return out, styled, nil
 }
 
+// typedMode loads the syntax and types of packages.
+const typedMode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedExportFile
+
 // findIslands returns the components that native code in the packages passes to
-// kwy.Island.
-func findIslands(dir string, patterns []string) ([]island, error) {
+// kwy.Island, and the paths of the packages. It also checks their styles.
+func findIslands(dir string, patterns []string) (islands []island, checked []string, err error) {
 	if len(patterns) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	pkgs, err := packages.Load(&packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedExportFile,
+		Mode: typedMode,
 		Dir:  dir,
 	}, patterns...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var errs []error
 	found := map[string]island{}
@@ -314,6 +355,8 @@ func findIslands(dir string, patterns []string) ([]island, error) {
 		for _, err := range pkg.Errors {
 			errs = append(errs, err)
 		}
+		checked = append(checked, pkg.PkgPath)
+		errs = append(errs, styleMistakes(pkg)...)
 		for _, file := range pkg.Syntax {
 			ast.Inspect(file, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
@@ -338,9 +381,9 @@ func findIslands(dir string, patterns []string) ([]island, error) {
 		}
 	}
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, nil, errors.Join(errs...)
 	}
-	return slices.SortedFunc(maps.Values(found), func(a, b island) int { return strings.Compare(a.name(), b.name()) }), nil
+	return slices.SortedFunc(maps.Values(found), func(a, b island) int { return strings.Compare(a.name(), b.name()) }), checked, nil
 }
 
 func object(info *types.Info, e ast.Expr) types.Object {

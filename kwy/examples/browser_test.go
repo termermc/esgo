@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,8 @@ import (
 	forms "pkg.termer.net/kwy/examples/forms/app"
 	mixed "pkg.termer.net/kwy/examples/mixed/app"
 	"pkg.termer.net/kwy/examples/shop/app"
+	styles "pkg.termer.net/kwy/examples/styles/app"
+	"pkg.termer.net/kwy/examples/styles/client"
 )
 
 var (
@@ -129,6 +132,101 @@ func TestForms(t *testing.T) {
 		runChrome(t, "forms", func(*testing.T) http.Handler {
 			return unreliable(forms.New().Handler(kwy.Options{Assets: assets, Development: development}))
 		})
+	})
+}
+
+// slowStyles delays style sheets other than the global one until /@release. After
+// /@deploy, the frame /box is from a site with a new version of that one.
+func slowStyles(site http.Handler) http.Handler {
+	var gate sync.RWMutex
+	var deployed atomic.Bool
+	global := regexp.MustCompile(`styles-\w{8}\.css`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
+	mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
+	mux.HandleFunc("GET /@deploy", func(http.ResponseWriter, *http.Request) { deployed.Store(true) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_app/styles-new.css" {
+			w.Header().Set("Content-Type", "text/css")
+			io.WriteString(w, ".title { color: rgb(50, 50, 50) }")
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".css") && !global.MatchString(r.URL.Path) {
+			gate.RLock()
+			gate.RUnlock()
+		}
+		if !deployed.Load() || r.URL.Path != "/box" {
+			site.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		site.ServeHTTP(rec, r)
+		for name, values := range rec.Header() {
+			w.Header()[name] = []string{global.ReplaceAllString(values[0], "styles-new.css")}
+		}
+		w.WriteHeader(rec.Code)
+		io.WriteString(w, global.ReplaceAllString(rec.Body.String(), "styles-new.css"))
+	})
+	return mux
+}
+
+// noStyles checks that no code for the browser has CSS.
+func noStyles(t *testing.T, out string) {
+	t.Helper()
+	sheets := 0
+	err := filepath.WalkDir(out, func(name string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(name)
+		if strings.HasSuffix(name, ".js") && strings.Contains(string(data), "rgb(") {
+			t.Errorf("%s has CSS", name)
+		}
+		if strings.HasSuffix(name, ".css") {
+			sheets++
+		}
+		return err
+	})
+	if err != nil || sheets < 5 {
+		t.Errorf("there are %d style sheets, %v", sheets, err)
+	}
+}
+
+func TestStyles(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/styles/app", "./examples/styles/islands"}, Development: development})
+		noStyles(t, out)
+		runChrome(t, "styles", func(t *testing.T) http.Handler {
+			var gate sync.RWMutex
+			site := slowStyles(styles.New(func() { gate.RLock(); gate.RUnlock() }).Handler(kwy.Options{Assets: assets, Development: development}))
+			mux := http.NewServeMux()
+			mux.Handle("/", site)
+			mux.HandleFunc("GET /@late", func(http.ResponseWriter, *http.Request) { gate.Lock() })
+			mux.HandleFunc("GET /@ready", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
+			return mux
+		})
+	})
+}
+
+func TestStylesStatic(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Packages: []string{"./examples/styles/app", "./examples/styles/islands"}, Development: development})
+		if err := build.Pages(out, styles.New(func() {}), assets, "/", "/editor", "/late", "/box", "/vendor"); err != nil {
+			t.Fatal(err)
+		}
+		runChrome(t, "stylesStatic", func(*testing.T) http.Handler { return slowStyles(http.FileServer(http.Dir(out))) })
+	})
+}
+
+func TestStylesBrowser(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		out, assets := buildAssets(t, build.Config{Browser: "./examples/styles/browser", Development: development})
+		noStyles(t, out)
+		shell, err := client.New().ShellHandler(assets, kwy.P(kwy.Text("Loading…")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runChrome(t, "stylesBrowser", func(*testing.T) http.Handler { return slowStyles(shell) })
 	})
 }
 
@@ -264,10 +362,13 @@ func TestNoReferences(t *testing.T) {
 			texts[kind+" "+path] = fmt.Sprint(w.Header()) + w.Body.String()
 		}
 	}
-	scripts := 0
+	scripts, sheets := 0, 0
 	for name, text := range texts {
 		if strings.HasPrefix(name, "/static/js/") {
 			scripts++
+		}
+		if strings.HasSuffix(name, ".css") {
+			sheets++
 		}
 		for _, word := range []string{"kwy", "esgo", "termer", "examples/shop"} {
 			if i := strings.Index(strings.ToLower(text), word); i >= 0 {
@@ -275,8 +376,11 @@ func TestNoReferences(t *testing.T) {
 			}
 		}
 	}
-	if scripts < 4 {
-		t.Errorf("only %d scripts were checked", scripts)
+	if sheets < 2 {
+		t.Errorf("only %d style sheets were checked", sheets)
+	}
+	if scripts-sheets < 4 {
+		t.Errorf("only %d scripts were checked", scripts-sheets)
 	}
 }
 

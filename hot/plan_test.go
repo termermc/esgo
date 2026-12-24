@@ -105,7 +105,17 @@ func main() {
 		{"new constant", [][]edit{{{"main.go", "const limit = 3", "const limit = 3\n\nconst more = 10"}, {"main.go", "p.x * limit", "p.x * more"}}}, "2 6 wrapped lib\n3 20 wrapped lib\n"},
 		{"constant", [][]edit{{{"main.go", "limit = 3", "limit = 4"}}}, "reload: const limit changed"},
 		{"variable", [][]edit{{{"main.go", "count = 1", "count = 2"}}}, "reload: var count changed"},
-		{"new variable", [][]edit{{{"main.go", "var count = 1", "var count = 1\n\nvar extra int"}}}, "reload: var extra changed"},
+		{"new variable", [][]edit{{{"main.go", "var count = 1", "var count = 1\n\nvar extra = []int{1}"}}}, "reload: var extra changed"},
+		{"new variable that changes", [][]edit{{{"main.go", "var count = 1", "var count = 1\n\nvar extra int"}, {"main.go", "\tcount++\n", "\tcount++\n\textra++\n"}}}, "reload: var extra changed"},
+		{"new variable that never changes", [][]edit{
+			{{"main.go", "var count = 1", "var count = 1\n\nvar extra = \"a \\\"b\\\"\""}, {"main.go", "v.Text()", "v.Text()+extra"}},
+			{{"lib/lib.go", "func Name", "var More = 7\n\nfunc Name"}},
+			{{"main.go", "area(point{2})", "lib.More"}},
+		}, "2 6 wrapped lib\n3 6 wrappeda \"b\" lib\n4 6 wrappeda \"b\" lib\n5 7 wrappeda \"b\" lib\n"},
+		{"new variable, and then another value", [][]edit{
+			{{"main.go", "var count = 1", "var count = 1\n\nvar extra = 1"}},
+			{{"main.go", "extra = 1", "extra = 2"}},
+		}, "reload: var extra changed"},
 		{"field", [][]edit{{{"main.go", "x int }", "x, y int }"}, {"main.go", "point{2}", "point{x: 2}"}}}, "reload: type point changed"},
 		{"new type", [][]edit{{{"main.go", "const limit", "type pair struct{ a, b int }\n\nconst limit"}, {"main.go", "return p.x * limit", "q := pair{p.x, 1}\n\treturn q.a + q.b"}}}, "2 6 wrapped lib\n3 3 wrapped lib\n"},
 		{"new class", [][]edit{
@@ -122,7 +132,7 @@ func main() {
 			{{"main.go", "lib.Name()", "lib.Long()"}},
 			{{"lib/lib.go", "+ Suffix", "+ Suffix + Suffix"}, {"main.go", "v.Text()", "v.Text() + lib.Suffix"}},
 		}, "2 6 wrapped lib\n3 6 wrapped lib\n4 6 wrapped lib?\n5 6 wrapped? lib??\n"},
-		{"new import", [][]edit{{{"main.go", "\"syscall/js\"", "\"syscall/js\"\n\t\"example.com/x/more\""}, {"main.go", "p.x * limit", "more.More"}}}, "reload: package example.com/x/more is new, var More changed"},
+		{"new import", [][]edit{{{"main.go", "\"syscall/js\"", "\"syscall/js\"\n\t\"example.com/x/more\""}, {"main.go", "p.x * limit", "more.More"}}}, "reload: package example.com/x/more is new"},
 		{"keep", [][]edit{
 			{{"main.go", "total++", "total += 10"}},
 			{{"main.go", "return 1", "return 2"}},
