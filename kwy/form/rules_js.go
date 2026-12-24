@@ -11,6 +11,8 @@ func tooShort(n int) check             { return nil }
 func tooLong(n int) check              { return nil }
 func tooLow(n float64) check           { return nil }
 func tooHigh(n float64) check          { return nil }
+func tooEarly(d Date) check            { return nil }
+func tooLate(d Date) check             { return nil }
 func notEmail() check                  { return nil }
 func notURL() check                    { return nil }
 func mismatch(expr, hint string) check { return nil }

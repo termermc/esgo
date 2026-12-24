@@ -89,6 +89,9 @@ type Options struct {
 	// MaxForm is how many bytes a form can have, including its files. The default is
 	// 10 MB. Larger ones get the status 413.
 	MaxForm int64
+	// TrustedOrigins may send forms to the app, such as https://example.com. The site's own
+	// is only needed if a proxy changes the Host header, for browsers from before 2023.
+	TrustedOrigins []string
 }
 
 const defaultMaxForm = 10 << 20
@@ -112,9 +115,15 @@ const (
 )
 
 // Handler returns an HTTP handler for the app and its assets. It rejects forms from
-// other sites.
+// other sites. It panics if one of the TrustedOrigins is not valid.
 func (a *App) Handler(o Options) http.Handler {
-	pages := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { a.serve(w, req, o) }))
+	protection := http.NewCrossOriginProtection()
+	for _, origin := range o.TrustedOrigins {
+		if err := protection.AddTrustedOrigin(origin); err != nil {
+			panic("kwy: Options.TrustedOrigins: " + err.Error())
+		}
+	}
+	pages := protection.Handler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { a.serve(w, req, o) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasPrefix(req.URL.Path, o.Assets.path) {
 			o.Assets.ServeHTTP(w, req)

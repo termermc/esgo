@@ -403,6 +403,27 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestTrustedOrigins(t *testing.T) {
+	a := &App{}
+	a.Post("/", func(c *Context) (Node, error) { return Text("sent"), nil })
+	h := a.Handler(Options{Assets: testAssets(t), TrustedOrigins: []string{"https://site.example"}})
+	for origin, want := range map[string]int{"https://site.example": 200, "http://site.example": 403, "https://other.example": 403, "http://example.com": 200} {
+		req := httptest.NewRequest("POST", "/", nil) // to example.com
+		req.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("%s: status %d, want %d", origin, w.Code, want)
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for an origin with a path")
+		}
+	}()
+	a.Handler(Options{Assets: testAssets(t), TrustedOrigins: []string{"https://site.example/x"}})
+}
+
 func TestMaxForm(t *testing.T) {
 	a := &App{}
 	a.Post("/", func(c *Context) (Node, error) { return Text(c.Form("t")), nil })

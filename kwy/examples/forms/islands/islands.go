@@ -87,12 +87,19 @@ type Contact struct {
 	*form.Form
 	Name *form.Field[string]
 	Age  *form.Field[int]
+	Met  *form.Field[form.Date]
 	News *form.Field[bool]
 }
 
 func NewContact() *Contact {
 	f := form.New()
-	c := &Contact{f, f.Text("name", form.Required, form.MaxLength(10)), f.Int("age", form.Min(18)), f.Bool("news")}
+	c := &Contact{f, f.Text("name", form.Required, form.MaxLength(10)), f.Int("age", form.Min(18)), f.Date("met", form.MinDate(form.Date{Year: 2000, Month: 1, Day: 1})), f.Bool("news")}
+	c.Met.Check(func(d form.Date) error {
+		if d.Month == 2 && d.Day == 29 {
+			return errors.New("Not on " + d.String() + ".")
+		}
+		return nil
+	})
 	c.Name.Check(func(s string) error {
 		if strings.Contains(s, "x") {
 			return errors.New("No x, please.")
@@ -115,6 +122,7 @@ func Live(h *Handle[LiveProps]) Render {
 		return f.Render(Target("live"),
 			row("Name", f.Name),
 			row("Age", f.Age),
+			row("Met", f.Met),
 			row("News", f.News),
 			f.Problem(),
 			Unsent(Text("Not sent.")),

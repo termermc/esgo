@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	. "pkg.termer.net/kwy"
 	"pkg.termer.net/kwy/form"
@@ -59,6 +60,12 @@ func TestRules(t *testing.T) {
 			return f.Text("x", form.Message(form.Required, "Who?"), form.MaxLength(1))
 		}, []string{"a"}, map[string]string{"": "Who?", "ab": "Use at most 1 characters."}},
 		{"choice", func(f *form.Form) form.Any { return f.OneOf("x", []size{"s", "l"}) }, []string{"", "s"}, map[string]string{"xl": "Choose one of the options."}},
+		{"date", func(f *form.Form) form.Any {
+			return f.Date("x", form.MinDate(form.Date{Year: 1900, Month: 1, Day: 31}), form.MaxDate(form.Date{Year: 2024, Month: 2, Day: 29}))
+		}, []string{"", "1900-01-31", "2024-02-29", "2000-02-29", "1999-12-31"},
+			map[string]string{"1900-01-30": "Enter 1900-01-31 or later.", "0999-01-01": "Enter 1900-01-31 or later.", "2024-03-01": "Enter 2024-02-29 or earlier.",
+				"12024-01-01": "Enter 2024-02-29 or earlier.", "2023-02-29": "Enter a date.", "1900-02-29": "Enter a date.", "2020-04-31": "Enter a date.", "2020-13-01": "Enter a date.",
+				"2020-00-01": "Enter a date.", "2020-01-00": "Enter a date.", "0000-01-01": "Enter a date.", "20-01-01": "Enter a date.", "2020-1-01x": "Enter a date.", "+020-01-01": "Enter a date.", "01/02/2020": "Enter a date."}},
 		{"checkbox", func(f *form.Form) form.Any { return f.Bool("x", form.Required) }, []string{"on"}, map[string]string{"": "Fill in this field."}},
 		{"check", func(f *form.Form) form.Any {
 			return f.Text("x").Check(func(s string) error { return errors.New("no " + s) })
@@ -90,6 +97,29 @@ func TestRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDate(t *testing.T) {
+	f := form.New()
+	limit := form.DateOf(time.Date(2013, 5, 7, 23, 0, 0, 0, time.FixedZone("", 3600)))
+	birthday := f.Date("birthday", form.Required, form.MaxDate(limit))
+	html := func() string {
+		a := &App{}
+		a.Get("/", func(c *Context) (Node, error) { return birthday.Input(), nil })
+		_, page, _ := send(handler(t, a), "/", nil, true)
+		return page
+	}
+	if got, want := html(), `<input id="field-birthday" name="birthday" required="" max="2013-05-07" type="date" value="">`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	birthday.Set(form.Date{Year: 987, Month: 6, Day: 5})
+	if got := html(); !strings.Contains(got, `value="0987-06-05"`) || birthday.Value().Day != 5 {
+		t.Errorf("after Set: %s", got)
+	}
+	birthday.Set(form.Date{})
+	if got := html(); !strings.Contains(got, `value=""`) || !birthday.Empty() {
+		t.Errorf("after setting no date: %s", got)
 	}
 }
 

@@ -261,7 +261,7 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 - **Decided.** Navigation uses the [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) of the browser's Navigation API, and only falls back to something else without it.
 - **Decided.** The fallback is a separate file, which only browsers that need it load. Until it is there, or if it does not load, links and forms load pages fully.
 - The fallback handles `click`, `submit`, and `popstate` events, and changes the address with the History API. It restores scroll positions and focus itself, but cannot show the browser's loading indicator. It is also used if events have no `sourceElement`, since `Target` and `FullLoad` need it.
-- The handler rejects forms from other sites, using `http.CrossOriginProtection`.
+- The handler rejects forms from other sites, using `http.CrossOriginProtection`. `Options.TrustedOrigins` has exceptions.
 - The handler rejects forms that are larger than `Options.MaxForm`, with the status 413. The default is 10 MB, including files.
 - A path that only has a route for another method gets the status 405 and an `Allow` header, and not `NotFound`.
 - Patterns are like those of `http.ServeMux`, and mistakes in them panic in the same way. Unlike there, two patterns may match the same path without one being more specific. The one that is more specific in the first segment that differs is used.
@@ -347,6 +347,7 @@ func NewReview() *Review {
 - The Go compiler finds misspelled fields and wrong types.
 - It needs no reflection, struct tags, or generated code. Esgo has no `reflect`, and the same definition must work in a browser. A prototype of this shape gave the same results in Go and in JavaScript from esgo.
 - There are `Text`, `Password`, `Int`, `Float`, and `Bool`. `f.OneOf("size", sizes)` is a choice between values of a string type, shown with `Select` or `Radio`. `f.Custom` has its own functions to decode and format a type.
+- `Date` is a day, with `form.MinDate` and `form.MaxDate`. Its value is a `form.Date`, which has a year, month, and day, but no time zone, because a birthday has none either. On a server, `form.DateOf` makes one from a `time.Time`.
 - `Value` is the zero value for an optional field that is empty. `Empty` tells the difference.
 - `Check` adds a rule in Go, such as `f.Text("name").Check(func(s string) error { … })`. It does not run for an empty field. Rules for several fields belong in the action. So do rules that need a database, because an island that uses the form has the code of `Check` too.
 
@@ -572,9 +573,9 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 
 Small:
 
-- [ ] An option for trusted origins, for `http.CrossOriginProtection`. A proxy can change the `Host`, and older browsers only send `Origin`.
+- [x] `Options.TrustedOrigins`, for `http.CrossOriginProtection`. A proxy can change the `Host`, and older browsers only send `Origin`. **Built.**
 - [x] **Bug:** the content of `<noscript>` became real elements after following a link, and in islands. Its frames loaded, and its inputs were sent with the form. **Fixed.**
-- [ ] `form.Date`, with rules for the earliest and latest day. **Open:** the type of its value. A year, month, and day without a time zone would be enough.
+- [x] Fields for dates. **Built**, see [definition](#definition).
 
 Medium:
 
@@ -667,7 +668,7 @@ The interpreter can be replaced:
 
 **Open:** other constants and variables without a restart.
 
-**Open:** `Options.MaxForm` is always the default with `kwy dev`.
+**Open:** `Options.MaxForm` and `Options.TrustedOrigins` are always the defaults with `kwy dev`.
 
 ## Size
 

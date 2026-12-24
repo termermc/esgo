@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"pkg.termer.net/esgo/weburl"
@@ -58,6 +59,21 @@ func tooLow(n float64) check {
 
 func tooHigh(n float64) check {
 	return ifSet("Enter "+formatNumber(n)+" or less.", func(s string) bool { v, err := parseNumber(s); return err == nil && v > n })
+}
+
+func tooEarly(min Date) check {
+	return ifSet("Enter "+min.String()+" or later.", func(s string) bool { d, err := ParseDate(s); return err == nil && d.Compare(min) < 0 })
+}
+
+func tooLate(max Date) check {
+	return ifSet("Enter "+max.String()+" or earlier.", func(s string) bool { d, err := ParseDate(s); return err == nil && d.Compare(max) > 0 })
+}
+
+// DateOf returns the date of a time, in the time's own location. It only exists on a
+// server.
+func DateOf(t time.Time) Date {
+	year, month, day := t.Date()
+	return Date{year, int(month), day}
 }
 
 // From https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address
