@@ -251,7 +251,7 @@ func (l *lower) lowerVarInit(init *types.Initializer) {
 	if len(l.out) > 0 || l.fn.facts.Async {
 		l.errorf(init.Rhs, "this package variable initializer is not supported yet")
 	}
-	d.Pure = isPure(d.Init) || isNewError(d.Init)
+	d.Pure = isHarmless(d.Init)
 	l.pkg.decls = append(l.pkg.decls, d)
 }
 

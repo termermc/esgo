@@ -92,7 +92,13 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 	}
 	l.checkSubsliceArgs(call, fn, 0)
 	facts := l.factsFor(funcKey(fn))
-	return l.staticCall(call, fn, l.args(call, sig, facts.Async, facts.Keeps), typeArgs(targs), layout)
+	args := l.args(call, sig, facts.Async, facts.Keeps)
+	if fn.Pkg().Path() == "cmp" && fn.Name() == "Or" {
+		if x := orOperator(sig.Results().At(0).Type(), args); x != nil {
+			return x
+		}
+	}
+	return l.staticCall(call, fn, args, typeArgs(targs), layout)
 }
 
 // specialCall handles standard functions that need compile-time information.
@@ -601,11 +607,24 @@ func inNestedFunc(n any, l *ir.Local) bool {
 }
 
 // isPure reports whether evaluating x has no effect.
-func isPure(x ir.Expr) bool {
+func isPure(x ir.Expr) bool { return isPureExcept(x, nil) }
+
+// isHarmless is like isPure, but also allows calls of a few common functions. They
+// can be left out, but not moved or repeated.
+func isHarmless(x ir.Expr) bool {
+	return isPureExcept(x, func(c *ir.Call) bool {
+		f, ok := c.Fun.(*ir.SymRef)
+		return ok && (f.Sym.Pkg == "errors" && f.Sym.Name == "New" || f.Sym.Pkg == "cmp" && f.Sym.Name == "Compare")
+	})
+}
+
+func isPureExcept(x ir.Expr, allowed func(c *ir.Call) bool) bool {
 	pure := true
 	ir.Walk(x, func(n any) bool {
 		switch n := n.(type) {
-		case *ir.Call, *ir.IfaceCall, *ir.Await, *ir.Dyn:
+		case *ir.Call:
+			pure = allowed != nil && allowed(n)
+		case *ir.IfaceCall, *ir.Await, *ir.Dyn:
 			pure = false
 		case *ir.NewExpr:
 			if g, ok := n.Fun.(*ir.Global); !ok || g.Name != "Map" && g.Name != "Array" {
@@ -619,15 +638,33 @@ func isPure(x ir.Expr) bool {
 	return pure
 }
 
-// isNewError reports whether x is a call of errors.New, which is common for
-// package variables. It can be left out, but not moved or repeated.
-func isNewError(x ir.Expr) bool {
-	c, ok := x.(*ir.Call)
-	if !ok {
-		return false
+// orOperator returns a call of cmp.Or for type t as an operator, or nil if that would
+// not be the same. An operator does not evaluate the values after the result.
+func orOperator(t types.Type, args []ir.Expr) ir.Expr {
+	if len(args) == 0 || typeParam(t) != nil {
+		return nil
 	}
-	f, ok := c.Fun.(*ir.SymRef)
-	return ok && f.Sym.Pkg == "errors" && f.Sym.Name == "New" && !slices.ContainsFunc(c.Args, func(x ir.Expr) bool { return !isPure(x) })
+	op := "??"
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		if u.Info()&(types.IsString|types.IsInteger|types.IsBoolean) == 0 {
+			return nil // || skips NaN, which is not zero
+		}
+		op = "||"
+	case *types.Pointer, *types.Interface, *types.Chan:
+	default:
+		return nil
+	}
+	out := args[0]
+	for i, x := range args {
+		if _, ok := x.(*ir.Spread); ok || i > 0 && !isHarmless(x) {
+			return nil
+		}
+		if i > 0 {
+			out = &ir.Binary{Op: op, X: out, Y: x}
+		}
+	}
+	return out
 }
 
 // simplify tidies the result of inlining a function.

@@ -17,3 +17,14 @@ func Compare[T Ordered](x, y T) int {
 	}
 	return 0
 }
+
+// Or is an operator instead where that is the same.
+func Or[T comparable](vals ...T) T {
+	var zero T
+	for _, v := range vals {
+		if v != zero {
+			return v
+		}
+	}
+	return zero
+}
