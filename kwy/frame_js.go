@@ -5,6 +5,7 @@ package kwy
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"syscall/js"
 
@@ -23,6 +24,7 @@ type FrameHandle struct {
 	latest  int // counts loads, so that only the last one has an effect
 	cancel  context.CancelFunc
 	unwatch func()
+	loaded  bool // it has content, and not a fallback
 	stopped bool
 }
 
@@ -63,10 +65,33 @@ func (f *FrameHandle) Load(src string) error {
 // loadSoon loads content without waiting for it.
 func (f *FrameHandle) loadSoon(src string) {
 	go func() {
-		if err := f.Load(src); err != nil && err != errReplaced {
-			logError(err)
+		err := f.Load(src)
+		if err == nil || err == errReplaced {
+			return
+		}
+		if showFailed != nil && !f.loaded {
+			showFailed(f, src, err) // it also reports the error
+			return
+		}
+		logError(err)
+		if !f.loaded {
+			f.retryOnline(src)
 		}
 	}()
+}
+
+// showFailed is set by Run. Otherwise, there is no app that could say what to show.
+var showFailed func(f *FrameHandle, src string, err error)
+
+// retryOnline loads a frame without content again once there is a connection.
+func (f *FrameHandle) retryOnline(src string) {
+	this := f.latest
+	js.Global().Call("addEventListener", "online", js.FuncOf(func(js.Value, []js.Value) any {
+		if !f.stopped && f.latest == this {
+			f.loadSoon(src)
+		}
+		return nil
+	}), meta.Object(map[string]bool{"once": true}))
 }
 
 // load is a request for the content of a frame.
@@ -123,7 +148,12 @@ func (f *FrameHandle) load(l *load) (*result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if res.status >= 500 && !f.top && f.loaded {
+		// What is there is better than an error.
+		return nil, errors.New("" + res.src + " failed with status " + strconv.Itoa(res.status))
+	}
 	f.src = res.src
+	f.loaded = true
 	if f.top && res.title != "" {
 		document().Set("title", res.title)
 	}
@@ -180,6 +210,7 @@ func (f *FrameHandle) receive(mark, end js.Value) {
 
 func (f *FrameHandle) read() {
 	parts := fields(f.start, 3)
+	f.loaded = f.loaded || parts[0] == "ok"
 	f.state, f.id, f.name, f.src = parts[0], parts[1], parts[2], unescape(parts[3])
 	if f.src == "" {
 		location := js.Global().Get("location")

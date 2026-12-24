@@ -4,11 +4,13 @@ package kwy
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 
 	"pkg.termer.net/esgo/meta"
 )
@@ -97,6 +99,14 @@ func unescape(s string) string {
 }
 
 func logError(err error) { log.Print("kwy: ", err) }
+
+// panicked returns the error for a recovered value.
+func panicked(v any) error {
+	if v == http.ErrAbortHandler {
+		panic(v)
+	}
+	return fmt.Errorf("panic: %v\n%s", v, debug.Stack())
+}
 
 type request struct {
 	r      *http.Request

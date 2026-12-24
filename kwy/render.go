@@ -9,7 +9,6 @@ import (
 	"html"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,8 +190,7 @@ func (r *renderer) component(n Node) {
 	in := &instance{children: Node{kids: n.kids}}
 	is := n.component.island
 	if is == nil || r.island {
-		n.component.start(in)
-		r.write(in.render())
+		r.write(r.render(n.component, in))
 		return
 	}
 	var kids *slot
@@ -217,8 +215,7 @@ func (r *renderer) component(n Node) {
 	// JSON from Go has < and > escaped, so it cannot end the comment.
 	r.b.WriteString(strings.TrimSuffix(mark("i", string(is.when), src, id, n.key), "-->") + " " + string(props) + "-->")
 	r.island = true
-	n.component.start(in)
-	r.write(in.render())
+	r.write(r.render(n.component, in))
 	r.island = false
 	if kids != nil && !kids.used {
 		// The island may show them later.
@@ -227,6 +224,18 @@ func (r *renderer) component(n Node) {
 		r.b.WriteString("</template>")
 	}
 	r.b.WriteString(endMark)
+}
+
+// render returns the content of a component, or nothing if it panics.
+func (r *renderer) render(c *component, in *instance) (n Node) {
+	defer func() {
+		if v := recover(); v != nil {
+			r.failed = true
+			r.problem(fmt.Errorf("a component failed: %w", panicked(v)))
+		}
+	}()
+	c.start(in)
+	return in.render()
 }
 
 func (r *renderer) preload(f assetFile) {
@@ -324,7 +333,7 @@ func (r *renderer) contents(src string) {
 	}
 	defer func() {
 		if v := recover(); v != nil {
-			n := r.app.failed(r.c, fmt.Errorf("panic in frame %s: %v\n%s", src, v, debug.Stack()))
+			n := r.app.failed(r.c, fmt.Errorf("frame %s: %w", src, panicked(v)))
 			r.b.Reset()
 			r.island = false
 			r.pending = nil

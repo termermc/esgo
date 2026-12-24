@@ -167,10 +167,10 @@ func TestFrames(t *testing.T) {
 	if !strings.Contains(page, "ok1<!--]-->") || !strings.Contains(page, "wait<!--]-->") || strings.Contains(page, "slow<") {
 		t.Errorf("page: %s", page)
 	}
-	if strings.Count(later, "<template data-frame=") != 3 || strings.Count(later, "<p>Something went wrong.</p>") != 2 || !strings.Contains(later, "ok2") || !strings.HasSuffix(later, "</html>\n") {
+	if strings.Count(later, "<template data-frame=") != 3 || strings.Count(later, "<p>Something went wrong.</p>") != 1 || !strings.Contains(later, "ok2") || !strings.HasSuffix(later, "</html>\n") {
 		t.Errorf("later: %s", later)
 	}
-	if strings.Contains(text, "secret") || len(reported) != 2 || !strings.Contains(reported[0].Error()+reported[1].Error(), "panic in frame /panic") {
+	if strings.Contains(text, "secret") || len(reported) != 2 || !strings.Contains(reported[0].Error()+reported[1].Error(), "a component failed: panic: secret") {
 		t.Errorf("errors: %v", reported)
 	}
 
@@ -278,5 +278,46 @@ func TestCacheControl(t *testing.T) {
 	}
 	if got := get(t, h, "/", func(r *http.Request) { r.Header.Set("X-Partial", "frame") }).Header.Get("Cache-Control"); got != "private, no-cache" {
 		t.Errorf("frame: got %q", got)
+	}
+}
+
+func TestPanics(t *testing.T) {
+	fails := func(h *Handle[boxProps]) Render { panic("setup") }
+	rendering := func(h *Handle[boxProps]) Render { return func() Node { panic(errors.New("render")) } }
+	var reported []string
+	a := &App{OnError: func(err error) { reported = append(reported, err.Error()) }}
+	a.Get("/", func(c *Context) (Node, error) {
+		return Group(Text("before "), Component(fails, boxProps{}), Component(rendering, boxProps{}), Text("after")), nil
+	})
+	a.Get("/action", func(c *Context) (Node, error) { panic("action") })
+	a.Get("/layout", func(c *Context) (Node, error) { return Text("x"), nil })
+	a.Layout = func(c *Context, page Node) Node {
+		if c.Path == "/layout" {
+			panic("layout")
+		}
+		return Main(page)
+	}
+	h := a.Handler(Options{Assets: testAssets(t)})
+	for _, test := range []struct {
+		path, want, reports string
+		status              int
+	}{
+		{"/", "<main><!--[c-->before after<!--]--></main>", "setup render", 200},
+		{"/action", "<main><!--[c--><p>Something went wrong.</p><!--]--></main>", "action", 500},
+		{"/layout", "<p>Something went wrong.</p>", "layout", 500},
+	} {
+		reported = nil
+		res := get(t, h, test.path, nil)
+		if text := body(res); res.StatusCode != test.status || !strings.Contains(text, test.want) || res.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %v %s", test.path, res.StatusCode, res.Header, text)
+		}
+		for i, want := range strings.Fields(test.reports) {
+			if i >= len(reported) || !strings.Contains(reported[i], "panic: "+want) || !strings.Contains(reported[i], "kwy_test.go") {
+				t.Errorf("%s: reported %q", test.path, reported)
+			}
+		}
+	}
+	if res := get(t, a.Handler(Options{Assets: testAssets(t), Development: true}), "/", nil); res.StatusCode != 500 {
+		t.Errorf("development: %d", res.StatusCode)
 	}
 }

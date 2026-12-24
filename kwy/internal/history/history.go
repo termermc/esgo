@@ -4,6 +4,7 @@
 package history
 
 import (
+	"strings"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/meta"
@@ -229,7 +230,7 @@ func run(v *Visit, url js.Value) {
 	this := entry
 	redirected := func(src string) {
 		if entry == this {
-			address = src
+			address, _, _ = strings.Cut(src, "#")
 			setEntry("replaceState", src)
 		}
 	}

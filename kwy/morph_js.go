@@ -141,7 +141,7 @@ func change(old, u *unit) {
 func changeAttrs(a, b js.Value) {
 	names := meta.As[[]string](a.Call("getAttributeNames"))
 	for _, name := range names {
-		if b.Call("hasAttribute", name).Bool() {
+		if ownAttr(name) || b.Call("hasAttribute", name).Bool() {
 			continue
 		}
 		if name == "open" {

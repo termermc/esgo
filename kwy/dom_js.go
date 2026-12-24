@@ -144,9 +144,4 @@ func unescape(s string) (out string) {
 	return js.Global().Call("decodeURIComponent", s).String()
 }
 
-// logError also logs the value itself, because it can have a stack trace.
-func logError(err error) {
-	js.Global().Get("console").Call("error", err.Error(), js.ValueOf(err))
-}
-
 type request struct{}

@@ -60,6 +60,10 @@ type visit struct {
 	f    *FrameHandle
 	l    *load
 	form js.Value // or null
+	el   js.Value // the link or form, or null
+	from string   // the address before it
+	// failed is set if there was no usable response.
+	failed bool
 	// redirected changes the address, if the visit is still the latest one.
 	redirected func(src string)
 }
@@ -68,7 +72,7 @@ type visit struct {
 // source is a link, a form, or a button of a form, if there is one. data is a
 // FormData if the method is POST.
 func newVisit(url, source, data js.Value) *visit {
-	v := &visit{f: page, l: &load{method: "GET", src: pathOf(url)}, form: js.Null()}
+	v := &visit{f: page, l: &load{method: "GET", src: pathOf(url)}, form: js.Null(), el: js.Null(), from: address()}
 	if exists(source) {
 		if owner := source.Get("form"); exists(owner) {
 			v.form = owner
@@ -79,6 +83,7 @@ func newVisit(url, source, data js.Value) *visit {
 		if exists(v.form) {
 			el = v.form
 		}
+		v.el = el
 		if el.Call("hasAttribute", "data-full-load").Bool() {
 			return nil
 		}
@@ -103,6 +108,11 @@ func newVisit(url, source, data js.Value) *visit {
 // keepsAddress reports whether the visit is not a navigation for the user, because
 // it only changes a part of the page.
 func (v *visit) keepsAddress() bool { return !v.f.top && v.l.method == "POST" }
+
+func address() string {
+	location := js.Global().Get("location")
+	return pathOf(location) + location.Get("hash").String()
+}
 
 func pathOf(url js.Value) string {
 	return url.Get("pathname").String() + url.Get("search").String()
@@ -147,7 +157,9 @@ func handleNavigation() {
 		}
 		v.redirected = func(src string) {
 			if !e.Get("signal").Get("aborted").Bool() {
-				e.Call("scroll")
+				if !v.failed {
+					e.Call("scroll")
+				}
 				leaving = true
 				js.Global().Get("history").Call("replaceState", js.Null(), "", src)
 				leaving = false
@@ -155,7 +167,17 @@ func handleNavigation() {
 		}
 		options := map[string]any{"handler": js.FuncOf(func(js.Value, []js.Value) any {
 			return js.ValueOf(meta.Async(func() struct{} {
-				v.follow()
+				focused := document().Get("activeElement")
+				if !v.follow() && v.failed {
+					// The browser moves the focus soon, but the user has to try again.
+					js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
+						if exists(focused) && focused.Get("isConnected").Bool() {
+							focused.Call("focus", js.Global().Get("JSON").Call("parse", `{"preventScroll":true}`))
+						}
+						return nil
+					}))
+					panic("the page did not load") // or it would scroll to the top
+				}
 				return struct{}{}
 			}))
 		})}
@@ -172,13 +194,19 @@ func (v *visit) follow() (ok bool) {
 	defer func() {
 		// The browser would only cancel the navigation, without saying why.
 		if p := recover(); p != nil {
-			err, isError := p.(error)
-			if !isError {
-				err = errors.New("panic during navigation")
-			}
-			logError(err)
+			logError(panicked(p))
 		}
 	}()
+	defer showPending(document().Get("documentElement"))()
+	if !v.el.IsNull() {
+		defer showPending(v.el)()
+	}
+	sends := v.l.method != "GET" && exists(v.form)
+	if sends {
+		v.form.Set("$sending", true)
+		showUnsent(v.form, false)
+		defer v.form.Set("$sending", js.Undefined())
+	}
 	res, err := v.f.load(v.l)
 	if err == errReplaced {
 		return false
@@ -187,6 +215,16 @@ func (v *visit) follow() (ok bool) {
 		logError(err)
 		if v.f.top && v.l.method == "GET" {
 			openPage(v.l.src) // the browser explains the problem
+			return false
+		}
+		// Nothing changed. The user decides whether to send a form again, because the
+		// server may have received it.
+		v.failed = true
+		if sends {
+			showUnsent(v.form, true)
+		}
+		if !v.keepsAddress() {
+			v.redirected(v.from)
 		}
 		return false
 	}

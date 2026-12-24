@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"pkg.termer.net/kwy"
 	"pkg.termer.net/kwy/build"
 	early "pkg.termer.net/kwy/examples/early/app"
+	failures "pkg.termer.net/kwy/examples/failures/app"
 	mixed "pkg.termer.net/kwy/examples/mixed/app"
 	"pkg.termer.net/kwy/examples/shop/app"
 )
@@ -77,6 +79,31 @@ func TestEarly(t *testing.T) {
 		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/early/..."}, Development: development})
 		site := early.New().Handler(kwy.Options{Assets: assets, Development: development})
 		runChrome(t, "early", func(*testing.T) http.Handler { return site })
+	})
+}
+
+func TestFailures(t *testing.T) {
+	modes(t, func(t *testing.T, development bool) {
+		_, assets := buildAssets(t, build.Config{Packages: []string{"./examples/failures/..."}, Development: development})
+		runChrome(t, "failures", func(*testing.T) http.Handler {
+			site := failures.New().Handler(kwy.Options{Assets: assets})
+			var offline atomic.Bool
+			var gate sync.RWMutex
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /@offline", func(http.ResponseWriter, *http.Request) { offline.Store(true) })
+			mux.HandleFunc("GET /@online", func(http.ResponseWriter, *http.Request) { offline.Store(false) })
+			mux.HandleFunc("GET /@hold", func(http.ResponseWriter, *http.Request) { gate.Lock() })
+			mux.HandleFunc("GET /@release", func(http.ResponseWriter, *http.Request) { gate.Unlock() })
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				gate.RLock()
+				gate.RUnlock()
+				if offline.Load() {
+					panic(http.ErrAbortHandler) // closes the connection
+				}
+				site.ServeHTTP(w, r)
+			})
+			return mux
+		})
 	})
 }
 

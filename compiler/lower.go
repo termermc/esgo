@@ -758,8 +758,8 @@ func (l *lower) deferredCall(d *ast.DeferStmt, final bool) []ir.Stmt {
 	return nil
 }
 
-// holdArgs evaluates the arguments and receiver of a call that runs later, by
-// putting any that could change in variables. It reports false if it cannot.
+// holdArgs evaluates the function, receiver, and arguments of a call that runs later,
+// by putting any that could change in variables. It reports false if it cannot.
 func (l *lower) holdArgs(call *ast.CallExpr) bool {
 	hold := func(e ast.Expr) {
 		x := l.store(e, nil)
@@ -767,31 +767,15 @@ func (l *lower) holdArgs(call *ast.CallExpr) bool {
 		l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{x}})
 		l.held[ast.Unparen(e)] = &ir.LocalRef{Local: local}
 	}
-	switch fun := ast.Unparen(call.Fun).(type) {
-	case *ast.SelectorExpr:
-		sel := l.info.Selections[fun]
-		if sel == nil || l.stable(fun.X) {
-			break
-		}
-		if sel.Kind() == types.FieldVal {
-			hold(fun)
-			break
-		}
-		if fn := sel.Obj().(*types.Func); !isInterface(sel.Recv()) {
-			_, isPtr := deref(sel.Recv())
-			if _, ptrRecv := deref(fn.Signature().Recv().Type()); ptrRecv && !isPtr {
-				// The receiver is the address of a variable, which does not change.
-				if !l.stableObject(fun.X) {
-					l.unsupported(fun.X, "deferring a method on part of a value that could change; use a function literal")
-					return false
-				}
-				break
-			}
-		}
-		hold(fun.X)
-	case *ast.Ident, *ast.FuncLit:
+	if fun := ast.Unparen(call.Fun); calledFunc(l.info, call) == nil {
+		// A function value, which can come from any expression.
 		if !l.stable(fun) && l.builtinName(call) == "" {
 			hold(fun)
+		}
+	} else if fun, ok := fun.(*ast.SelectorExpr); ok {
+		sel := l.info.Selections[fun]
+		if sel != nil && sel.Kind() == types.MethodVal && !l.stable(fun.X) && !l.holdRecv(fun, sel, hold) {
+			return false
 		}
 	}
 	for _, arg := range call.Args {
@@ -803,6 +787,23 @@ func (l *lower) holdArgs(call *ast.CallExpr) bool {
 			hold(arg)
 		}
 	}
+	return true
+}
+
+// holdRecv evaluates the receiver of a method call that runs later.
+func (l *lower) holdRecv(fun *ast.SelectorExpr, sel *types.Selection, hold func(ast.Expr)) bool {
+	if fn := sel.Obj().(*types.Func); !isInterface(sel.Recv()) {
+		_, isPtr := deref(sel.Recv())
+		if _, ptrRecv := deref(fn.Signature().Recv().Type()); ptrRecv && !isPtr {
+			// The receiver is the address of a variable, which does not change.
+			if !l.stableObject(fun.X) {
+				l.unsupported(fun.X, "deferring a method on part of a value that could change; use a function literal")
+				return false
+			}
+			return true
+		}
+	}
+	hold(fun.X)
 	return true
 }
 

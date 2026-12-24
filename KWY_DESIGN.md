@@ -25,7 +25,7 @@ Statuses are the same as in esgo's design: **Decided** by the project's owner, *
 | `kwy/dom` | Typed browser APIs that shared components can mention. |
 | `kwy/build` | Compiles islands and browser programs, and writes static pages. Apps call it from a small Go program, so there is no configuration format. |
 
-`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), and an island that is used before it has started (`early`).
+`kwy/examples` has a shop (`shop`, from a server or as files), a client-rendered app (`friends`), static pages with a part that the browser renders (`mixed`), an island that is used before it has started (`early`), and a site where things go wrong (`failures`).
 
 ## Components
 
@@ -78,13 +78,17 @@ func CartCount(h *Handle[CartCountProps]) Render {
 
 **Decided.** An error stays where it happens, and is always reported. As in Remix, there is no component for error boundaries at first.
 
-**Proposed**, and not built yet:
+**Proposed.**
 
-- If a component fails when it renders again, what it showed before stays. If it fails the first time, it shows nothing. The components around it are not affected.
-- Errors in the browser go to `reportError`, so they are in the console, and tools that listen for the window's `error` event get them. This includes panics in event handlers.
-- A component that keeps rendering again without a pause is stopped and reported.
-- If a frame that already has content fails to load again, the content stays. If it has none, it shows what `App.Failed` returns.
-- If a page fails to load from a link, the browser loads it fully, as it does now, so the user sees what is wrong. A form is never sent again automatically. See [below](#sending).
+- If a component fails when it renders again, what it showed before stays, and it can still render later. If it fails the first time, it shows nothing. The components around it are not affected. On a server it also shows nothing, and in development the page is an error.
+- Errors in the browser go to `reportError`, so they are in the console, and tools that listen for the window's `error` event get them. This includes panics in event handlers, `Mounted`, `Cleanup`, and `Ref`. They keep their stack trace.
+- A component that renders more than 100 times before the browser can do anything else is stopped and reported. It works again after that.
+- A panic in an action or the layout is like an error from an action: the page shows what `App.Failed` returns, with the status 500.
+- If a frame that already has content fails to load again, the content stays. This is also so if the server responds with a status of 500 or more. `FrameHandle.Load` then returns an error.
+- If a frame without content does not load, and the app runs in the browser, it shows what `App.Failed` returns. On other pages there is no app to ask, so the fallback stays, and the frame loads again once the browser has a connection.
+- If a page fails to load from a link, the browser loads it fully, so the user sees what is wrong. A form is never sent again automatically. See [below](#sending).
+
+**Open.** What a frame should show if it does not load on a page without an app in the browser. A fallback such as "Loading…" is wrong then, unless the problem is the connection.
 
 **Open.** A component that shows something else if its content fails, if an app needs it.
 
@@ -204,11 +208,12 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 
 ### Navigation
 
+**Proposed.** While a page, link, or form loads something, `<html>` and the link or form have `data-pending`, and after 400 milliseconds also `data-slow`, so CSS can show progress without an island. Frames that load by themselves do not count.
+
 **Proposed**, and not built yet:
 
 - A link loads its page early if it has `Prefetch`: once the pointer rests on it, or when it is pressed. This is not the default, because it runs actions for pages that may never be opened. The next navigation uses the page that was loaded, which Remix leaves to the browser's cache. A `POST` discards it, and so does a short time.
 - The title of a new page is announced to screen readers.
-- While something loads, `<html>` and the link or form have `data-pending`, and after a short time also `data-slow`, so CSS can show progress without an island.
 
 ## Forms
 
@@ -358,11 +363,11 @@ If a browser loads that URL as a page, the app shows `/albums/{id}`, with this r
 
 With JavaScript, the runtime does these things for each form, without an island:
 
-- It has `data-pending` while it is sent, and is not sent twice at once.
-- If there is no response, everything typed stays, and an element from `f.Unsent(…)` appears, such as a message to try again. Forms are not sent again automatically, since the server may have received them.
+- It has `data-pending` while it is sent. A form with `method="post"` is not sent twice at once.
+- If there is no response, everything typed, the address, the focus, and the scroll position stay, and the form's `Unsent(…)` appears, such as a message to try again. Forms are not sent again automatically, since the server may have received them. This is also so if a frame's action fails with a status of 500 or more.
 - After a mistake, only what is different on the page changes, so focus and scroll positions stay.
 
-An island can listen for a form being sent, as in Remix. The event has what was sent, and tells when it is finished. This allows showing a result before the server confirms it.
+Not built yet: an island can listen for a form being sent, as in Remix. The event has what was sent, and tells when it is finished. This allows showing a result before the server confirms it.
 
 ### In islands
 
@@ -435,7 +440,7 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 **Decided**, apart from the place of typed forms, which is **Proposed**. They come right after what they depend on.
 
 1. Safe defaults, and input from before an island has started. **Built.**
-2. Containing errors, and what forms show while they are sent or if that fails.
+2. Containing errors, and what forms show while they are sent or if that fails. **Built**, apart from the events for islands, which come with typed forms.
 3. Typed forms, with `Inside` for frames.
 4. Shared state, and `Handle.Context`.
 5. Links that load early, announcing pages, random tests, and the helper for testing components.
@@ -447,10 +452,10 @@ Compressed with gzip, in the examples:
 
 | | Bytes |
 | --- | --- |
-| Runtime: islands, frames, HTML diffing, navigation | 9,200 |
+| Runtime: islands, frames, HTML diffing, navigation | 10,000 |
 | Fallback for browsers without the Navigation API, which only they load | 1,300 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server, without the fallback | 11,500 |
+| All of `friends`, which has no server, without the fallback | 12,400 |
 
 ## Known limits
 

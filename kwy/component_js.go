@@ -48,6 +48,8 @@ type instance struct {
 	cleanup  []func()
 	started  bool
 	dirty    bool // in queue
+	task     int  // when it last rendered
+	renders  int  // in that task
 	removed  bool
 }
 
@@ -96,16 +98,50 @@ func flush() {
 	list := queue
 	queue = nil
 	for _, in := range list {
-		if in.dirty && !in.removed {
+		if !in.dirty || in.removed {
+			continue
+		}
+		in.dirty = false
+		if in.loops() {
+			logError(errors.New("a component was stopped, because it renders again and again without a pause"))
+			continue
+		}
+		protect(func() {
 			m := in.at
 			p := &place{parent: m.container(), next: m.first(), end: js.Null()}
 			if p.next.IsNull() {
 				p.next = m.after()
 			}
 			p.render(m)
-		}
+		})
 	}
 	start()
+}
+
+// maxRenders is how often a component can render before the browser can do
+// something else.
+const maxRenders = 100
+
+var (
+	task   int // increases when the browser had time for something else
+	inTask bool
+)
+
+func (in *instance) loops() bool {
+	if !inTask {
+		inTask = true
+		js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
+			inTask = false
+			task++
+			return nil
+		}))
+	}
+	if in.task != task {
+		in.task = task
+		in.renders = 0
+	}
+	in.renders++
+	return in.renders > maxRenders
 }
 
 // start runs Mounted functions, now that their components are on the page.
@@ -118,7 +154,7 @@ func start() {
 		}
 		in.started = true
 		for _, f := range in.mounted {
-			f()
+			protect(f)
 		}
 	}
 	if rescan {
@@ -208,7 +244,9 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 	switch {
 	case n.component != nil:
 		m.in = &instance{at: m, setup: js.ValueOf(n.component.setup), children: Node{kids: n.kids}}
-		n.component.start(m.in)
+		if !protect(func() { n.component.start(m.in) }) {
+			m.in.render, m.in.mounted = nil, nil // it stays empty
+		}
 		p.render(m)
 		meta.Push(&added, m.in)
 	case n.frame != nil:
@@ -241,7 +279,7 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 		}
 		p.put(el)
 		if n.ref != nil {
-			n.ref(meta.As[dom.Element](el))
+			protect(func() { n.ref(meta.As[dom.Element](el)) })
 		}
 	}
 	return m
@@ -281,10 +319,17 @@ func (p *place) clear() {
 	}
 }
 
-// render renders the component at m.
+// render renders the component at m. If that fails, it stays as it was.
 func (p *place) render(m *mounted) {
 	m.in.dirty = false
-	p.kids(m, []Node{m.in.render()})
+	n := Node{}
+	if len(m.kids) > 0 {
+		n = m.kids[0].node
+	}
+	if m.in.render != nil {
+		protect(func() { n = m.in.render() })
+	}
+	p.kids(m, []Node{n})
 }
 
 // change turns m into n, which is the same kind of node.
@@ -426,7 +471,7 @@ func (m *mounted) stop() {
 	if m.in != nil {
 		m.in.removed = true
 		for _, f := range m.in.cleanup {
-			f()
+			protect(f)
 		}
 	}
 }
@@ -501,7 +546,11 @@ func (m *mounted) listen(events []event) {
 					l.stop()
 					ctx, cancel := context.WithCancel(context.Background())
 					l.cancel = cancel
-					go l.f(ctx, meta.As[dom.Event](e))
+					f := l.f
+					reportFailure(js.ValueOf(meta.Async(func() struct{} {
+						f(ctx, meta.As[dom.Event](e))
+						return struct{}{}
+					})))
 				}
 			})
 		}

@@ -287,7 +287,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 
 **Proposed.**
 
-- A function that uses `defer` keeps an array of deferred calls, since `defer` can run conditionally or in a loop. They run in reverse order when the function exits, even if one of them panics. Arguments are evaluated at the `defer` statement. Other functions pay nothing.
+- A function that uses `defer` keeps an array of deferred calls, since `defer` can run conditionally or in a loop. They run in reverse order when the function exits, even if one of them panics. The function, receiver, and arguments are evaluated at the `defer` statement, so `defer start()()` calls `start` there. Other functions pay nothing.
 - A single unconditional `defer` in a function that never recovers can become a plain `try`/`finally`.
 - `panic(v)` throws an `Error` that wraps `v`, to keep the stack trace. `recover` unwraps it, and presents other JavaScript exceptions as a Go `error`.
 - Panic state is passed to the deferred function as a hidden argument. A global would be wrong when async functions interleave.

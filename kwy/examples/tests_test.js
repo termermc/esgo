@@ -171,6 +171,90 @@ const tests = {
     await until("submit buttons work before the island starts", () => path().startsWith("/?q="))
   },
 
+  async failures() {
+    const expect = async (name, message) => {
+      await until("reported: " + name, () => errors.some((e) => e.includes(message)))
+      errors.length = 0
+    }
+    await open("/")
+    await until("a component works although a child and Mounted failed", () => { $("#panic").click(); return errors.some((e) => e.includes("in a handler")) })
+    errors.length = 0
+    check("content after the child is there", text("#last") === "after the others" && text("#child") === "child 0")
+    $("#add").click()
+    await expect("child", "does not like one")
+    check("the child stays, and its parent changes", text("#child") === "child 0" && text("#count") === "1")
+    $("#add").click()
+    await expect("render", "cannot count to two")
+    check("the component stays", text("#count") === "1" && all("#last").length === 1)
+    $("#add").click()
+    await until("it renders again later", () => text("#count") === "3" && text("#child") === "child 3")
+    $("#loop").click()
+    await expect("loop", "again and again")
+    await pause(50)
+    check("it stopped", errors.length === 0 && text("#loops") === "true")
+    $("#calm").click()
+    await pause(20)
+    $("#add").click()
+    await until("and still works", () => text("#count") === "4")
+    check("no errors", errors.length === 0)
+
+    // Pending.
+    const send = (id, value) => { $(id + " input").value = value; $(id + " input").focus(); $(id + " button").click() }
+    const pending = () => all("[data-pending]").map((el) => el.id || el.localName).join()
+    await fetch("/@hold")
+    send("#inside", "a")
+    await until("pending", () => pending() === "html,inside")
+    check("not slow yet", !$("[data-slow]"))
+    $("#inside button").click()
+    await until("slow", () => all("[data-slow]").length === 2)
+    await fetch("/@release")
+    await until("sent once", () => text("#sent") === "Sent 1")
+    await until("not pending", () => !$("[data-pending]") && !$("[data-slow]"))
+    await pause(50)
+    check("and not again", text("#sent") === "Sent 1" && $("#inside input").value === "")
+
+    // Forms that fail.
+    const unsent = (id) => { const el = $(id + " [data-unsent]"); return !el.hidden && el.textContent === "Not sent. Try again." }
+    await fetch("/@offline")
+    check("hidden at first", !unsent("#inside") && !unsent("#whole"))
+    send("#inside", "keep")
+    await until("a form in a frame was not sent", () => unsent("#inside"))
+    check("its text stays", $("#inside input").value === "keep" && !unsent("#whole") && !$("[data-pending]"))
+    errors.length = 0
+    send("#whole", "this too")
+    const y = win().scrollY
+    await until("a form of the page was not sent", () => unsent("#whole"))
+    await pause(50)
+    check("its text stays", $("#whole input").value === "this too" && text("h1") === "Home")
+    check("the address did not change: " + path(), path() === "/")
+    check("the focus and scroll position stay: " + doc().activeElement.outerHTML, $("#whole").contains(doc().activeElement) && win().scrollY === y)
+    check("reported", errors.length > 0)
+    errors.length = 0
+
+    // Frames without a connection.
+    win().scrollTo(0, 100000)
+    await until("the frame did not load", () => errors.length > 0)
+    errors.length = 0
+    check("the fallback stays", $("#loading"))
+    await fetch("/@online")
+    win().dispatchEvent(new Event("online"))
+    await until("it loads once there is a connection", () => text("#late")?.startsWith("Late"))
+
+    // Errors from the server.
+    send("#inside", "fail")
+    await until("an error keeps the form", () => unsent("#inside"))
+    check("and its text", $("#inside input").value === "fail" && !$("#failed"))
+    await expect("status", "500")
+    send("#inside", "b")
+    await until("trying again works", () => text("#sent") === "Sent 2" && !unsent("#inside"))
+    send("#whole", "c")
+    await until("also for the page", () => text("h1") === "Other" && path() === "/other")
+    check("in the same document", sameDocument() && !$("[data-pending]"))
+    win().history.back()
+    await until("back", () => text("h1") === "Home")
+    errors.length = 0 // the island started again
+  },
+
   async static() {
     await open("/albums/blue/")
     await until("frames are in the page", () => $("#recommended") && $("#reviews"))

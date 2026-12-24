@@ -192,7 +192,12 @@ func (c *Context) Form(name string) string { return c.form.get(name) }
 func (c *Context) Redirect(path string) { c.redirect = path }
 
 // respond runs the action for a request. The content does not have the Layout.
-func (a *App) respond(c *Context) Node {
+func (a *App) respond(c *Context) (n Node) {
+	defer func() {
+		if v := recover(); v != nil {
+			n = a.failed(c, panicked(v))
+		}
+	}()
 	r, params := a.find(c.Method, c.Path)
 	c.params = params
 	action := a.NotFound
@@ -230,7 +235,12 @@ func (a *App) report(err error) {
 	}
 }
 
-func (a *App) layout(c *Context, page Node) Node {
+func (a *App) layout(c *Context, page Node) (n Node) {
+	defer func() {
+		if v := recover(); v != nil {
+			n = a.failed(c, panicked(v))
+		}
+	}()
 	if a.Layout == nil {
 		return page
 	}

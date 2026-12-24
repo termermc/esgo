@@ -256,6 +256,18 @@ func Target(name string) Item { return attr{"data-frame-target", name} }
 //js:readonly
 func Source(src string) Item { return attr{"data-frame-src", src} }
 
+// Unsent returns content of a form that is hidden, unless the form could not be sent.
+// This needs JavaScript; without it, the browser tells that itself.
+//
+//js:readonly
+func Unsent(items ...Item) Node {
+	n := El("div", Attr("data-unsent", ""), Attr("hidden", ""), Attr("role", "alert"))
+	for _, item := range items {
+		item.add(&n)
+	}
+	return n
+}
+
 // FullLoad makes the browser follow a link or submit a form without Kwy.
 //
 //js:readonly

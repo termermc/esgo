@@ -4,6 +4,7 @@ package kwy
 
 import (
 	"encoding/json"
+	"errors"
 	"syscall/js"
 )
 
@@ -138,7 +139,7 @@ func (is *IslandRoot) load() {
 	name := is.name
 	listen(script, "error", func(js.Value) {
 		delete(requested, name) // the next island tries again
-		js.Global().Get("console").Call("error", "the code of island "+name+" did not load")
+		logError(errors.New("the code of island " + name + " did not load"))
 	})
 	document().Get("head").Call("append", script)
 }
@@ -183,12 +184,16 @@ func (is *IslandRoot) show(n Node) {
 	first := is.root == nil
 	if first {
 		is.root = &mounted{region: &is.region, el: js.Null(), last: js.Null()}
-		p := is.place(true)
-		is.root.kids = []*mounted{p.add(is.root, n)}
-		p.clear()
-	} else {
-		is.place(false).kids(is.root, []Node{n})
 	}
+	protect(func() {
+		if first {
+			p := is.place(true)
+			is.root.kids = []*mounted{p.add(is.root, n)}
+			p.clear()
+		} else {
+			is.place(false).kids(is.root, []Node{n})
+		}
+	})
 	start()
 	if first {
 		is.catchUp()

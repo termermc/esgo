@@ -27,6 +27,7 @@ func Start() {
 			}
 			started = true
 			keepClicks()
+			sendOnce()
 			scan()
 			handleNavigation()
 		}
@@ -54,7 +55,7 @@ func receiveFrames() {
 			}
 			template := document().Call("querySelector", `template[data-frame="`+f.id+`"]`)
 			if !template.IsNull() && (!receiving || !template.Get("nextSibling").IsNull()) {
-				f.state = "ok"
+				f.state, f.loaded = "ok", true
 				template.Call("remove")
 				if f.latest == 0 { // nothing newer is loading
 					f.showHTML(template.Get("content").Get("firstChild"), js.Null())
@@ -74,6 +75,9 @@ func receiveFrames() {
 // frames. If the page's HTML already has content, other paths are requested from
 // the server.
 func Run(app *App) {
+	showFailed = func(f *FrameHandle, src string, err error) {
+		f.showNode(app.failed(&Context{Path: src, Framed: true, ctx: context.Background()}, err))
+	}
 	inPage = func(ctx context.Context, f *FrameHandle, l *load) *result {
 		src := l.src
 		method, form := l.method, l.body
