@@ -16,7 +16,7 @@ type lower struct {
 	*program
 	src     *source
 	info    *types.Info
-	vars    map[*types.Var]*varInfo
+	vars    varInfos
 	pkg     *loweredPkg
 	quiet   bool // errors are not reported, because the package is not compiled
 	changed bool // a fact changed, so the package must be lowered again

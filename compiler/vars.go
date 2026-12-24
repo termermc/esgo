@@ -32,17 +32,36 @@ type varInfo struct {
 	uses      []use
 }
 
+// varInfos describes the variables of a package.
+type varInfos map[*types.Var]*varInfo
+
+// literal returns the function literal that e always is, or nil if that is not known.
+func (vars varInfos) literal(info *types.Info, e ast.Expr) *ast.FuncLit {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.FuncLit:
+		return e
+	case *ast.Ident:
+		v, _ := info.Uses[e].(*types.Var)
+		vi := vars[v]
+		if vi == nil || vi.decl.fn == nil || vi.addrTaken || vi.assigns > 1 || vi.assigns == 1 && !vi.zero {
+			return nil
+		}
+		return vi.lit
+	}
+	return nil
+}
+
 // varAnalysis finds how the variables of a package are used.
 type varAnalysis struct {
 	info  *types.Info
-	vars  map[*types.Var]*varInfo
+	vars  varInfos
 	stack []ast.Node
 	// noAddr holds &v expressions that do not let the address escape.
 	noAddr map[ast.Expr]bool
 }
 
-func analyzeVars(info *types.Info, files []*ast.File) map[*types.Var]*varInfo {
-	a := &varAnalysis{info: info, vars: map[*types.Var]*varInfo{}, noAddr: map[ast.Expr]bool{}}
+func analyzeVars(info *types.Info, files []*ast.File) varInfos {
+	a := &varAnalysis{info: info, vars: varInfos{}, noAddr: map[ast.Expr]bool{}}
 	for _, f := range files {
 		ast.Inspect(f, a.visit)
 	}

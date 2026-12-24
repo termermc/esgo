@@ -31,7 +31,37 @@ func filled(n int) []int {
 	return out[:n]
 }
 
+func sum(s []int) int {
+	n := 0
+	for _, v := range s {
+		n += v
+	}
+	return n
+}
+
+// closures passes subslices to closures that only read them.
+func closures(s []int) {
+	total := func(rows []int) int {
+		n := len(rows)
+		for i := range rows {
+			n += rows[i]
+		}
+		return n + sum(rows)
+	}
+	var depth func(rows []int) int
+	depth = func(rows []int) int {
+		if len(rows) == 0 {
+			return 0
+		}
+		return 1 + depth(rows[1:])
+	}
+	rows := s[:2]
+	println(total(rows), total(s[1:]), depth(rows))
+	func(rows []int) { println(len(rows)) }(rows)
+}
+
 func main() {
+	closures([]int{1, 2, 3})
 	s := []int{1, 2, 3, 4}
 
 	parts := [][]int{slices.Clone(s[:2])}

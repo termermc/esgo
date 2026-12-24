@@ -18,7 +18,7 @@ import (
 // only known for the whole program: see ir.Append.
 type fieldInfo struct {
 	info     *types.Info
-	vars     map[*types.Var]*varInfo
+	vars     varInfos
 	funcs    map[*types.Func]*ast.FuncDecl
 	fields   map[*types.Var]bool // the candidates
 	shared   map[*types.Var]bool
@@ -26,7 +26,7 @@ type fieldInfo struct {
 	fresh    map[*types.Func]bool
 }
 
-func analyzeFields(s *source, vars map[*types.Var]*varInfo) *fieldInfo {
+func analyzeFields(s *source, vars varInfos) *fieldInfo {
 	f := &fieldInfo{
 		info: s.info, vars: vars, funcs: map[*types.Func]*ast.FuncDecl{}, fields: map[*types.Var]bool{},
 		shared: map[*types.Var]bool{}, appended: map[*types.Var]bool{}, fresh: map[*types.Func]bool{},
@@ -313,6 +313,34 @@ func (f *fieldInfo) borrows(fn *types.Func, i int) bool {
 			if f.info.Uses[n] == param {
 				ok = ok && f.usedInPlace(n, stack)
 			}
+		}
+		stack = append(stack, n)
+		return true
+	})
+	return ok
+}
+
+// litBorrows reports whether a function literal does not keep or return parameter i.
+// It can pass it to functions that are known, as those are checked too.
+func (f *fieldInfo) litBorrows(lit *ast.FuncLit, i int) bool {
+	sig := f.info.TypeOf(lit).(*types.Signature)
+	if sig.Variadic() || i >= sig.Params().Len() {
+		return false
+	}
+	ok := true
+	var stack []ast.Node
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if id, isIdent := n.(*ast.Ident); isIdent && f.info.Uses[id] == sig.Params().At(i) && !f.usedInPlace(id, stack) {
+			call, isCall := stack[len(stack)-1].(*ast.CallExpr)
+			fn := (*types.Func)(nil)
+			if isCall {
+				fn = calledFunc(f.info, call)
+			}
+			ok = ok && fn != nil && !holdsSlices(f.info.TypeOf(call)) && (fn.Signature().Recv() == nil || !isInterface(fn.Signature().Recv().Type()))
 		}
 		stack = append(stack, n)
 		return true

@@ -80,7 +80,29 @@ func reslices(s []int) {
 	println(old[1])
 }
 
+func closures(s []int, b *box) {
+	write := func(p []int) { p[0] = 1 }
+	write(s[1:]) // want "this call writes to subslice; use slices.Clone"
+	indirect := func(p []int) { set(p) }
+	indirect(s[1:]) // want "this call writes to subslice; use slices.Clone"
+	keep := func(p []int) { b.part = p }
+	keep(s[1:]) // want "cannot tell whether this call writes to subslice; use slices.Clone"
+	alias := func(p []int) {
+		q := p
+		q[0] = 1
+	}
+	alias(s[1:]) // want "cannot tell whether this call writes to subslice; use slices.Clone"
+	back := func(p []int) []int { return p }
+	back(s[1:])[0] = 1 // want "cannot tell whether this call writes to subslice; use slices.Clone"
+	both := func(p []int) {}
+	if len(s) > 2 {
+		both = write
+	}
+	both(s[1:]) // want "cannot tell whether this call writes to subslice; use slices.Clone"
+}
+
 func main() {
+	closures(nil, nil)
 	s := []int{1, 2, 3, 4}
 	fields(s, s)
 	containers(s)
