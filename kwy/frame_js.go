@@ -26,6 +26,8 @@ type FrameHandle struct {
 	cancel  context.CancelFunc
 	unwatch func()
 	loaded  bool // it has content, and not a fallback or an error
+	sent    bool // the content is the response to a form
+	refresh bool // it is loading because of Refresh
 	status  int  // of the content, or 0
 	stopped bool
 }
@@ -121,6 +123,7 @@ type result struct {
 	html        bool
 	whole       bool     // it is for the page, and not for the frame that requested it
 	leave       string   // the page must go to this URL instead
+	sent        bool     // it is the response to a form
 	first, last js.Value // the HTML is between these, or up to the end if last is null
 }
 
@@ -200,6 +203,7 @@ func (f *FrameHandle) show(res *result) {
 	f.src = res.src
 	f.status = res.status
 	f.loaded = res.status < 500
+	f.sent = res.sent
 	if f.top && res.title != "" {
 		document().Set("title", res.title)
 	}
@@ -218,7 +222,9 @@ func (f *FrameHandle) showNode(n Node) {
 		removeBetween(f.start, f.end)
 		f.content = &mounted{region: &f.region, el: js.Null(), last: js.Null()}
 	}
+	refreshing, f.refresh = f.refresh, false
 	f.place(false).kids(f.content, []Node{n})
+	refreshing = false
 	sweep()
 	start()
 }

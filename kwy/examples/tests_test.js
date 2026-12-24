@@ -1,3 +1,9 @@
+// edit changes files of the app. Each edit is a name, old text, and new text.
+const edit = async (...edits) => {
+  const res = await fetch("/@edit", { method: "POST", body: JSON.stringify(edits) })
+  if (!res.ok) throw new Error(await res.text())
+}
+
 const tests = {
   async server() {
     await fetch("/@hold")
@@ -591,6 +597,112 @@ const tests = {
     await fetch("/@deploy")
     all("header a")[1].click()
     await until("a new version of the site loads fully", () => text("h1") === "About" && path() === "/about/" && !sameDocument())
+  },
+
+  // The code of islands changes while the page is open.
+  async hotIslands() {
+    const file = "examples/shop/islands/islands.go"
+    await open("/albums/blue")
+    await until("island works", () => { button("Likes").click(); return Number(text("header button").slice(7)) > 2 })
+    const count = () => text("header button").replace(/\D/g, "")
+    const likes = count()
+    await until("disclosure is interactive", () => { if (!$(".about")) button("About").click(); return $(".about") })
+    await until("island in children starts", () => { button("Useful").click(); return text(".disclosure > button + p + button") !== "Useful: 0" })
+    const useful = button("Useful").textContent.slice(8)
+
+    await edit([file, `Label+": "`, `Label+" = "`])
+    await until("render changes", () => text("header button") === "Likes = " + likes)
+    check("everywhere", button("Useful").textContent === "Useful = " + useful && button("Agree"))
+    button("Likes").click()
+    await until("it still works", () => text("header button") === "Likes = " + (Number(likes) + 1))
+    await edit([file, "count++", "count += 100"])
+    await pause(300)
+    button("Likes").click()
+    await until("handlers change", () => count() === String(Number(likes) + 101))
+    await edit([file, "Text(h.Props().Title)", `Text("» " + h.Props().Title)`])
+    await until("children stay", () => button("» About") && button("Useful").textContent === "Useful = " + useful && $(".about"))
+
+    await edit([file, "count += 100", "count += lots"])
+    await until("errors are shown", () => text("#esgo-errors")?.includes("undefined: lots"))
+    await edit([file, "count += lots", "count += lots()"], [file, "// Counter counts", "func lots() int { return 1000 }\n\n// Counter counts"])
+    await until("and removed", () => !$("#esgo-errors"))
+    const before = Number(count())
+    button("Likes").click()
+    await until("a new function works", () => count() === String(before + 1000))
+    check("without loading the page", sameDocument())
+
+    // Its code is not loaded yet, and must have the same version as the rest.
+    all("header a")[0].click()
+    await until("another page", () => text("h1") === "Albums" && sameDocument())
+    check("the state is still there", count() === String(before + 1000))
+    $(".tall ~ button").scrollIntoView()
+    await until("an island that loads later has the new code", () => { all("button").at(-1).click(); return all("button").at(-1).textContent === "At the bottom = 1000" })
+
+    await edit([file, "count := h.Props().Initial", "count := h.Props().Initial + 5"])
+    await until("other state starts again", () => text("header button") === "Likes = 6" && sameDocument())
+    await edit([file, "type DisclosureProps struct {", "type DisclosureProps struct {\n\tMore int"])
+    await until("other types load the page again", () => !sameDocument() && text("header button") === "Likes = 6")
+  },
+
+  // The app has a mistake when the page opens.
+  async hotBroken() {
+    await open("/server/a1", true)
+    await until("errors are shown", () => text("#esgo-errors")?.includes("undefined: mistake"))
+    await edit(["examples/friends/browser/main.go", "mistake", "state"])
+    await until("the app starts once they are fixed", () => text("h1") === "Attic" && !$("#esgo-errors"))
+    if (old) await until("the fallback starts", usesFallback)
+  },
+
+  // The Content-Security-Policy does not allow eval.
+  async hotStrict() {
+    await open("/server/a1")
+    await until("page", () => text("h1") === "Attic")
+    await edit(["examples/friends/app/app.go", `Text("Friends")`, `Text("Pals")`])
+    await until("the page loads again", () => !sameDocument() && text("header a") === "Pals")
+    check("and the reason is logged", errors.length === 1 && errors[0].includes("unsafe-eval"))
+    errors.length = 0
+    if (old) await until("the fallback starts", usesFallback)
+  },
+
+  // The routes of an app that runs in the browser change.
+  async hotRoutes() {
+    const file = "examples/friends/app/app.go"
+    await open("/server/a1")
+    await until("page", () => text("h1") === "Attic" && all("#users li").length === 2)
+    button("Disconnect").click()
+    await until("state", () => button("Connect"))
+    $("details").open = false
+    await edit([file, `label := "Connect"`, `label := "Join"`])
+    await until("component", () => button("Join") && text("[aria-current]") === "○ Attic")
+    await edit([file, `Text("Friends")`, `Text("Pals")`])
+    await until("layout", () => text("header a") === "Pals")
+    await edit([file, `return Li(A(Href("/browse/`, `return Li(Text("- "), A(Href("/browse/`])
+    await until("content of a frame", () => text("#users li") === "- ann")
+    check("state stays", button("Join") && $("details").open === false)
+
+    all("header a").find((a) => a.textContent === "Search").click()
+    await until("search", () => $("input[name=q]"))
+    $("input[name=q]").value = "typed"
+    await edit([file, "\treturn a\n}", `\ta.Get("/new", func(c *Context) (Node, error) { return H1(Text("A new route")), nil })\n\treturn a\n}`],
+      [file, `Text("Add")`, `Text("Plus")`])
+    await until("the page changes", () => all("header a").some((a) => a.textContent === "Plus"))
+    check("typed text stays", $("input[name=q]").value === "typed")
+    win().eval(`document.querySelector("header a").href = "/new"`)
+    all("header a")[0].click()
+    await until("a new route works", () => text("h1") === "A new route" && path() === "/new")
+
+    // The result of a form stays.
+    await edit([file, `Href("/create")`, `Href("/create")`])
+    all("header a").find((a) => a.textContent === "Plus").click()
+    await until("form", () => $("input[name=name]"))
+    button("Create").click()
+    await until("problem", () => text("[role=alert]") === "a server needs a name")
+    errors.length = 0 // it is reported
+    await edit([file, `"○ "`, `"◌ "`])
+    await until("only components change", () => $("aside").textContent.includes("◌ Attic"))
+    await pause(100)
+    check("the problem is still there", text("[role=alert]") === "a server needs a name")
+    check("without loading the page", sameDocument())
   },
 
   // The file with the fallback does not load.

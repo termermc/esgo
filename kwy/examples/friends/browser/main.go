@@ -8,4 +8,7 @@ import (
 	"pkg.termer.net/kwy/examples/friends/app"
 )
 
-func main() { kwy.Run(app.New(app.NewState())) }
+func main() {
+	state := app.NewState()
+	kwy.Run(func() *kwy.App { return app.New(state) })
+}

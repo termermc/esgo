@@ -134,7 +134,11 @@ func (is *IslandRoot) load() {
 	requested[is.name] = is.url
 	script := document().Call("createElement", "script")
 	script.Set("type", "module")
-	script.Set("src", is.url)
+	src := is.url
+	if islandURL != nil {
+		src = islandURL(is.name)
+	}
+	script.Set("src", src)
 	name := is.name
 	listen(script, "error", func(js.Value) {
 		delete(requested, name) // the next island tries again

@@ -140,7 +140,7 @@ func newComponent[P any](setup func(*Handle[P]) Render, props *P) Node {
 		start: func(in *instance) {
 			h := &Handle[P]{props, in}
 			keep(in, h)
-			in.render = setup(h)
+			in.render = newest(setup)(h)
 		},
 		update: func(in *instance) { setProps(in, props) },
 	}}

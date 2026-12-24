@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	golang.org/x/tools v0.54.0
 	pkg.termer.net/esgo/compiler v0.0.0
+	pkg.termer.net/esgo/hot v0.0.0
 	pkg.termer.net/esgo/meta v0.0.0
 	pkg.termer.net/esgo/weburl v0.0.0
 )
@@ -18,6 +19,7 @@ require (
 
 replace (
 	pkg.termer.net/esgo/compiler => ../compiler
+	pkg.termer.net/esgo/hot => ../hot
 	pkg.termer.net/esgo/meta => ../meta
 	pkg.termer.net/esgo/weburl => ../weburl
 )

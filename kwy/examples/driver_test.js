@@ -43,7 +43,7 @@ async function open(url, streaming = false) {
   win().addEventListener("error", (e) => errors.push(e.message))
   win().addEventListener("unhandledrejection", (e) => errors.push("rejection: " + (e.reason?.stack ?? e.reason)))
   // The fallback loads later, and until then the browser handles links.
-  if (old && document.body.dataset.test !== "missing") await until("fallback starts", () => usesFallback() && win().history.scrollRestoration === "manual")
+  if (old && !["missing", "hotBroken"].includes(document.body.dataset.test)) await until("fallback starts", () => usesFallback() && win().history.scrollRestoration === "manual")
   const log = win().console.error
   win().console.error = (...args) => { errors.push(args.map((a) => a?.stack ?? a?.error?.stack ?? String(a)).join(" ")); log(...args) }
 }

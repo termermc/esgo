@@ -235,8 +235,8 @@ app.Post("/create", func(c *Context) (Node, error) { …; c.Redirect("/"); retur
 | --- | --- | --- |
 | Server | `app.Handler` | an `http.Handler` |
 | Static pages | `build.Pages` | a file for each path, and for each lazy frame in them |
-| Browser | `kwy.Run(app)` and `build.Shell` | `index.html` and scripts |
-| Mix | `kwy.Run(app)` and `build.Pages` | static pages. Paths with a route in the browser use it, and others load a file. A route can also redirect to a file. |
+| Browser | `kwy.Run(create)` and `build.Shell` | `index.html` and scripts |
+| Mix | `kwy.Run(create)` and `build.Pages` | static pages. Paths with a route in the browser use it, and others load a file. A route can also redirect to a file. |
 
 - **Decided.** Navigation uses the [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) of the browser's Navigation API, and only falls back to something else without it.
 - **Decided.** The fallback is a separate file, which only browsers that need it load. Until it is there, or if it does not load, links and forms load pages fully.
@@ -517,6 +517,21 @@ Remix's UI package is a good reference if Kwy gets dialogs, menus, and similar c
 5. Links that load early, announcing pages, random tests, and the helper for testing components.
 6. Typed server functions, after their design.
 
+## Development
+
+**Built:** code that runs in the browser changes on open pages, without loading them again.
+
+- `build.Develop` replaces `build.Assets` during development. It serves the code with esgo's `hot`, and compiles it when it changes. It writes only the generated entry packages, to `.kwy`.
+- Components keep their state if only their `Render` changed. If the code around it changed, they start again. Changes to types, package variables, and code that runs at the start load the page again.
+- `kwy.Run` takes a function that creates the app, and calls it again after each change, because routes are closures that already exist. Then it loads the content of the frames on the page again. State that must stay is created outside of that function. The content of a form's response stays, since loading it again would lose it, but components in it change.
+- Inputs keep what was typed, unless their value changed in the code.
+- All modules of a page have the same version, also those of islands that load later. A small script that each page loads chooses it, so URLs in HTML have no version.
+- Pages look for changes every 50 ms, and share the work. With twice the UI code of a large app (about 200,000 lines), this uses 5% of a CPU core while a page is open. An edit to a package of 2,000 lines arrives after 60 to 70 ms, and to one of 29,000 lines after 0.6 to 1 s.
+- `hot` uses `eval`, so a `Content-Security-Policy` must allow `'unsafe-eval'` during development. Otherwise, pages load again instead.
+- Each page keeps a connection open, and browsers allow six to a server with HTTP/1.1. More tabs than that wait.
+
+**Open:** what a server renders, including new islands, needs a restart of the server.
+
 ## Size
 
 Compressed with gzip, in the examples:
@@ -526,7 +541,7 @@ Compressed with gzip, in the examples:
 | Runtime: islands, frames, HTML diffing, navigation | 11,300 |
 | Fallback for browsers without the Navigation API, which only they load | 1,400 |
 | Each small island, besides code it shares with others | 200 |
-| All of `friends`, which has no server, without the fallback | 13,800 |
+| All of `friends`, which has no server, without the fallback | 14,100 |
 
 ## Known limits
 
@@ -544,6 +559,6 @@ Besides the [order of work](#order-of-work):
 - **Open.** Showing frames while a page from a link is still loading. The browser now requests each slow frame separately. One response would need fewer requests, but also a parser for incomplete HTML in the runtime.
 - **Open.** CSS, including styles that only apply to one component. Remix's way is preferred so far, but other options must be compared first.
 - **Open.** API clients, such as Connect with Protobuf, including streams over a WebSocket. This must be possible, but does not have to be a part of Kwy.
-- Hot reloading, using esgo's `hot`.
+- Hot reloading of what a server renders. See [Development](#development).
 - Setting query parameters without writing the whole URL.
 - A wider `dom` package.

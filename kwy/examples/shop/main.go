@@ -21,9 +21,14 @@ const out = "examples/shop/dist"
 func main() {
 	addr := flag.String("addr", "localhost:8080", "`address` to listen on")
 	static := flag.Bool("static", false, "write static files instead")
-	dev := flag.Bool("dev", false, "make readable code, and show mistakes")
+	dev := flag.Bool("dev", false, "show mistakes, and update open pages when islands change")
 	flag.Parse()
-	assets, err := build.Assets(build.Config{Out: out, Packages: []string{"./examples/shop/..."}, Development: *dev})
+	cfg := build.Config{Out: out, Packages: []string{"./examples/shop/..."}}
+	create := build.Assets
+	if *dev && !*static {
+		create = build.Develop
+	}
+	assets, err := create(cfg)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -16,10 +16,11 @@ import (
 
 // Assets are the files that package build created for the browser.
 type Assets struct {
-	files   fs.FS
-	path    string // of their URLs, with a slash at both ends
-	runtime assetFile
-	islands map[string]assetFile
+	files       http.Handler
+	path        string // of their URLs, with a slash at both ends
+	runtime     assetFile
+	islands     map[string]assetFile
+	development bool
 }
 
 type assetFile struct {
@@ -31,10 +32,17 @@ type assetFile struct {
 // LoadAssets returns the assets of an earlier build. files has the files that the
 // browser needs, and manifest is the content of build.Config.Manifest.
 func LoadAssets(files fs.FS, manifest []byte) (*Assets, error) {
+	return NewAssets(http.FileServerFS(files), manifest)
+}
+
+// NewAssets is like LoadAssets, but with a handler for the files. It gets requests
+// without Path.
+func NewAssets(files http.Handler, manifest []byte) (*Assets, error) {
 	var m struct {
-		Path    string               `json:"path"`
-		Runtime assetFile            `json:"runtime"`
-		Islands map[string]assetFile `json:"islands"`
+		Path        string               `json:"path"`
+		Runtime     assetFile            `json:"runtime"`
+		Islands     map[string]assetFile `json:"islands"`
+		Development bool                 `json:"development"`
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		return nil, fmt.Errorf("kwy: invalid manifest: %w", err)
@@ -42,7 +50,26 @@ func LoadAssets(files fs.FS, manifest []byte) (*Assets, error) {
 	if len(m.Path) < 3 || m.Path[0] != '/' || m.Path[len(m.Path)-1] != '/' || m.Runtime.File == "" {
 		return nil, errors.New("kwy: the manifest is not from this version of Kwy")
 	}
-	return &Assets{files: files, path: m.Path, runtime: m.Runtime, islands: m.Islands}, nil
+	return &Assets{files: files, path: m.Path, runtime: m.Runtime, islands: m.Islands, development: m.Development}, nil
+}
+
+// Path returns the path of the URLs of the files, with a slash at both ends.
+func (a *Assets) Path() string { return a.path }
+
+// ServeHTTP serves the files. App.Handler does that too, so this is only for apps that
+// do not use it.
+func (a *Assets) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !strings.HasPrefix(req.URL.Path, a.path) || strings.HasSuffix(req.URL.Path, "/") {
+		http.NotFound(w, req) // instead of a list of the files
+		return
+	}
+	if a.development {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		// The names contain a hash.
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	http.StripPrefix(a.path, a.files).ServeHTTP(w, req)
 }
 
 // Options configures Handler.
@@ -73,25 +100,33 @@ const (
 // Handler returns an HTTP handler for the app and its assets. It rejects forms from
 // other sites.
 func (a *App) Handler(o Options) http.Handler {
-	files := http.StripPrefix(o.Assets.path, http.FileServerFS(o.Assets.files))
 	pages := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { a.serve(w, req, o) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !strings.HasPrefix(req.URL.Path, o.Assets.path) {
-			pages.ServeHTTP(w, req)
+		if strings.HasPrefix(req.URL.Path, o.Assets.path) {
+			o.Assets.ServeHTTP(w, req)
 			return
 		}
-		if strings.HasSuffix(req.URL.Path, "/") {
-			http.NotFound(w, req) // instead of a list of the files
-			return
-		}
-		if o.Development {
-			w.Header().Set("Cache-Control", "no-cache")
-		} else {
-			// The names contain a hash.
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		}
-		files.ServeHTTP(w, req)
+		pages.ServeHTTP(w, req)
 	})
+}
+
+// ShellHandler serves an app that only runs in the browser: its assets, and for all other
+// paths a page that shows loading until the content is there. It is mostly for
+// development, since the files from build.Assets and build.Shell need no Go server.
+func (a *App) ShellHandler(assets *Assets, loading Node) (http.Handler, error) {
+	text, err := a.ExportShell(assets, loading)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, assets.path) {
+			assets.ServeHTTP(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		io.WriteString(w, text)
+	}), nil
 }
 
 // parseForm reads the form in the body of a request.

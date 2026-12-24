@@ -32,6 +32,8 @@ func (in *instance) frame() *FrameHandle { panic("kwy: Handle.Frame is only for 
 func keep[P any](in *instance, h *Handle[P]) {}
 func setProps[P any](in *instance, props *P) {}
 
+func newest[F any](f F) F { return f }
+
 type slot struct {
 	kids []Node
 	used bool

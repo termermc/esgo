@@ -36,7 +36,7 @@ type Server struct {
 	// again. The default is the function NeedsReload.
 	NeedsReload func(compiler.Change) string
 	// Interval is how often to look for changes while a page is connected. The
-	// default is 200 ms.
+	// default is 50 ms. If that takes long, it happens less often.
 	Interval time.Duration
 
 	compiler *compiler.Compiler
@@ -47,8 +47,11 @@ type Server struct {
 	count    int
 	versions map[string]*compiler.Result
 	order    []string
-	errs     []string // problems in the latest source code
+	errs     []string  // problems in the latest source code
+	next     time.Time // when to look for changes again
 }
+
+const defaultInterval = 50 * time.Millisecond
 
 // NewServer returns a Server for the packages matching patterns. It sets
 // cfg.Development, and calls cfg.Output before preparing each module.
@@ -69,15 +72,43 @@ func NewServer(cfg compiler.Config, patterns ...string) *Server {
 	}
 }
 
-// build compiles the program if it changed. It returns the latest version that
-// compiled, or an empty string if there is none, and the current problems.
-func (s *Server) build() (version string, errs []string) {
+// Latest compiles the program if it changed. It returns the name of the latest
+// version that compiled, or an empty string if there is none, and the problems in the
+// current source code.
+func (s *Server) Latest() (version string, errs []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	latest := ""
-	if len(s.order) > 0 {
-		latest = s.order[len(s.order)-1]
+	return s.build()
+}
+
+// poll is like Latest, but several pages that call it cause no more work than one.
+func (s *Server) poll() (version string, errs []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Now().Before(s.next) {
+		return s.current(), s.errs
 	}
+	return s.build()
+}
+
+func (s *Server) interval() time.Duration {
+	if s.Interval > 0 {
+		return s.Interval
+	}
+	return defaultInterval
+}
+
+func (s *Server) current() string {
+	if len(s.order) == 0 {
+		return ""
+	}
+	return s.order[len(s.order)-1]
+}
+
+func (s *Server) build() (version string, errs []string) {
+	start := time.Now()
+	defer func() { s.next = time.Now().Add(max(s.interval()*9/10, time.Since(start))) }() // pages wait for the interval
+	latest := s.current()
 	res, err := s.compiler.Compile(s.patterns...)
 	if err != nil {
 		s.errs = nil
@@ -121,7 +152,9 @@ func changed(old, new *compiler.Result) bool {
 	return len(compiler.Diff(old, new)) > 0
 }
 
-func (s *Server) version(name string) *compiler.Result {
+// Version returns a version that Latest returned, or nil if the server does not have it
+// anymore.
+func (s *Server) Version(name string) *compiler.Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.versions[name]
@@ -140,7 +173,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	version, path, ok := strings.Cut(strings.TrimPrefix(name, "@"), "/")
 	if !strings.HasPrefix(name, "@") || !ok {
-		latest, errs := s.build()
+		latest, errs := s.Latest()
 		if latest == "" {
 			http.Error(w, strings.Join(errs, "\n"), http.StatusInternalServerError)
 			return
@@ -151,7 +184,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 		return
 	}
-	if res := s.version(version); res != nil {
+	if res := s.Version(version); res != nil {
 		source, isMap := strings.CutSuffix(path, ".map")
 		for _, f := range res.Files {
 			switch {
@@ -207,13 +240,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if needsReload == nil {
 		needsReload = NeedsReload
 	}
-	interval := s.Interval
-	if interval <= 0 {
-		interval = 200 * time.Millisecond
-	}
 	shown := "" // the problems that the page knows about
 	for {
-		latest, errs := s.build()
+		latest, errs := s.poll()
 		text := strings.Join(errs, "\n")
 		var m *message
 		switch {
@@ -222,7 +251,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				m = &message{Errors: errs}
 			}
 		case latest != applied:
-			base, from, to := s.version(loaded), s.version(applied), s.version(latest)
+			base, from, to := s.Version(loaded), s.Version(applied), s.Version(latest)
 			u := Update{Reload: []string{"the page's version is not known anymore"}}
 			if base != nil && from != nil && to != nil {
 				u = Plan(base, from, to, needsReload)
@@ -241,7 +270,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(interval):
+		case <-time.After(s.interval()):
 		}
 	}
 }

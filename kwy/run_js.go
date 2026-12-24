@@ -95,7 +95,12 @@ func (f *FrameHandle) receiveLate(template js.Value) {
 // Run runs an app in the browser. Its routes provide the content of pages and
 // frames. If the page's HTML already has content, other paths are requested from
 // the server.
-func Run(app *App) {
+//
+// Run calls create to get the app. During development, it does so again whenever code
+// changes, so state that must stay belongs outside of create.
+func Run(create func() *App) {
+	app := create()
+	recreate = func() { app = create() }
 	showFailed = func(f *FrameHandle, src string, err error) {
 		f.showNode(app.failed(&Context{Path: src, Framed: true, ctx: context.Background()}, err))
 	}
@@ -131,7 +136,7 @@ func Run(app *App) {
 				if title == "" {
 					title = app.Title
 				}
-				return &result{src: src, status: c.Status, title: title, node: n, whole: c.whole}
+				return &result{src: src, status: c.Status, title: title, node: n, whole: c.whole, sent: method != http.MethodGet}
 			}
 			src, method, form = c.redirect, http.MethodGet, js.Undefined()
 		}

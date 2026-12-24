@@ -170,6 +170,9 @@ export const showErrors = (errors) => {
  * - reload(reasons) runs if the page has to load the new version.
  * - errors(list) runs when the program has compile errors, and with an empty list
  *   once they are fixed.
+ * - version is the version that the page loads. The default is that of the modules
+ *   that it has. An empty string is for a program that never compiled, so that the
+ *   page reloads once it does.
  */
 export const connect = ({
   updated = () => {},
@@ -178,6 +181,7 @@ export const connect = ({
     location.reload()
   },
   errors = showErrors,
+  version,
 } = {}) => {
   // This module is at <prefix>/@hot/client.js, and the program's at
   // <prefix>/@<version>/<path>.
@@ -189,9 +193,11 @@ export const connect = ({
     reload(["a module cannot be updated: " + url])
   }
   const start = () => {
-    const found = find()
-    if (!found) return setTimeout(start, 100) // the page is still loading
-    const [, base, version] = found
+    if (version === undefined) {
+      version = find()?.[2]
+      if (version === undefined) return setTimeout(start, 100) // the page is still loading
+    }
+    const base = prefix + "@" + version + "/"
     source = new EventSource(prefix + "@hot/events?loaded=" + version)
     let last = Promise.resolve()
     const failed = (e) => {

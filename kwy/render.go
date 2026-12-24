@@ -264,6 +264,9 @@ func (r *renderer) render(c *component, in *instance) (n Node) {
 }
 
 func (r *renderer) preload(f assetFile) {
+	if f.File == "" {
+		return // the page finds it, see build.Develop
+	}
 	for _, path := range append([]string{f.File}, f.Imports...) {
 		if !slices.Contains(r.preloads, path) {
 			r.preloads = append(r.preloads, path)

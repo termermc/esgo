@@ -243,7 +243,7 @@ func (p *place) add(parent *mounted, n Node) *mounted {
 	m := &mounted{node: n, parent: parent, el: js.Null(), last: js.Null()}
 	switch {
 	case n.component != nil:
-		m.in = &instance{at: m, setup: js.ValueOf(n.component.setup), children: Node{kids: n.kids}}
+		m.in = &instance{at: m, setup: newest(js.ValueOf(n.component.setup)), children: Node{kids: n.kids}}
 		if !protect(func() { n.component.start(m.in) }) {
 			m.in.render, m.in.mounted = nil, nil // it stays empty
 		}
@@ -371,7 +371,7 @@ func same(a, b Node) bool {
 	if a.tag != b.tag || a.key != b.key || a.slot != b.slot || (a.component == nil) != (b.component == nil) {
 		return false
 	}
-	return a.component == nil || js.ValueOf(a.component.setup).Equal(js.ValueOf(b.component.setup))
+	return a.component == nil || newest(js.ValueOf(a.component.setup)).Equal(newest(js.ValueOf(b.component.setup)))
 }
 
 // kids changes what is inside m to nodes. Nodes with a key are matched to the old
@@ -398,7 +398,7 @@ func (p *place) kids(m *mounted, nodes []Node) {
 				old = rest[at]
 				at++
 			}
-			if old != nil && !used[old] && same(old.node, n) {
+			if old != nil && !used[old] && same(old.node, n) && !old.replaced() {
 				olds[i] = old
 				used[old] = true
 			}
@@ -496,11 +496,13 @@ func (m *mounted) setAttrs(el js.Value, old, attrs []attr) {
 		case "value":
 			// The attribute has no effect after someone types. Compare with the
 			// element, because that may have changed.
-			if el.Get("value").String() != a.value {
+			if el.Get("value").String() != a.value && !(refreshing && ok && v == a.value) {
 				el.Set("value", a.value)
 			}
 		case "checked":
-			el.Set("checked", true)
+			if !(refreshing && ok) {
+				el.Set("checked", true)
+			}
 		}
 		if !ok || v != a.value {
 			el.Call("setAttribute", a.name, a.value)

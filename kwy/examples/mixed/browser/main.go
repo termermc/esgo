@@ -8,4 +8,4 @@ import (
 	"pkg.termer.net/kwy/examples/mixed/app"
 )
 
-func main() { kwy.Run(app.Live()) }
+func main() { kwy.Run(app.Live) }
