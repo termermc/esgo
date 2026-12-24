@@ -383,6 +383,9 @@ func (l *lower) varRef(v *types.Var) ir.Expr {
 	}
 	local := l.locals[v]
 	if local == nil {
+		// Whatever lowers the declaration must call declare first. Without an error,
+		// the output would use a variable that does not exist.
+		l.errorAt(v.Pos(), "internal error: %s is used but was never declared; please report this", v.Name())
 		local = l.declare(v)
 	}
 	if local.Boxed {
