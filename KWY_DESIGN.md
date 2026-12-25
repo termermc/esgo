@@ -157,6 +157,11 @@ res, err := dom.Fetch(ctx, &dom.Request{
 - Its classes do not load style sheets, because nothing looks for them. An element around it needs a class of the sheet.
 - Scripts in it only run on a page that loads fully, as with all HTML from Kwy.
 
+**Decided.** There is no faster way to write HTML on a server than nodes and `UnsafeHTML`. A page with 50 posts takes about 0.16 ms on one CPU thread, so a few database queries probably cost more. Two ways were tried, and either could be added later without breaking apps:
+
+- *A function that appends HTML directly to the page's memory*, without a string for each post. With 50 posts in BBCode on a page and one CPU thread, it took 2% more time than `UnsafeHTML` with 35 characters per post, 2% less with 400, 7% less with 1,500, and 14% less with 4,500. It saved up to 235 KB of memory per page. That is not worth another unsafe function, which also runs later than the action.
+- *An arena, which reuses the memory of a request's nodes.* A prototype with few of Kwy's features handled 2.4 times as many requests per second as one with the nodes that Kwy has now. But all elements would have to be methods of the arena, or exist twice, and a node that is kept after its request could show another user's content. Allocating nodes in blocks that are not reused needs no API, but was not clearly faster.
+
 ## The head of a page
 
 **Built.** `App.Head` is the same for all pages. An action or the layout can add elements for one page:
