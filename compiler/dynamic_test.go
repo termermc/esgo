@@ -14,7 +14,7 @@ import (
 // a file.
 func dynamicProgram(t *testing.T, files map[string]string) (string, func(name, text string)) {
 	t.Helper()
-	meta, err := filepath.Abs("../meta")
+	repo, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func dynamicProgram(t *testing.T, files map[string]string) (string, func(name, t
 			t.Fatal(err)
 		}
 	}
-	write("go.mod", "module x\n\ngo 1.27.4\n\nrequire pkg.termer.net/esgo/meta v0.0.0\n\nreplace pkg.termer.net/esgo/meta => "+meta+"\n")
+	write("go.mod", "module x\n\ngo 1.27.5\n\nrequire pkg.termer.net/esgo v0.0.0\n\nreplace pkg.termer.net/esgo => "+repo+"\n")
 	for name, text := range files {
 		write(name, text)
 	}

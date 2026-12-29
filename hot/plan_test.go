@@ -251,7 +251,7 @@ func must[T any](v T, err error) T {
 
 // TestPlanDynamic checks which edits around dynamic imports need a reload.
 func TestPlanDynamic(t *testing.T) {
-	meta, err := filepath.Abs("../meta")
+	repo, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func open() { meta.MustDyn(func() { a.Show() }) }
 func main() { open() }
 `
 	files := map[string]string{
-		"go.mod":  "module x\n\ngo 1.27.4\n\nrequire pkg.termer.net/esgo/meta v0.0.0\n\nreplace pkg.termer.net/esgo/meta => " + meta + "\n",
+		"go.mod":  "module x\n\ngo 1.27.5\n\nrequire pkg.termer.net/esgo v0.0.0\n\nreplace pkg.termer.net/esgo => " + repo + "\n",
 		"main.go": program,
 		"a/a.go":  "package a\n\nconst C = 1\n\nfunc Show() { println(1) }\n",
 		"b/b.go":  "package b\n\nconst C = 1\n\nfunc Show() { println(1) }\n",

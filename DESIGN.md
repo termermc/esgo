@@ -596,7 +596,7 @@ A package can still change its own variables, so functions and methods that do s
 
 ## Compiler
 
-**Status.** The compiler works for everything in `examples/`, but is new and unproven. It is in `compiler/`, with a command in `compiler/cmd/esgo`. A small program compiles in about 60 ms, nearly all of it spent in the `go` command and type checking. Not started: plugins, and environments beyond a development flag.
+**Status.** The compiler works for everything in `example/`, but is new and unproven. It is in `compiler/`, with a command in `compiler/cmd/esgo`. A small program compiles in about 60 ms, nearly all of it spent in the `go` command and type checking. Not started: plugins, and environments beyond a development flag.
 
 Anything it cannot translate correctly should be a "not supported yet" error. The known differences are listed in this document.
 
@@ -702,7 +702,7 @@ Compared with passing the same output to esbuild 0.28, on a 12-thread computer:
 
 | Program | esgo | esbuild | esgo, gzipped | esbuild, gzipped |
 | --- | --- | --- | --- | --- |
-| `examples/browser` | 1.9 ms | 2.9 ms | 6263 bytes | 6272 bytes |
+| `example/browser` | 1.9 ms | 2.9 ms | 6263 bytes | 6272 bytes |
 | with source maps | 2.7 ms | 3.8 ms | | |
 | a BBCode parser | 3.0 ms | 4.4 ms | 8895 bytes | 8958 bytes |
 | with source maps | 4.1 ms | 7.0 ms | | |
@@ -793,7 +793,7 @@ For hot module replacement, it also needs:
 
 ## Lessons from the examples
 
-The [examples](examples/README.md) pair Go with the JavaScript we want. Writing them raised these points.
+The [examples](example/README.md) pair Go with the JavaScript we want. Writing them raised these points.
 
 **Decided.**
 

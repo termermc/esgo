@@ -227,7 +227,7 @@ func TestBundleImports(t *testing.T) {
 func BenchmarkBundle(b *testing.B) {
 	for _, maps := range []bool{false, true} {
 		b.Run(fmt.Sprintf("sourcemaps=%t", maps), func(b *testing.B) {
-			cfg := Config{Dir: "../examples", Bundle: true, SourceMaps: maps}
+			cfg := Config{Dir: "../example", Bundle: true, SourceMaps: maps}
 			patterns := []string{"./browser"}
 			if dir := os.Getenv("ESGO_BENCH_DIR"); dir != "" {
 				cfg.Dir, patterns = dir, []string{os.Getenv("ESGO_BENCH_PACKAGE")}

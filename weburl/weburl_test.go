@@ -97,15 +97,11 @@ func TestSetters(t *testing.T) {
 	}
 }
 
-// TestSame checks that a program does the same natively and in JavaScript. It
-// needs the compiler, which is only there in esgo's repository.
+// TestSame checks that a program does the same natively and in JavaScript.
 func TestSame(t *testing.T) {
 	want, err := exec.Command("go", "run", "./testdata/same").CombinedOutput()
 	if err != nil {
 		t.Fatalf("native: %v\n%s", err, want)
-	}
-	if exec.Command("go", "list", "pkg.termer.net/esgo/compiler/cmd/esgo").Run() != nil {
-		t.Skip("there is no compiler")
 	}
 	out := t.TempDir()
 	if text, err := exec.Command("go", "run", "pkg.termer.net/esgo/compiler/cmd/esgo", "-o", out, "./testdata/same").CombinedOutput(); err != nil {
