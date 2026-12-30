@@ -137,6 +137,14 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 		return g.polyfill(e.Name)
 	case *ir.Binary:
 		return js.Binary{Op: e.Op, X: g.expr(e.X), Y: g.expr(e.Y)}
+	case *ir.OmitZero:
+		switch {
+		case e.JS:
+			return g.expr(e.X)
+		case e.Map:
+			return js.Call{Fun: g.polyfill("optionalObject"), Args: js.Args(g.expr(e.X))}
+		}
+		return g.expr(&ir.Binary{Op: "||", X: e.X, Y: &ir.Undefined{}})
 	case *ir.Unary:
 		return js.Unary{Op: e.Op, X: g.expr(e.X)}
 	case *ir.Cond:

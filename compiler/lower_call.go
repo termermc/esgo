@@ -559,8 +559,237 @@ func (l *lower) checkSubsliceArgs(call *ast.CallExpr, fn *types.Func, offset int
 }
 
 // inlineCall replaces a call with the body of a //js:inline function. It reports
-// false if that could change what the program does.
+// false if that could change what the program does, or if the body has a
+// meta.OmitZero that depends on a struct which is not a literal here. Such a body is
+// only small if most fields are known.
 func (l *lower) inlineCall(body *inlineBody, args []ir.Expr) (ir.Expr, bool) {
+	if !body.rest && len(body.params) == len(args) {
+		if split, args := splitLiterals(body, args); split != nil {
+			if x, ok := l.inlineArgs(split, args, true); ok {
+				return x, true
+			}
+		}
+	}
+	return l.inlineArgs(body, args, false)
+}
+
+// splitLiterals replaces each parameter that is a struct literal at this call with one
+// for each of its fields, if the body only reads those. It returns nil if there is none.
+func splitLiterals(body *inlineBody, args []ir.Expr) (*inlineBody, []ir.Expr) {
+	if e, ok := body.stmt.(*ir.ExprStmt); ok {
+		body = &inlineBody{params: body.params, result: e.X}
+	}
+	if body.result == nil {
+		return nil, nil // assignments need the struct itself
+	}
+	split := body
+	for i := 0; i < len(split.params); i++ {
+		lit, ok := args[i].(*ir.Construct)
+		if !ok || lit.Type.Struct == nil || len(lit.Fields) != lit.Type.Struct.NumFields() {
+			continue
+		}
+		p, reads, ok := split.params[i], 0, true
+		fields := map[string]*ir.Local{}
+		var locals []*ir.Local
+		for f := range lit.Type.Struct.Fields() {
+			local := &ir.Local{Name: f.Name()}
+			fields[f.Name()] = local
+			locals = append(locals, local)
+		}
+		ir.Walk(split.result, func(n any) bool {
+			switch n := n.(type) {
+			case *ir.Member:
+				if ref, isRef := n.X.(*ir.LocalRef); isRef && ref.Local == p && fields[n.Name] != nil {
+					reads++
+				}
+			case *ir.Func, *ir.FieldPtr:
+				// These could change a field, or read it later.
+				ok = ok && countLocal(n, p) == 0
+			}
+			return true
+		})
+		if !ok || reads != countLocal(split.result, p) {
+			continue
+		}
+		result := rewrite(ir.Clone(split.result, nil), func(x ir.Expr) ir.Expr {
+			if m, ok := x.(*ir.Member); ok {
+				if ref, ok := m.X.(*ir.LocalRef); ok && ref.Local == p {
+					return &ir.LocalRef{Local: fields[m.Name]}
+				}
+			}
+			return x
+		})
+		split = &inlineBody{params: slices.Concat(split.params[:i], locals, split.params[i+1:]), result: result}
+		args = slices.Concat(args[:i], lit.Fields, args[i+1:])
+		i-- // the first field can be a literal too
+	}
+	if split == body {
+		return nil, nil
+	}
+	return split, args
+}
+
+// omitsFields reports whether a meta.OmitZero in n depends on a field of p.
+func omitsFields(n any, p *ir.Local) bool {
+	found := false
+	ir.Walk(n, func(n any) bool {
+		if o, ok := n.(*ir.OmitZero); ok {
+			ir.Walk(o.X, func(n any) bool {
+				if m, ok := n.(*ir.Member); ok {
+					ref, isRef := m.X.(*ir.LocalRef)
+					found = found || isRef && ref.Local == p
+				}
+				return true
+			})
+		}
+		return !found
+	})
+	return found
+}
+
+// foldObjects simplifies meta.Object and meta.OmitZero where the value is only known
+// after inlining.
+func (l *lower) foldObjects(n any) ir.Expr {
+	return rewrite(n, func(x ir.Expr) ir.Expr {
+		switch x := x.(type) {
+		case *ir.Call:
+			if m, ok := x.Fun.(*ir.Member); ok && m.Name == "fromEntries" && len(x.Args) == 1 {
+				if g, ok := m.X.(*ir.Global); ok && g.Name == "Object" {
+					if o := l.literalObject(x.Args[0]); o != nil {
+						return o
+					}
+				}
+			}
+		case *ir.OmitZero:
+			if zero, known := l.isZero(x); known && !zero {
+				if !x.Map {
+					return x.X
+				}
+				if o := l.literalObject(x.X); o != nil {
+					return o
+				}
+			}
+		case *ir.Object:
+			x.Props = slices.DeleteFunc(x.Props, func(p ir.Prop) bool {
+				o, ok := p.Value.(*ir.OmitZero)
+				if !ok {
+					return false
+				}
+				zero, _ := l.isZero(o)
+				return zero
+			})
+		}
+		return x
+	})
+}
+
+// literalObject returns an object with the entries of x if it is a nil map or a map
+// literal whose keys are constants, or else nil.
+func (l *lower) literalObject(x ir.Expr) *ir.Object {
+	arg, _ := x.(*ir.JSArg)
+	if arg != nil {
+		x = arg.X
+	}
+	if b, ok := x.(*ir.Binary); ok && b.Op == "??" {
+		if _, isNull := b.X.(*ir.Null); isNull {
+			return &ir.Object{}
+		}
+		x = b.X
+	}
+	m, ok := x.(*ir.NewExpr)
+	if !ok {
+		return nil
+	}
+	if g, ok := m.Fun.(*ir.Global); !ok || g.Name != "Map" || len(m.Args) > 1 {
+		return nil
+	}
+	out := &ir.Object{}
+	if len(m.Args) == 0 {
+		return out
+	}
+	entries, ok := m.Args[0].(*ir.Array)
+	if !ok {
+		return nil
+	}
+	for _, e := range entries.Elems {
+		pair, ok := e.(*ir.Array)
+		if !ok || len(pair.Elems) != 2 {
+			return nil
+		}
+		key := ""
+		switch k := pair.Elems[0].(type) {
+		case *ir.StrLit:
+			key = k.Value
+		case *ir.SymRef:
+			v := l.constValue(k)
+			if v == nil || v.Kind() != constant.String {
+				return nil
+			}
+			key = constant.StringVal(v)
+		default:
+			return nil
+		}
+		if key == "__proto__" {
+			return nil // not an ordinary property in an object literal
+		}
+		value := pair.Elems[1]
+		if arg != nil && !isConstant(value) {
+			value = &ir.JSArg{X: value}
+		}
+		out.Props = append(out.Props, ir.Prop{Name: key, Value: value})
+	}
+	return out
+}
+
+// constValue returns the value of a named constant, or nil if x is something else.
+func (l *lower) constValue(x *ir.SymRef) constant.Value {
+	s := l.sources[x.Sym.Pkg]
+	if x.Sym.Kind != ir.SymConst || s == nil {
+		return nil
+	}
+	c, ok := s.types.Scope().Lookup(x.Sym.Name).(*types.Const)
+	if !ok {
+		return nil
+	}
+	return c.Val()
+}
+
+// isZero reports whether the value of a meta.OmitZero is left out, if that is known.
+func (l *lower) isZero(o *ir.OmitZero) (zero, known bool) {
+	switch x := o.X.(type) {
+	case *ir.Undefined:
+		return true, true
+	case *ir.Null:
+		return !o.JS, true
+	case *ir.StrLit:
+		return !o.JS && x.Value == "", true
+	case *ir.Lit:
+		return !o.JS && (x.Text == "false" || x.Text == "0"), true
+	case *ir.Object, *ir.Array, *ir.NewExpr, *ir.Func:
+		return false, true
+	case *ir.SymRef:
+		v := l.constValue(x)
+		if v == nil {
+			return false, false
+		}
+		if o.JS {
+			return false, true
+		}
+		switch v.Kind() {
+		case constant.String:
+			return constant.StringVal(v) == "", true
+		case constant.Bool:
+			return !constant.BoolVal(v), true
+		case constant.Int:
+			return constant.Sign(v) == 0, true
+		}
+	}
+	return false, false
+}
+
+// inlineArgs replaces the parameters in a body. If strict is set, no argument may move
+// past one that has an effect.
+func (l *lower) inlineArgs(body *inlineBody, args []ir.Expr, strict bool) (ir.Expr, bool) {
 	params := body.params
 	if body.rest {
 		n := len(params) - 1
@@ -584,6 +813,11 @@ func (l *lower) inlineCall(body *inlineBody, args []ir.Expr) (ir.Expr, bool) {
 	subst := map[*ir.Local]ir.Expr{}
 	var order []int
 	impure := 0
+	for _, p := range params {
+		if omitsFields(root, p) {
+			return nil, false
+		}
+	}
 	for i, p := range params {
 		subst[p] = args[i]
 		uses := countLocal(root, p)
@@ -619,9 +853,23 @@ func (l *lower) inlineCall(body *inlineBody, args []ir.Expr) (ir.Expr, bool) {
 			return nil, false
 		}
 	}
+	if strict && impure > 0 {
+		var seen []int
+		ir.Walk(root, func(n any) bool {
+			if ref, ok := n.(*ir.LocalRef); ok {
+				if i := slices.Index(params, ref.Local); i >= 0 && !isConstant(args[i]) && !l.isConstLocal(args[i]) {
+					seen = append(seen, i)
+				}
+			}
+			return true
+		})
+		if !slices.IsSorted(seen) {
+			return nil, false
+		}
+	}
 	_ = order
 	if body.stmt != nil {
-		switch s := simplify(ir.Clone(body.stmt, subst)).(type) {
+		switch s := l.foldObjects(simplify(ir.Clone(body.stmt, subst))).(type) {
 		case *ir.ExprStmt:
 			return s.X, true
 		default:
@@ -629,7 +877,7 @@ func (l *lower) inlineCall(body *inlineBody, args []ir.Expr) (ir.Expr, bool) {
 			return nil, true
 		}
 	}
-	return simplify(ir.Clone(body.result, subst)), true
+	return l.foldObjects(simplify(ir.Clone(body.result, subst))), true
 }
 
 // isConstLocal reports whether x is a variable that is never reassigned.
@@ -1139,6 +1387,25 @@ func (l *lower) metaCall(call *ast.CallExpr, fn *types.Func) ir.Expr {
 		return l.object(call.Args[0])
 	case "JSMap":
 		return l.expr(call.Args[0])
+	case "OmitZero":
+		t := l.info.TypeOf(call.Args[0])
+		o := &ir.OmitZero{JS: l.isJSValue(t)}
+		ok := o.JS
+		if typeParam(t) == nil && !ok {
+			switch u := t.Underlying().(type) {
+			case *types.Basic:
+				ok = u.Info()&(types.IsString|types.IsBoolean|types.IsInteger) != 0
+			case *types.Map:
+				o.Map = true
+				ok = isString(u.Key()) && !holdsMap(u.Elem()) && !couldHoldMap(u.Elem())
+			}
+		}
+		if !ok {
+			l.errorf(call, "meta.OmitZero does not support type %s", l.typeName(t))
+			return &ir.Undefined{}
+		}
+		o.X = l.expr(call.Args[0])
+		return l.foldObjects(o)
 	case "As", "FromJS":
 		return l.expr(call.Args[0])
 	}
@@ -1247,7 +1514,7 @@ func (l *lower) object(e ast.Expr) ir.Expr {
 			out.Props = append(out.Props, ir.Prop{Name: constant.StringVal(key), Value: value})
 		}
 		if out != nil {
-			return out
+			return l.foldObjects(out)
 		}
 	}
 	x := l.expr(e)

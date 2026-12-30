@@ -14,28 +14,40 @@ import (
 )
 
 // Body is the body of a request. The zero value is none.
-type Body struct {
-	value       js.Value
-	contentType string // if the browser does not know it
-}
+//
+// If the browser does not know its Content-Type, it is an object with text and contentType.
+type Body js.Value
 
 // Text returns a body with text.
-func Text(s string) Body { return Body{value: js.ValueOf(s)} }
+//
+//js:inline
+func Text(s string) Body { return Body(js.ValueOf(s)) }
+
+// typed returns a body with text that has another Content-Type.
+func typed(text, contentType string) Body {
+	return Body(meta.Object(map[string]string{"text": text, "contentType": contentType}))
+}
 
 // Bytes returns a body with data. It has no Content-Type.
 func Bytes(b []byte) Body {
-	return Body{value: js.Global().Get("Uint8Array").Call("from", js.ValueOf(b))}
+	return Body(js.Global().Get("Uint8Array").Call("from", js.ValueOf(b)))
 }
 
 // Form returns a body like that of a form without files.
-func Form(p weburl.SearchParams) Body { return Body{value: js.Value(p)} }
+//
+//js:inline
+func Form(p weburl.SearchParams) Body { return Body(js.Value(p)) }
 
 // Multipart returns a body like that of a form with files.
-func Multipart(f FormData) Body { return Body{value: js.Value(f)} }
+//
+//js:inline
+func Multipart(f FormData) Body { return Body(js.Value(f)) }
 
 // Value returns a body from anything that the fetch function of browsers accepts, such as a
 // File. It only exists in the browser.
-func Value(v js.Value) Body { return Body{value: v} }
+//
+//js:inline
+func Value(v js.Value) Body { return Body(v) }
 
 // FormData is the content of a form that can have files. It is made by NewFormData. A copy by
 // assignment is still the same one.
@@ -107,57 +119,67 @@ type Response struct {
 // Do sends a request, and waits for the status and headers of the response. As in net/http, a
 // status such as 404 is not an error. See Response.Check. The request and reading the
 // response stop when ctx is done.
+//
+//js:inline
 func Do(ctx context.Context, r *Request) (*Response, error) {
+	return send(ctx, r.URL, meta.Object(map[string]any{
+		"method":         meta.OmitZero(r.Method),
+		"body":           meta.OmitZero(r.Body),
+		"headers":        meta.OmitZero(r.Options.Header),
+		"credentials":    meta.OmitZero(r.Options.Credentials),
+		"mode":           meta.OmitZero(r.Options.Mode),
+		"cache":          meta.OmitZero(r.Options.Cache),
+		"redirect":       meta.OmitZero(r.Options.Redirect),
+		"referrer":       meta.OmitZero(r.Options.Referrer),
+		"referrerPolicy": meta.OmitZero(r.Options.ReferrerPolicy),
+		"integrity":      meta.OmitZero(r.Options.Integrity),
+		"keepalive":      meta.OmitZero(r.Options.KeepAlive),
+		"priority":       meta.OmitZero(r.Options.Priority),
+	}))
+}
+
+// send does the part of Do that is the same for all requests. options is for the fetch
+// function of browsers, and is changed.
+func send(ctx context.Context, url string, options js.Value) (*Response, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	o := &r.Options
+	method := "GET"
+	if m := options.Get("method"); !m.IsUndefined() {
+		method = m.String()
+	}
+	body := options.Get("body")
+	if !body.IsUndefined() && !body.Get("contentType").IsUndefined() {
+		options.Set("body", body.Get("text"))
+		setType(options, body.Get("contentType"))
+	}
 	abort := js.Global().Get("AbortController").New()
-	options := map[string]any{"signal": abort.Get("signal")}
-	set := func(name, value string) {
-		if value != "" {
-			options[name] = value
-		}
-	}
-	method := r.Method
-	if method == "" {
-		method = "GET"
-	}
-	set("method", method)
-	set("credentials", string(o.Credentials))
-	set("mode", string(o.Mode))
-	set("cache", string(o.Cache))
-	set("redirect", string(o.Redirect))
-	set("referrer", o.Referrer)
-	set("referrerPolicy", string(o.ReferrerPolicy))
-	set("integrity", o.Integrity)
-	set("priority", string(o.Priority))
-	if o.KeepAlive {
-		options["keepalive"] = true
-	}
-	headers := map[string]string{}
-	typed := r.Body.contentType == ""
-	for name, value := range o.Header {
-		headers[name] = value
-		typed = typed || strings.ToLower(name) == "content-type"
-	}
-	if !typed {
-		headers["Content-Type"] = r.Body.contentType
-	}
-	options["headers"] = meta.Object(headers)
-	if !r.Body.value.IsUndefined() {
-		options["body"] = r.Body.value
-	}
+	options.Set("signal", abort.Get("signal"))
 	stop := context.AfterFunc(ctx, func() { abort.Call("abort") })
-	native, err := meta.Await(meta.As[meta.Promise[js.Value]](js.Global().Call("fetch", r.URL, meta.Object(options))))
+	native, err := meta.Await(meta.As[meta.Promise[js.Value]](js.Global().Call("fetch", url, options)))
 	if err != nil {
 		stop()
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return nil, &Error{method, r.URL, err.Error()}
+		return nil, &Error{method, url, err.Error()}
 	}
 	return &Response{native: native, method: method, ctx: ctx, abort: abort, stop: stop}, nil
+}
+
+// setType sets the Content-Type unless the headers in options have one. They are a copy of
+// the caller's.
+func setType(options, contentType js.Value) {
+	if options.Get("headers").IsUndefined() {
+		options.Set("headers", meta.Object(map[string]string{}))
+	}
+	headers := options.Get("headers")
+	for _, name := range meta.As[[]string](js.Global().Get("Object").Call("keys", headers)) {
+		if strings.ToLower(name) == "content-type" {
+			return
+		}
+	}
+	headers.Set("Content-Type", contentType)
 }
 
 // Status returns the status, such as 200.

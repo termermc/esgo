@@ -201,6 +201,13 @@ type (
 		Test Expr
 		Name string
 	}
+	// OmitZero is X, or undefined if X is a zero value. A property of an Object is left
+	// out if that is known. JS is set for JavaScript values, whose zero value is already
+	// undefined, and Map for maps, which become an object.
+	OmitZero struct {
+		X       Expr
+		JS, Map bool
+	}
 	// JSON refers to the function that decodes or encodes a struct type as JSON.
 	JSON struct {
 		Type   *TypeInfo

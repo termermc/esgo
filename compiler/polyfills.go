@@ -319,6 +319,10 @@ function setPtr(p, x, boxed) {
   if (boxed) p.v = x
   else Object.assign(p, x)
 }`},
+	{"optionalObject", nil, `// Returns an object with the entries of a map, or undefined if it is nil.
+function optionalObject(m) {
+  return m == null ? undefined : Object.fromEntries(m)
+}`},
 	{"noMaps", []string{"GoPanic"}, `// Development only: returns x, unless it is or contains a Go map.
 function noMaps(x) {
   if (x instanceof Map) throw new GoPanic("a Go map was passed to JavaScript; use meta.Object or meta.JSMap")

@@ -114,6 +114,34 @@ func requests() {
 	send("files", &fetch.Request{Method: "POST", Body: fetch.Multipart(files)})
 }
 
+// literals sends requests that are literals, which the compiler treats differently.
+func literals() {
+	echo := func(what string, res *fetch.Response, err error) {
+		if err != nil {
+			show(what, err)
+			return
+		}
+		text, err := res.Text()
+		println(what, res.Status(), text, err == nil)
+	}
+	res, err := fetch.Do(ctx, &fetch.Request{URL: base + "/echo"})
+	echo("literal get", res, err)
+	body, _ := fetch.JSON(User{"Bo", []string{"a"}})
+	res, err = fetch.Do(ctx, &fetch.Request{Method: "POST", URL: base + "/echo", Body: body})
+	echo("literal JSON", res, err)
+	header := map[string]string{"X-One": "1"}
+	res, err = fetch.Do(ctx, &fetch.Request{Method: "POST", URL: base + "/echo", Body: body, Options: fetch.Options{Header: header, Cache: fetch.CacheNoStore}})
+	echo("literal header", res, err)
+	println(len(header))
+	options := fetch.Options{Header: map[string]string{"Content-type": "application/x"}}
+	res, err = fetch.Do(ctx, &fetch.Request{Method: "POST", URL: base + "/echo", Body: body, Options: options})
+	echo("options", res, err)
+	res, err = fetch.Do(ctx, &fetch.Request{URL: base + "/redirect", Options: fetch.Options{Redirect: fetch.RedirectError}})
+	echo("literal redirect", res, err)
+	res, err = fetch.Do(ctx, &fetch.Request{Method: "POST", URL: base + "/echo", Body: body, Options: fetch.Options{Header: map[string]string{"a b": "c"}}})
+	echo("bad header with JSON", res, err)
+}
+
 func failures() {
 	do := func(what string, r *fetch.Request) {
 		res, err := fetch.Do(ctx, r)
@@ -183,6 +211,7 @@ func streams() {
 func main() {
 	responses()
 	requests()
+	literals()
 	failures()
 	streams()
 }

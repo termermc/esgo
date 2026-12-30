@@ -346,6 +346,11 @@ export function setPtr(p, x, boxed) {
   else Object.assign(p, x)
 }
 
+// Returns an object with the entries of a map, or undefined if it is nil.
+export function optionalObject(m) {
+  return m == null ? undefined : Object.fromEntries(m)
+}
+
 // Development only: returns x, unless it is or contains a Go map.
 export function noMaps(x) {
   if (x instanceof Map) throw new GoPanic("a Go map was passed to JavaScript; use meta.Object or meta.JSMap")

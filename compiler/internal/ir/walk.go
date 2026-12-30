@@ -286,6 +286,10 @@ func children(n any, f func(any) bool) {
 				Walk(x2.Value, f)
 			}
 		}
+	case *OmitZero:
+		if n.X != nil {
+			Walk(n.X, f)
+		}
 	case *Panic:
 		if n.X != nil {
 			Walk(n.X, f)

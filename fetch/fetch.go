@@ -7,7 +7,8 @@
 //	}
 //	user, err := res.JSON[User]()
 //
-// A response must be read to its end or closed, as in net/http.
+// A response that is not needed to its end should be closed, which stops it and frees its
+// connection. Otherwise that happens at some point after nothing refers to it anymore.
 //
 // Natively, only Header, Redirect, and Integrity of the Options do something, since the
 // others are about pages: there are no cookies, no cache, and no other origins. URLs must have
@@ -22,40 +23,54 @@ import (
 
 // Request is a request to a server.
 type Request struct {
-	Method string // GET if empty
+	// The HTTP method to use.
+	// Defaults to GET if empty.
+	Method string
+
 	// URL can be relative to the page.
 	URL string
+
 	// Body is what to send. GET and HEAD cannot have one.
-	Body    Body
+	Body Body
+
 	Options Options
 }
 
 // Options says how to send a request, but not what. It can be used for several. The zero
 // value has the defaults of browsers.
 type Options struct {
-	// Header has the headers to send. Names are not case-sensitive. The Content-Type is that
-	// of the body unless it is set here. Browsers do not send some headers, such as Cookie.
+	// Header has the headers to send. Names are not case-sensitive. The Content-Type is that of the body unless it is
+	// set here. Browsers do not send some headers, such as Cookie.
 	Header map[string]string
+
 	// Credentials says when to send and store cookies. The default is
 	// CredentialsSameOrigin.
 	Credentials Credentials
+
 	// Mode says what may be requested from other origins. The default is ModeCORS.
 	Mode Mode
+
 	// Cache says how to use the browser's HTTP cache.
 	Cache Cache
+
 	// Redirect says what to do with redirects. The default is RedirectFollow.
 	Redirect Redirect
-	// Referrer is the URL that the server sees as the Referer, if the policy lets it. It must
-	// have the origin of the page. The default is the page.
+
+	// Referrer is the URL that the server sees as the Referer, if the policy lets it. It must have the origin of the
+	// page. The default is the page.
 	Referrer string
+
 	// ReferrerPolicy says which part of the referrer to send. The default is that of the page.
 	ReferrerPolicy ReferrerPolicy
-	// Integrity has hashes that the body of the response must have, such as sha256-…, in the
-	// form of the integrity attribute in HTML. The request fails if it does not.
+
+	// Integrity has hashes that the body of the response must have, such as sha256-..., in the form of the integrity
+	// attribute in HTML. The request fails if it does not.
 	Integrity string
-	// KeepAlive lets the request finish after the page was closed. Browsers limit the bodies of
-	// all such requests to 64 KB.
+
+	// KeepAlive lets the request finish after the page was closed. Browsers limit the bodies of all such requests to
+	// 64KiB.
 	KeepAlive bool
+
 	// Priority is how important the request is compared to others of the same kind.
 	Priority Priority
 }
@@ -66,6 +81,7 @@ type Credentials string
 const (
 	CredentialsOmit       Credentials = "omit"
 	CredentialsSameOrigin Credentials = "same-origin"
+
 	// CredentialsInclude is also for other origins, which must allow it.
 	CredentialsInclude Credentials = "include"
 )
@@ -76,8 +92,10 @@ type Mode string
 const (
 	// ModeCORS allows other origins that allow the page's.
 	ModeCORS Mode = "cors"
+
 	// ModeNoCORS allows other origins, but the response is opaque. See TypeOpaque.
 	ModeNoCORS Mode = "no-cors"
+
 	// ModeSameOrigin fails for other origins.
 	ModeSameOrigin Mode = "same-origin"
 )
@@ -88,14 +106,19 @@ type Cache string
 const (
 	// CacheDefault uses fresh responses, and asks the server about others.
 	CacheDefault Cache = "default"
+
 	// CacheNoStore neither uses nor changes the cache.
 	CacheNoStore Cache = "no-store"
+
 	// CacheReload does not use the cache, but stores the response.
 	CacheReload Cache = "reload"
+
 	// CacheNoCache asks the server whether a cached response is still right.
 	CacheNoCache Cache = "no-cache"
+
 	// CacheForce uses cached responses even if they are not fresh.
 	CacheForce Cache = "force-cache"
+
 	// CacheOnly fails if there is no cached response. It needs ModeSameOrigin.
 	CacheOnly Cache = "only-if-cached"
 )
@@ -106,8 +129,10 @@ type Redirect string
 const (
 	// RedirectFollow follows up to 20 of them.
 	RedirectFollow Redirect = "follow"
+
 	// RedirectError makes the request fail.
 	RedirectError Redirect = "error"
+
 	// RedirectManual returns the redirect. Browsers hide everything about it: its type is
 	// TypeOpaqueRedirect, and its status is 0. Natively it is a normal response.
 	RedirectManual Redirect = "manual"
@@ -142,13 +167,17 @@ type Type string
 const (
 	// TypeBasic is a response from the page's origin. Natively, all are.
 	TypeBasic Type = "basic"
+
 	// TypeCORS is from another origin. Only headers that it allows are there.
 	TypeCORS Type = "cors"
+
 	// TypeOpaque is from another origin with ModeNoCORS. Its status is 0, and it has no headers
 	// and no body.
 	TypeOpaque Type = "opaque"
+
 	// TypeOpaqueRedirect is for RedirectManual.
 	TypeOpaqueRedirect Type = "opaqueredirect"
+
 	// TypeDefault is a response that a script made, such as a service worker.
 	TypeDefault Type = "default"
 )
@@ -157,6 +186,7 @@ const (
 // end. If a context stopped it, the error is that of the context instead.
 type Error struct {
 	Method, URL string
+
 	// Reason is for developers. Browsers do not say what the problem was, and call it
 	// something like "Failed to fetch".
 	Reason string
@@ -167,8 +197,9 @@ func (e *Error) Error() string { return e.Method + " " + e.URL + ": " + e.Reason
 // StatusError is the error of a response whose status is not from 200 to 299. Only
 // Response.Check returns it.
 type StatusError struct {
-	Method, URL string
-	Status      int
+	Method string
+	URL    string
+	Status int
 }
 
 func (e *StatusError) Error() string {
@@ -191,9 +222,7 @@ func JSON[T any](v T) (Body, error) {
 	if err != nil {
 		return Body{}, err
 	}
-	b := Text(string(data))
-	b.contentType = "application/json"
-	return b, nil
+	return typed(string(data), "application/json"), nil
 }
 
 // OK reports whether the status is from 200 to 299.
@@ -209,14 +238,11 @@ func (r *Response) Check() error {
 }
 
 // JSON reads the whole body, and decodes it. T must be a struct type with a name.
-func (r *Response) JSON[T any]() (*T, error) {
+func (r *Response) JSON[T any]() (T, error) {
+	var v T
 	text, err := r.Text()
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = json.Unmarshal([]byte(text), &v)
 	}
-	v := new(T)
-	if err := json.Unmarshal([]byte(text), v); err != nil {
-		return nil, err
-	}
-	return v, nil
+	return v, err
 }

@@ -6,17 +6,21 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"pkg.termer.net/esgo/compiler"
+	"pkg.termer.net/esgo/fetch"
 )
 
 // server has what the programs in testdata request.
@@ -70,6 +74,12 @@ func server(t *testing.T) *http.ServeMux {
 		io.WriteString(w, "part")
 		w.(http.Flusher).Flush()
 		wait(r)
+	})
+	mux.HandleFunc("/parts", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "one ")
+		w.(http.Flusher).Flush()
+		time.Sleep(3 * time.Millisecond)
+		io.WriteString(w, "two")
 	})
 	mux.HandleFunc("/never", func(w http.ResponseWriter, r *http.Request) { wait(r) })
 	return mux
@@ -131,6 +141,60 @@ func TestSame(t *testing.T) {
 			if len(a) != len(b) {
 				t.Errorf("bundle=%t: %d and %d lines", cfg.Bundle, len(a), len(b))
 			}
+		}
+	}
+}
+
+// TestInlined checks that a request which is a literal only has the options that it sets.
+func TestInlined(t *testing.T) {
+	res, _ := compile(t, "./testdata/same", compiler.Config{})
+	for _, f := range res.Files {
+		if f.Path == res.Entries[0] {
+			for _, want := range []string{
+				`fetch.send(ctx, base + "/echo", {})`,
+				`fetch.send(ctx, base + "/echo", { method: "POST", body, headers: optionalObject(header), cache: fetch.CacheNoStore })`,
+				`fetch.send(ctx, base + "/echo", { method: "POST", body, headers: { "a b": "c" } })`,
+				`fetch.send(ctx, base + "/redirect", { redirect: fetch.RedirectError })`,
+			} {
+				if !strings.Contains(f.Code, want) {
+					t.Errorf("no %s in\n%s", want, f.Code)
+				}
+			}
+		}
+	}
+}
+
+// TestForgotten checks that responses free their connections without being closed, but not
+// while something still reads them.
+func TestForgotten(t *testing.T) {
+	var conns atomic.Int64
+	s := httptest.NewUnstartedServer(server(t))
+	s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	s.Start()
+	defer s.CloseClientConnections()
+	const n = 30
+	for range n {
+		if _, err := fetch.Get(t.Context(), s.URL+"/user"); err != nil {
+			t.Fatal(err)
+		}
+		runtime.GC()
+		time.Sleep(5 * time.Millisecond) // cleanups run in the background
+	}
+	if got := conns.Load(); got > n/3 {
+		t.Errorf("%d requests needed %d connections", n, got)
+	}
+	for range n {
+		res, err := fetch.Get(t.Context(), s.URL+"/parts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go runtime.GC()
+		if text, err := res.Text(); err != nil || text != "one two" {
+			t.Fatalf("got %q, %v", text, err)
 		}
 	}
 }

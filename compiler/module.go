@@ -635,6 +635,10 @@ func (g *gen) implied(n any) []string {
 		if _, ok := firstElem(n).(*ir.Spread); ok && pushes(n) {
 			return []string{"pushAll"}
 		}
+	case *ir.OmitZero:
+		if n.Map {
+			return []string{"optionalObject"}
+		}
 	case *ir.JSArg:
 		if g.cfg.Development {
 			return []string{"noMaps"}

@@ -377,6 +377,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 
 - `meta.Object(m)` makes a plain object from a map with string keys. A literal becomes an object literal. Maps inside it need their own call.
 - `meta.JSMap(m)` passes the `Map` itself, without a copy.
+- `meta.OmitZero(v)` is for optional properties of a literal. A zero value becomes `undefined`, and the property is left out if that is known at compile time. A map becomes an object, and a nil one is left out.
 - Passing a map in any other way is a compile error. This differs from `syscall/js`, which converts `map[string]any` and panics for other maps.
 
 ```go
@@ -388,6 +389,27 @@ fetch(url, { method: "PUT" })
 ```
 
 **Proposed.** A map in a variable of type `any` can only be found while the program runs. Development builds panic if one is passed to JavaScript, including inside a slice, and production builds do not check. This also applies to a `meta.JSMap` result that was stored in an `any`, so pass it as a `js.Value`.
+
+**Proposed.** If a `//js:inline` function only reads the fields of a struct parameter, and gets a literal, then the fields are used directly and the struct is never made. With `meta.OmitZero`, a typed struct of options costs nothing where it is used:
+
+```go
+//js:inline
+func Do(url string, o Options) js.Value {
+	return js.Global().Call("fetch", url, meta.Object(map[string]any{
+		"mode":  meta.OmitZero(o.Mode),
+		"cache": meta.OmitZero(o.Cache),
+	}))
+}
+
+Do("/users", Options{Mode: ModeCORS})
+```
+
+```js
+fetch("/users", { mode: ModeCORS })
+```
+
+- Such a function is called normally if the struct, or one in it, is not a literal. Otherwise every call would repeat all of its properties.
+- It is also called normally if inlining would change the order of effects.
 
 **Decided.** A package variable that is set to `meta.Import(path)` is a static import, with the whole module as its value:
 
@@ -508,10 +530,12 @@ user, err := res.JSON[User]()
 
 - Like `weburl`, it also works natively, there with `net/http`. `net/http` itself stays unsupported in browsers. `TestSame` runs a program in both, and compares what the server gets, results, and errors.
 - `Options` has what can be the same for many requests, so that a library can have it in its configuration. What is requested is in `Request`.
+- In JavaScript, `Do` with a literal becomes `fetch.send(ctx, "/users", { method: "POST", body: … })`, with only the options that are set. `send` handles the context and errors, once per program. Other requests use a function that checks each option.
 - A context replaces `signal`. If it stops a request, the error is that of the context.
 - A status such as 404 is not an error, as in browsers and in `net/http`. `Response.Check` returns one.
 - `*fetch.Error` is for requests without a whole response. Browsers do not tell scripts why, so it does not either.
 - `Response.Read` returns parts of the body as they arrive. It is not an iterator, because loops over those cannot wait.
+- A response can be forgotten without a leak. Browsers do that by themselves, and natively a cleanup closes the body when the response is garbage. Closing it is still better, because that happens right away. Nothing has to read the rest: since Go 1.27, `net/http` does that when a body is closed, if it is small.
 - Natively, `Integrity` is checked, but options about cookies, caches, and origins do nothing, and URLs must have a scheme.
 - `RedirectManual` is a known difference: browsers hide the redirect, and native Go returns it.
 - Not supported: bodies that are sent while they are created, which browsers only allow with HTTP/2, and the progress of uploads, which `fetch` cannot tell.

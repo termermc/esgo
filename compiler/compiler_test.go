@@ -100,6 +100,67 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+// TestOmitZero checks meta.OmitZero, and which calls it lets be inlined.
+func TestOmitZero(t *testing.T) {
+	const want = `empty   {}
+literal a value,kind,on,count {"value":"","kind":"some","on":true,"count":2}
+zero constant b  {}
+null  value {"value":null}
+variables  kind,count {"kind":"some"}
+struct variable c value,kind,on,count {"count":3}
+pointer d value,kind,on,count {"count":3}
+call  count {"count":1}
+order  count,kind {"count":3,"kind":"2"}
+changed before  count,kind {"count":5,"kind":"changed"}
+twice 8 8 8 5
+undefined stays  a {}
+object  a,b-c,some {"a":1,"b-c":6,"some":null}
+empty object   {}
+nil object   {}
+computed key  k {"k":1}
+proto true
+map  m {"m":{"a":"b"}}
+no map   {}
+empty map  m {"m":{}}
+map variable  m {"m":{"a":"b"}}
+nil variable  m {}
+map with key  m {"m":{"k":"b"}}
+zero value true true
+alone true a
+`
+	for _, cfg := range []Config{{}, {Development: true}, {Bundle: true}} {
+		res, err := Compile(cfg, "./testdata/omitzero")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		writeResult(t, out, res)
+		got, err := exec.Command("node", filepath.Join(out, res.Entries[0])).CombinedOutput()
+		if err != nil || string(got) != want {
+			t.Errorf("%+v: %v\n%s\nwant\n%s", cfg, err, got, want)
+		}
+		if cfg.Bundle {
+			continue
+		}
+		code := res.Files[slices.IndexFunc(res.Files, func(f File) bool { return f.Path == res.Entries[0] })].Code
+		for _, line := range []string{
+			`show("empty", "", {})`,
+			`show("literal", "a", { value: "", kind: some, on: true, count: 2 })`,
+			`show("zero constant", "b", {})`,
+			`show("variables", "", { kind: k || undefined, count: n || undefined })`,
+			`do$("pointer", r)`,
+			`show("empty object", "", {})`,
+			`show("nil object", "", {})`,
+			`show("map", "", { m: { a: "b" } })`,
+			`show("no map", "", {})`,
+		} {
+			if !strings.Contains(code, line+"\n") {
+				t.Errorf("%+v: no %s in\n%s", cfg, line, code)
+			}
+		}
+	}
+}
+
 // TestDevelopmentChecks runs a program that catches its own runtime errors. In
 // development it must behave like native Go.
 func TestDevelopmentChecks(t *testing.T) {

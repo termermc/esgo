@@ -1010,6 +1010,9 @@ func (l *lower) structLit(e *ast.CompositeLit, t types.Type, s *types.Struct, la
 		l.errorf(e, "type %s is not supported by esgo%s", l.typeName(t), instead(namedType(t).Obj().Pkg()))
 		return &ir.Undefined{}
 	}
+	if l.isJSValue(t) {
+		return l.zero(t, e) // its fields are not exported
+	}
 	if l.stdType(t) != t {
 		// esgo's version has other fields, or is not a struct.
 		if s = l.structType(t); s == nil {

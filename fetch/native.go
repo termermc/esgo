@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -33,6 +34,9 @@ type Body struct {
 
 // Text returns a body with text.
 func Text(s string) Body { return Body{[]byte(s), true, "text/plain;charset=UTF-8"} }
+
+// typed returns a body with text that has another Content-Type.
+func typed(text, contentType string) Body { return Body{[]byte(text), true, contentType} }
 
 // Bytes returns a body with data. It has no Content-Type.
 func Bytes(b []byte) Body { return Body{slices.Clone(b), true, ""} }
@@ -210,7 +214,11 @@ func Do(ctx context.Context, r *Request) (*Response, error) {
 		}
 		native.Body = io.NopCloser(bytes.NewReader(data))
 	}
-	return &Response{native: native, method: method, redirected: redirected, ctx: ctx}, nil
+	res := &Response{native: native, method: method, redirected: redirected, ctx: ctx}
+	// net/http never frees the connection of a response that was forgotten. Closing also reads
+	// a small rest of the body in the background, so that the connection can be used again.
+	runtime.AddCleanup(res, func(body io.Closer) { body.Close() }, io.Closer(native.Body))
+	return res, nil
 }
 
 // matches reports whether data has one of the hashes of the strongest kind in a list. As in
@@ -288,6 +296,7 @@ func (r *Response) Bytes() ([]byte, error) {
 		return nil, errRead
 	}
 	r.used = true
+	defer runtime.KeepAlive(r) // see Do
 	data, err := io.ReadAll(r.native.Body)
 	_ = r.native.Body.Close()
 	if err != nil {
@@ -303,6 +312,7 @@ func (r *Response) Read() (data []byte, done bool, err error) {
 		return nil, true, errRead
 	}
 	r.reading = true
+	defer runtime.KeepAlive(r) // see Do
 	if r.ended {
 		return nil, true, nil
 	}
