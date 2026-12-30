@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +29,9 @@ const maxVersions = 100
 // to update them when the source code changes. Use http.StripPrefix to serve it
 // below a path.
 //
+// A tool with its own connection to pages can use only Latest, Version, and Plan, and
+// ServeHTTP for the modules. In client.js, the function update is for these.
+//
 // All modules of a page must have the same version, so a request for main.js is
 // redirected to a path with the current version, such as @1/main.js.
 type Server struct {
@@ -39,10 +41,6 @@ type Server struct {
 	// Interval is how often to look for changes while a page is connected. The
 	// default is 50 ms. If that takes long, it happens less often.
 	Interval time.Duration
-	// Status, if set, returns the state of anything else that a page depends on, and
-	// problems with it. It must be fast. Pages find out when the state is another than
-	// the one that they had. See the options of connect in client.js.
-	Status func() (state string, errs []string)
 
 	compiler *compiler.Compiler
 	patterns []string
@@ -227,7 +225,6 @@ func send(w http.ResponseWriter, contentType, text string) {
 type message struct {
 	Errors *[]string `json:"errors,omitempty"`
 	Update *Update   `json:"update,omitempty"`
-	State  *string   `json:"state,omitempty"`
 }
 
 // events sends updates to a page for as long as it is open.
@@ -235,13 +232,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	flush := http.NewResponseController(w).Flush
-	// The ID of the last event has the version that the page was updated to, and the
-	// last state. Browsers send it when they connect again.
+	// The ID of the last event is the version that the page was updated to. Browsers send
+	// it when they connect again.
 	loaded := r.FormValue("loaded")
-	runs := r.Form.Has("loaded") // the page has the program
-	applied, state := loaded, r.FormValue("state")
-	if version, last, ok := strings.Cut(r.Header.Get("Last-Event-ID"), " "); ok {
-		applied, state = version, last
+	applied := loaded
+	if version := r.Header.Get("Last-Event-ID"); version != "" {
+		applied = version
 	}
 	if flush() != nil {
 		return
@@ -254,7 +250,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	for {
 		var m message
 		latest, errs := s.poll()
-		if runs && len(errs) == 0 && latest != applied {
+		if len(errs) == 0 && latest != applied {
 			base, from, to := s.Version(loaded), s.Version(applied), s.Version(latest)
 			m.Update = &Update{Reload: []string{"the page's version is not known anymore"}}
 			if base != nil && from != nil && to != nil {
@@ -262,18 +258,6 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				m.Update = &u
 			}
 			applied = latest
-		}
-		if s.Status != nil {
-			now, more := s.Status()
-			for _, e := range more {
-				if !slices.Contains(errs, e) {
-					errs = append(slices.Clip(errs), e)
-				}
-			}
-			if now != state {
-				state = now
-				m.State = &now
-			}
 		}
 		if text := strings.Join(errs, "\n"); text != shown {
 			shown = text
@@ -287,7 +271,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
-			fmt.Fprintf(w, "id: %s %s\ndata: %s\n\n", applied, state, data)
+			fmt.Fprintf(w, "id: %s\ndata: %s\n\n", applied, data)
 			if flush() != nil {
 				return
 			}

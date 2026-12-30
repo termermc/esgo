@@ -151,6 +151,19 @@ export const apply = async (update, base) => {
   return true
 }
 
+/**
+ * Does what an Update of the Go package says, for a program whose modules are all at URLs
+ * that start with base. connect uses this, and so can a page with a connection of its own.
+ * See connect for the options. reload is needed here.
+ */
+export const update = async (u, base, { updated = () => {}, reload }) => {
+  outdated = (url) => reload(["a module cannot be updated: " + url])
+  if (u.reload) return reload(u.reload)
+  if (!u.modules) return
+  if (!(await apply(u, base))) return reload(["a module is not loaded"])
+  await updated({ latest, stale, update: u })
+}
+
 /** Shows compile errors on top of the page, or removes them if there are none. */
 export const showErrors = (errors) => {
   document.getElementById("esgo-errors")?.remove()
@@ -172,29 +185,25 @@ export const showErrors = (errors) => {
  *   once they are fixed.
  * - version is the version that the page loads. The default is that of the modules
  *   that it has. An empty string is for a program that never compiled, so that the
- *   page reloads once it does. Null is for a page without the program.
- * - state is what Server.Status returned when the page was made, and
- *   changed(state) runs when it is different.
+ *   page reloads once it does.
  */
 export const connect = ({
-  updated = () => {},
+  updated,
   reload = (reasons) => {
     console.info("[esgo] reloading: " + reasons.join(", "))
     location.reload()
   },
   errors = showErrors,
   version,
-  state = "",
-  changed = () => {},
 } = {}) => {
   // This module is at <prefix>/@hot/client.js, and the program's at
   // <prefix>/@<version>/<path>.
   const prefix = new URL("..", import.meta.url).href
   const find = () => [...modules().keys()].map(parse).find((m) => m?.[1].startsWith(prefix))
   let source
-  outdated = (url) => {
+  const leave = (reasons) => {
     source?.close()
-    reload(["a module cannot be updated: " + url])
+    reload(reasons)
   }
   const start = () => {
     if (version === undefined) {
@@ -202,29 +211,17 @@ export const connect = ({
       if (version === undefined) return setTimeout(start, 100) // the page is still loading
     }
     const base = prefix + "@" + version + "/"
-    source = new EventSource(prefix + "@hot/events?" + (version === null ? "" : "loaded=" + version + "&") + "state=" + encodeURIComponent(state))
+    source = new EventSource(prefix + "@hot/events?loaded=" + version)
     let last = Promise.resolve()
     const failed = (e) => {
-      source.close()
       console.error("[esgo] update failed", e)
-      reload(["the update failed"])
+      leave(["the update failed"])
     }
     source.onmessage = ({ data }) => {
       const message = JSON.parse(data)
       last = last.then(async () => {
         if (message.errors) errors(message.errors)
-        const { update } = message
-        if (message.state !== undefined && !update?.reload) changed(message.state)
-        if (update?.reload) {
-          source.close()
-          return reload(update.reload)
-        }
-        if (!update?.modules) return
-        if (!(await apply(update, base))) {
-          source.close()
-          return reload(["a module is not loaded"])
-        }
-        await updated({ latest, stale, update })
+        if (message.update) await update(message.update, base, { updated, reload: leave })
       }).catch(failed)
     }
   }
