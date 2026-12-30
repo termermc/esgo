@@ -772,7 +772,7 @@ Known limits:
 
 ## Framework requirements
 
-The framework is called Kwy. Its prototype is in `kwy`, and its design in `KWY_DESIGN.md`.
+The framework is called [Kwy](https://github.com/termermc/kwy). Between it and esgo is [Kwyte](https://github.com/termermc/kwyte), which has the development server and builds, and which other frameworks can use too. It uses `hot` with its own connection to pages.
 
 **Decided.** The framework is a separate project, and its server design is out of scope here, including how it reloads server code. esgo only needs to work nicely with it, including supporting hot module replacement in the browser.
 
