@@ -458,11 +458,12 @@ func Split(s, sep string) []string {
 - A loop over `strings.SplitSeq`, `strings.Lines`, `slices.Chunk`, and similar iterators creates a whole array first, and becomes `for…of`.
 - `strings.Reader`, `strings.Replacer`, `strings.Title`, and the functions for `unicode.SpecialCase` are not supported.
 - `json.Unmarshal` decodes into every type that `json.Marshal` accepts, also in generic functions. The compiler generates a decoder for each struct type, and passes one to generic functions as a hidden argument. Differences from Go:
-  - It does not check that JSON values have the right type, and `null` in a list or map of strings, numbers, or booleans stays `null`. Go encodes neither if both sides have the same types.
+  - It does not check that JSON values have the right type, and `null` in a list or map of strings, numbers, booleans, or times does not become the zero value. Go encodes neither if both sides have the same types.
   - It matches field names by exact case.
   - A slice is always a new one. Go writes to the old array if it is large enough, which also changes other slices of it. Pointers to anything but structs are also new.
 - `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
-- Neither supports `MarshalJSON` and similar methods, which includes `time.Time`, embedded fields, generic structs, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
+- A `time.Time` is read with `Date.parse` and written with `toISOString`, so it needs no code of its own. Digits after the milliseconds are lost, and the result is always in UTC with three decimals, such as `2026-12-30T21:08:10.500Z`. Go reads that, but writes the zone and up to nine decimals itself. So a time that a browser sends back can be a different moment than the one in a database.
+- Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
 - `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
 - `errors.AsType` works for every type that can be checked for. In a generic function that calls it with its own type parameter, that parameter must be a pointer to a struct.
 - `errors.As(err, &nf)` works for every type that can be checked for. The compiler passes two functions instead of the target, so that `nf` stays a normal variable: `errors.As(err, (e) => e instanceof notFound, (e) => { nf = e })`.
@@ -867,7 +868,8 @@ A `Temporal` object is not a good form for every `time.Time`. It would need a ve
 - [x] Dynamic imports, for splitting code between pages.
 - [x] `json.Marshal`.
 - [x] Decode JSON into everything that can be encoded, such as `*int` and arrays.
-- [ ] JSON for `time.Time`, `[]byte`, generic structs, and embedded fields.
+- [x] JSON for `time.Time`.
+- [ ] JSON for `[]byte`, generic structs, and embedded fields.
 - [x] An optional bundler for production builds.
 - [x] `select`, iterator functions, small integers, and `defer` with early returns.
 - [ ] [Time zones](#time-zones), and then formatting and parsing times.

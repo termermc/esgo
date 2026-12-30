@@ -180,8 +180,8 @@ func (l *lower) decodeFields(c *ir.Codec, s *types.Struct, n ast.Node) *ir.Func 
 		switch t.Underlying().(type) {
 		case *types.Pointer, *types.Slice, *types.Map:
 			cond = &ir.Binary{Op: "!==", X: in, Y: &ir.Undefined{}} // null sets them to nil
-		case *types.Basic:
-			x = in
+		default:
+			x = ifNotNull(x, in)
 		}
 		f.Body = append(f.Body, &ir.If{Cond: cond, Then: []ir.Stmt{&ir.Assign{Op: "=", Target: target, X: x}}})
 	}
@@ -205,14 +205,20 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 		}
 		return &ir.Call{Fun: l.hiddenLocal(tp, "json", ""), Args: []ir.Expr{orOld(), x}}
 	}
+	isNull := &ir.Binary{Op: "==", X: x, Y: &ir.Null{}}
+	if isTime(t) {
+		return &ir.Cond{Test: isNull, A: orOld(), B: &ir.Call{Fun: dateParse(), Args: []ir.Expr{x}}}
+	}
 	if m := jsonMethod(t, "Unmarshal"); m != "" {
 		return c.Problem("decoding JSON with " + m)
 	}
-	isNull := &ir.Binary{Op: "==", X: x, Y: &ir.Null{}}
 	// each returns a function that converts an item. It is nil if items stay as they are.
 	each := func(elem types.Type) ir.Expr {
 		if b, ok := elem.Underlying().(*types.Basic); ok && typeParam(elem) == nil && jsonBasic(b) && jsonMethod(elem, "Unmarshal") == "" {
 			return nil
+		}
+		if isTime(elem) {
+			return dateParse()
 		}
 		item := &ir.Local{Name: "x"}
 		return &ir.Func{Params: []*ir.Local{item}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, &ir.LocalRef{Local: item}, elem, n, generic)}}}
@@ -245,7 +251,7 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 		if l.structType(elem) != nil && old != nil {
 			to = &ir.Binary{Op: "??", X: old, Y: l.zero(elem, n)}
 		}
-		return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.toPtr(l.decode(c, to, x, elem, n, generic), elem)}
+		return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.toPtr(ifNotNull(l.decode(c, to, x, elem, n, generic), x), elem)}
 	case *types.Slice:
 		if isByte(u.Elem()) {
 			break
@@ -284,6 +290,25 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 	return c.Problem("decoding JSON into " + l.typeName(t))
 }
 
+// ifNotNull simplifies a result of decode, for when x is known not to be null.
+func ifNotNull(decoded, x ir.Expr) ir.Expr {
+	switch d := decoded.(type) {
+	case *ir.Binary:
+		if d.Op == "??" && d.X == x {
+			return x
+		}
+	case *ir.Cond:
+		if test, ok := d.Test.(*ir.Binary); ok && test.Op == "==" && test.X == x {
+			return d.B
+		}
+	}
+	return decoded
+}
+
+// dateParse returns the function that converts the text of a time.Time, which is a number of
+// milliseconds.
+func dateParse() ir.Expr { return &ir.Member{X: &ir.Global{Name: "Date"}, Name: "parse"} }
+
 // jsonBasic reports whether JSON has values of a basic type.
 func jsonBasic(b *types.Basic) bool {
 	return b.Info()&(types.IsInteger|types.IsFloat|types.IsString|types.IsBoolean) != 0
@@ -296,8 +321,11 @@ func jsonKey(m *types.Map) bool {
 }
 
 // jsonMethod returns the name of the method with which t changes its JSON, or "". prefix is
-// Marshal or Unmarshal.
+// Marshal or Unmarshal. For pointers, it is always "".
 func jsonMethod(t types.Type, prefix string) string {
+	if _, ok := types.Unalias(t).(*types.Pointer); ok {
+		return "" // the type that it points to is checked too
+	}
 	for _, m := range []string{prefix + "JSON", prefix + "Text"} {
 		if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m); obj != nil {
 			return m
@@ -318,7 +346,11 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 			return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
 		}
 		empty, zero := slices.Contains(field.opts, "omitempty"), slices.Contains(field.opts, "omitzero")
-		if empty || zero {
+		if isTime(t) {
+			if zero {
+				v = &ir.Cond{Test: &ir.Binary{Op: "===", X: in, Y: l.zero(t, n)}, A: &ir.Undefined{}, B: v}
+			}
+		} else if empty || zero {
 			switch u := t.Underlying().(type) {
 			case *types.Basic:
 				v = &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
@@ -369,6 +401,10 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 			return c.Problem("encoding a generic struct as JSON")
 		}
 		return &ir.Call{Fun: l.hiddenLocal(tp, "encode", ""), Args: []ir.Expr{x}}
+	}
+	if isTime(t) {
+		date := &ir.NewExpr{Fun: &ir.Global{Name: "Date"}, Args: []ir.Expr{x}}
+		return &ir.Call{Fun: &ir.Member{X: date, Name: "toISOString"}}
 	}
 	if m := jsonMethod(t, "Marshal"); m != "" {
 		return c.Problem("encoding JSON with " + m)

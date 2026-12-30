@@ -282,14 +282,13 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 					}
 					// Structs and arrays are changed. A nested function assigns others.
 					a.get(v).written = true
-					switch t := a.info.TypeOf(x); t.Underlying().(type) {
-					case *types.Struct, *types.Array:
-					default:
-						if direct {
-							a.get(v).assigns++
-							a.get(v).fresh++
-							a.assign(v, nil)
-						}
+					t := a.info.TypeOf(x)
+					_, isStruct := t.Underlying().(*types.Struct)
+					_, isArray := t.Underlying().(*types.Array)
+					if direct && (!isStruct && !isArray || isTime(t)) {
+						a.get(v).assigns++
+						a.get(v).fresh++
+						a.assign(v, nil)
 					}
 				}
 			case "errors.As":
