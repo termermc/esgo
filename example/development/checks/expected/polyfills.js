@@ -262,8 +262,21 @@ export function unmarshal(text, fromJSON, target) {
 		fromJSON(JSON.parse(text), target)
 		return null
 	} catch (e) {
-		return new JSError(e)
+		return e.err ?? new JSError(e)
 	}
+}
+
+// Returns the text that a method such as MarshalText returned. marshal returns the error.
+export function marshalText([text, err]) {
+	if (err != null) throw { err }
+	return decodeUTF8(text)
+}
+
+// Calls UnmarshalText of what p points to, unless x is null. unmarshal returns the error.
+export function unmarshalText(p, x, method) {
+	const err = x == null ? null : method(p, encodeUTF8(x))
+	if (err != null) throw { err }
+	return p
 }
 
 // Adds the entries of an object to a map. value and key convert them, if necessary.
@@ -279,7 +292,7 @@ export function marshal(x, toJSON) {
 	try {
 		return [encodeUTF8(JSON.stringify(toJSON(x))), null]
 	} catch (e) {
-		return [[], new JSError(e)]
+		return [[], e.err ?? new JSError(e)]
 	}
 }
 
@@ -295,7 +308,7 @@ export function marshalV1(x, toJSON) {
 		const escape = (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
 		return [encodeUTF8(JSON.stringify(toJSON(x)).replace(/[<>&\u2028\u2029]/g, escape)), null]
 	} catch (e) {
-		return [[], new JSError(e)]
+		return [[], e.err ?? new JSError(e)]
 	}
 }
 

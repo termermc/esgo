@@ -250,8 +250,19 @@ function unmarshal(text, fromJSON, target) {
 		fromJSON(JSON.parse(text), target)
 		return null
 	} catch (e) {
-		return new JSError(e)
+		return e.err ?? new JSError(e)
 	}
+}`},
+	{"marshalText", []string{"decodeUTF8"}, `// Returns the text that a method such as MarshalText returned. marshal returns the error.
+function marshalText([text, err]) {
+	if (err != null) throw { err }
+	return decodeUTF8(text)
+}`},
+	{"unmarshalText", []string{"encodeUTF8"}, `// Calls UnmarshalText of what p points to, unless x is null. unmarshal returns the error.
+function unmarshalText(p, x, method) {
+	const err = x == null ? null : method(p, encodeUTF8(x))
+	if (err != null) throw { err }
+	return p
 }`},
 	{"mapFromJSON", nil, `// Adds the entries of an object to a map. value and key convert them, if necessary.
 function mapFromJSON(x, m, value, key) {
@@ -265,7 +276,7 @@ function marshal(x, toJSON) {
 	try {
 		return [encodeUTF8(JSON.stringify(toJSON(x))), null]
 	} catch (e) {
-		return [[], new JSError(e)]
+		return [[], e.err ?? new JSError(e)]
 	}
 }`},
 	{"omitEmpty", nil, `// Returns x, or undefined if JSON has it as null or as something empty.
@@ -279,7 +290,7 @@ function marshalV1(x, toJSON) {
 		const escape = (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
 		return [encodeUTF8(JSON.stringify(toJSON(x)).replace(/[<>&\u2028\u2029]/g, escape)), null]
 	} catch (e) {
-		return [[], new JSError(e)]
+		return [[], e.err ?? new JSError(e)]
 	}
 }`},
 	{"finite", nil, `// Returns x if JSON can represent it.

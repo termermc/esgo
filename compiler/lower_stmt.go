@@ -323,6 +323,9 @@ func (l *lower) canAlias(v *types.Var, e ast.Expr, scope ast.Node) bool {
 		return false
 	}
 	loop, _ := scope.(*ast.RangeStmt)
+	if l.changesPart(e, loop) {
+		return false
+	}
 	for _, c := range l.changesIn(l.fn.node) {
 		if (loop == nil || loop.X.End() < c.at && c.at <= loop.End()) && l.affects(l.effectOf(l.fn.node, c), v.Type()) {
 			return false

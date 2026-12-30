@@ -553,11 +553,23 @@ func (l *lower) changesIn(fn ast.Node) []change {
 			switch l.builtinName(n) {
 			case "":
 				changes = append(changes, change{at: n.End(), path: slices.Clone(path), call: n})
-				if fn := calledFunc(l.info, n); fn != nil && funcKey(fn) == "errors.As" {
+				if callee := calledFunc(l.info, n); callee != nil && funcKey(callee) == "errors.As" {
 					if x := asTarget(n); x != nil {
 						write(n.End(), x)
 					} else {
 						add(n.End(), effects{any: true})
+					}
+				} else if callee != nil && callee.Pkg() != nil && isUnmarshal(callee) && len(n.Args) >= 2 {
+					target := ast.Unparen(n.Args[1])
+					own := false
+					if x := asTarget(n); x != nil {
+						v, _ := rootVar(l.info, x)
+						own = v != nil && fn.Pos() <= v.Pos() && v.Pos() < fn.End()
+						target = x
+					}
+					add(n.End(), l.decodeEffects(l.info.TypeOf(n.Args[1]), own))
+					if !own {
+						changes[len(changes)-1].target = target
 					}
 				}
 			case "copy", "clear":
@@ -595,6 +607,128 @@ func (l *lower) changesIn(fn ast.Node) []change {
 		}
 	})
 	return changes
+}
+
+func isUnmarshal(fn *types.Func) bool {
+	path := fn.Pkg().Path()
+	return fn.Name() == "Unmarshal" && (path == jsonPath || path == jsonPath+"/v2")
+}
+
+// decodeEffects returns what decoding JSON into a pointer of type t can change. If the
+// target is the function's own variable, that is only what the variable points to.
+func (l *lower) decodeEffects(t types.Type, own bool) effects {
+	var e effects
+	seen := map[string]bool{}
+	var visit func(t types.Type, own bool)
+	visit = func(t types.Type, own bool) {
+		for _, part := range parts(t) {
+			p := l.placeOf(part)
+			if typeParam(part) == nil {
+				if m := jsonMethod(part, "Unmarshal"); m != "" && !isTime(part) {
+					e.any = true // the method could do anything
+				}
+			}
+			switch u := part.Underlying().(type) {
+			case *types.Pointer:
+				if !seen[p.key] {
+					seen[p.key] = true
+					visit(u.Elem(), false)
+				}
+				continue
+			case *types.Struct, *types.Array:
+			default:
+				if typeParam(part) == nil {
+					continue
+				}
+			}
+			if !own {
+				e.places = append(e.places, p)
+			}
+		}
+	}
+	if elem, ok := deref(t); ok {
+		visit(elem, own)
+	} else {
+		e.any = true
+	}
+	if e.any {
+		return effects{any: true}
+	}
+	return e
+}
+
+// changesPart reports whether the current function assigns to the part of its own variable
+// that e refers to. changesIn leaves these out, since callers cannot see them. If loop is
+// set, only assignments in it count.
+func (l *lower) changesPart(e ast.Expr, loop *ast.RangeStmt) bool {
+	from, _ := rootVar(l.info, e)
+	if from == nil {
+		return false
+	}
+	switch core(l.info.TypeOf(e)).(type) {
+	case *types.Struct, *types.Array:
+	default:
+		return false // a loop over a slice, whose items are not in the variable
+	}
+	path := partPath(l.info, e)
+	found := false
+	write := func(at token.Pos, target ast.Expr, inPlace bool) {
+		if target == nil || loop != nil && (at <= loop.X.End() || loop.End() < at) {
+			return
+		}
+		v, direct := rootVar(l.info, target)
+		if v != from {
+			return
+		}
+		if vi := l.vars[v]; direct && !inPlace && (vi == nil || !vi.addrTaken) {
+			return // the variable gets another struct
+		}
+		other := partPath(l.info, target)
+		n := min(len(path), len(other))
+		found = found || slices.Equal(path[:n], other[:n])
+	}
+	l.walkBody(l.fn.node, func(n ast.Node, _ []ast.Node) {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				write(n.End(), lhs, false)
+			}
+		case *ast.IncDecStmt:
+			write(n.End(), n.X, false)
+		case *ast.RangeStmt:
+			if n.Tok == token.ASSIGN {
+				write(n.X.End(), n.Key, false)
+				write(n.X.End(), n.Value, false)
+			}
+		case *ast.CallExpr:
+			if fn := calledFunc(l.info, n); fn != nil && fn.Pkg() != nil && (funcKey(fn) == "errors.As" || isUnmarshal(fn)) {
+				write(n.End(), asTarget(n), isUnmarshal(fn))
+			}
+		}
+	})
+	return found
+}
+
+// partPath returns the fields and indexes that lead from a variable to e. All indexes of an
+// array count as the same one.
+func partPath(info *types.Info, e ast.Expr) []int {
+	var path []int
+	for {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.SelectorExpr:
+			sel := info.Selections[x]
+			if sel == nil {
+				return path
+			}
+			path = append(slices.Clone(sel.Index()), path...)
+			e = x.X
+		case *ast.IndexExpr:
+			path = append([]int{-1}, path...)
+			e = x.X
+		default:
+			return path
+		}
+	}
 }
 
 // walkBody calls f for each node in the body of a function, with the nodes around

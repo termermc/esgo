@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"reflect"
 	"slices"
@@ -33,7 +34,7 @@ func (l *lower) encoder(t types.Type, v1 bool, n ast.Node) ir.Expr {
 func (l *lower) decodeFunc(c *ir.Codec, t types.Type, fresh bool, n ast.Node) ir.Expr {
 	v, m := &ir.Local{Name: "v"}, &ir.Local{Name: "m"}
 	in, old := &ir.LocalRef{Local: v}, &oldValue{&ir.LocalRef{Local: m}, fresh}
-	if s := l.structType(t); s == nil {
+	if s := l.structType(t); s == nil || jsonMethod(t, "Unmarshal") != "" {
 		return arrow(l.decode(c, old, in, t, n), v, m)
 	} else if namedType(t) == nil {
 		return l.decodeFields(c, t, s, fresh, n)
@@ -71,7 +72,7 @@ func arrow(result ir.Expr, params ...*ir.Local) ir.Expr {
 		return ok && ref.Local == p
 	}) {
 		switch call.Fun.(type) {
-		case *ir.JSON, *ir.Polyfill, *ir.LocalRef:
+		case *ir.JSON, *ir.Polyfill, *ir.LocalRef, *ir.SymRef:
 			return call.Fun
 		}
 	}
@@ -393,7 +394,12 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 	if isTime(t) {
 		return &ir.Cond{Test: isNull, A: orOld(), B: &ir.Call{Fun: dateParse(), Args: []ir.Expr{x}}}
 	}
-	if m := jsonMethod(t, "Unmarshal"); m != "" {
+	if m := jsonMethod(t, "Unmarshal"); m == "UnmarshalText" && !isInterface(t) {
+		if l.structType(t) != nil && l.typeInfo(t).Ref {
+			old = nil
+		}
+		return l.deref(l.decodeText(c, orOld(), x, t, n), t)
+	} else if m != "" {
 		return c.Problem("decoding JSON with " + m)
 	}
 	if isDuration(c, t) {
@@ -424,6 +430,13 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		}
 	case *types.Pointer:
 		elem := u.Elem()
+		if typeParam(elem) == nil && !isTime(elem) && !isInterface(elem) && jsonMethod(elem, "Unmarshal") == "UnmarshalText" {
+			start := l.zero(elem, n)
+			if old != nil && !l.needsBox(elem) {
+				start = &ir.Binary{Op: "??", X: old.Expr, Y: start}
+			}
+			return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.decodeText(c, start, x, elem, n)}
+		}
 		var to *oldValue
 		if l.structType(elem) != nil && old != nil {
 			to = &oldValue{old.Expr, true}
@@ -458,28 +471,33 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		if !jsonKey(u) {
 			break
 		}
-		if m := jsonMethod(u.Key(), "Unmarshal"); m != "" {
-			return c.Problem("decoding JSON with " + m)
-		}
 		if isDuration(c, u.Key()) {
 			return c.Problem(durationProblem)
+		}
+		var key ir.Expr
+		if m := jsonMethod(u.Key(), "Unmarshal"); m == "UnmarshalText" {
+			k := &ir.Local{Name: "k"}
+			key = arrow(l.decode(c, nil, &ir.LocalRef{Local: k}, u.Key(), n), k)
+		} else if m != "" {
+			return c.Problem("decoding JSON with " + m)
+		} else if !isString(u.Key()) {
+			key = &ir.Global{Name: "Number"}
 		}
 		args := []ir.Expr{x}
 		if old != nil {
 			args = append(args, old.Expr)
 		}
 		f := l.decodeEach(c, u.Elem(), true, n)
-		isNumber := !isString(u.Key())
-		if old == nil && (f != nil || isNumber) {
+		if old == nil && (f != nil || key != nil) {
 			args = append(args, &ir.Null{})
 		}
 		if f != nil {
 			args = append(args, f)
-		} else if isNumber {
+		} else if key != nil {
 			args = append(args, &ir.Null{})
 		}
-		if isNumber {
-			args = append(args, &ir.Global{Name: "Number"})
+		if key != nil {
+			args = append(args, key)
 		}
 		return &ir.Call{Fun: &ir.Polyfill{Name: "mapFromJSON"}, Args: args}
 	}
@@ -539,12 +557,76 @@ func jsonMethod(t types.Type, prefix string) string {
 	if _, ok := types.Unalias(t).(*types.Pointer); ok {
 		return "" // the type that it points to is checked too
 	}
-	for _, m := range []string{prefix + "JSON", prefix + "JSONTo", prefix + "JSONFrom", prefix + "Text"} {
+	for _, m := range []string{prefix + "JSON", prefix + "JSONTo", prefix + "JSONFrom"} {
 		if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m); obj != nil {
 			return m
 		}
 	}
+	return textMethod(t, prefix)
+}
+
+// textMethod returns the name of the method with which t converts itself to or from text, or
+// "". As in Go, methods with another signature do not count.
+func textMethod(t types.Type, prefix string) string {
+	names := map[string]string{"AppendText": "func([]byte) ([]byte, error)", "MarshalText": "func() ([]byte, error)"}
+	order := []string{"AppendText", "MarshalText"}
+	if prefix == "Unmarshal" {
+		names, order = map[string]string{"UnmarshalText": "func([]byte) error"}, []string{"UnmarshalText"}
+	}
+	for _, m := range order {
+		obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m)
+		if fn, ok := obj.(*types.Func); ok {
+			sig := fn.Signature()
+			plain := types.NewSignatureType(nil, nil, nil, unnamed(sig.Params()), unnamed(sig.Results()), sig.Variadic())
+			if types.TypeString(plain, nil) == names[m] {
+				return m
+			}
+		}
+	}
 	return ""
+}
+
+func unnamed(t *types.Tuple) *types.Tuple {
+	var out []*types.Var
+	for v := range t.Variables() {
+		out = append(out, types.NewVar(token.NoPos, nil, "", types.Unalias(v.Type())))
+	}
+	return types.NewTuple(out...)
+}
+
+// callText calls a method of t with the given name. ptr returns a pointer to the value x.
+func (l *lower) callText(c *ir.Codec, name string, t types.Type, x ir.Expr, ptr func() ir.Expr, args []ir.Expr, n ast.Node) ir.Expr {
+	sel := types.NewMethodSet(t).Lookup(nil, name)
+	if sel == nil || x == nil {
+		sel = types.NewMethodSet(types.NewPointer(t)).Lookup(nil, name)
+		x = ptr()
+		if c.V1 && name != "UnmarshalText" {
+			// Whether Go calls it depends on where the value is.
+			return c.Problem("using encoding/json with " + name + " of a pointer")
+		}
+	}
+	fn := sel.Obj().(*types.Func)
+	if l.factsFor(funcKey(fn)).Async {
+		return c.Problem("using JSON with " + name + " of " + l.typeName(t) + ", which is async,")
+	}
+	return l.methodCall(n, x, sel, fn, nil, args, ir.Layout{})
+}
+
+// encodeText returns the text of x, whose type has a method for that.
+func (l *lower) encodeText(c *ir.Codec, name string, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
+	var args []ir.Expr
+	if name == "AppendText" {
+		args = []ir.Expr{&ir.Array{}}
+	}
+	result := l.callText(c, name, t, x, func() ir.Expr { return l.toPtr(x, t) }, args, n)
+	return &ir.Call{Fun: &ir.Polyfill{Name: "marshalText"}, Args: []ir.Expr{result}}
+}
+
+// decodeText returns a pointer to a value of type t that UnmarshalText sets, unless x is null.
+func (l *lower) decodeText(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
+	p, b := &ir.Local{Name: "p"}, &ir.Local{Name: "b"}
+	set := l.callText(c, "UnmarshalText", t, nil, func() ir.Expr { return &ir.LocalRef{Local: p} }, []ir.Expr{&ir.LocalRef{Local: b}}, n)
+	return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshalText"}, Args: []ir.Expr{l.toPtr(old, t), x, arrow(set, p, b)}}
 }
 
 // encodeFields makes a plain object from the struct x. JSON.stringify leaves out
@@ -559,6 +641,12 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 			return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
 		}
 		empty, zero := slices.Contains(field.opts, "omitempty"), slices.Contains(field.opts, "omitzero")
+		orUndefined := func() ir.Expr {
+			if textMethod(t, "Marshal") != "" { // the text of a zero value does not have to be empty
+				return &ir.Cond{Test: in, A: v, B: &ir.Undefined{}}
+			}
+			return &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
+		}
 		if typeParam(t) != nil && (zero || empty && c.V1) {
 			v = c.Problem("the option " + field.opts[0] + " in the JSON tag of a field whose type is a type parameter")
 		} else if isTime(t) {
@@ -570,7 +658,7 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 			switch t.Underlying().(type) {
 			case *types.Basic:
 				if zero {
-					v = &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
+					v = orUndefined()
 				}
 			case *types.Struct, *types.Array:
 				if zero {
@@ -580,7 +668,7 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 		} else if empty || zero {
 			switch u := t.Underlying().(type) {
 			case *types.Basic:
-				v = &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
+				v = orUndefined()
 			case *types.Pointer:
 				v = &ir.Binary{Op: "??", X: v, Y: &ir.Undefined{}}
 			case *types.Map:
@@ -632,6 +720,9 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 	p, isPtr := t.Underlying().(*types.Pointer)
 	if isPtr {
 		t = p.Elem()
+	}
+	if !isTime(t) && textMethod(t, "Marshal") != "" {
+		return &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
 	}
 	if isTime(t) {
 		if isPtr {
@@ -687,7 +778,9 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr
 		date := &ir.NewExpr{Fun: &ir.Global{Name: "Date"}, Args: []ir.Expr{x}}
 		return &ir.Call{Fun: &ir.Member{X: date, Name: "toISOString"}}
 	}
-	if m := jsonMethod(t, "Marshal"); m != "" {
+	if m := jsonMethod(t, "Marshal"); (m == "MarshalText" || m == "AppendText") && !isInterface(t) {
+		return l.encodeText(c, m, x, t, n)
+	} else if m != "" {
 		return c.Problem("encoding JSON with " + m)
 	}
 	if isDuration(c, t) {
@@ -747,16 +840,17 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr
 		if isDuration(c, u.Key()) {
 			return c.Problem(durationProblem)
 		}
-		if m := jsonMethod(u.Key(), "Marshal"); m != "" {
-			return c.Problem("encoding JSON with " + m)
-		}
 		kv := &ir.Local{Name: "e"}
 		at := func(i string) ir.Expr { return &ir.Index{X: &ir.LocalRef{Local: kv}, I: &ir.Lit{Text: i}} }
-		value := at("1")
+		key, value := at("0"), at("1")
+		k := key
+		if m := jsonMethod(u.Key(), "Marshal"); m != "" && !(c.V1 && isString(u.Key())) {
+			k = l.encode(c, key, u.Key(), n)
+		}
 		entries := x
-		if v := l.encode(c, value, u.Elem(), n); v != value {
+		if v := l.encode(c, value, u.Elem(), n); v != value || k != key {
 			entries = &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Array"}, Name: "from"}, Args: []ir.Expr{x, &ir.Func{
-				Params: []*ir.Local{kv}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: &ir.Array{Elems: []ir.Expr{at("0"), v}}}},
+				Params: []*ir.Local{kv}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: &ir.Array{Elems: []ir.Expr{k, v}}}},
 			}}}
 		}
 		object := func(entries ir.Expr) ir.Expr {

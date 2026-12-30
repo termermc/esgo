@@ -282,6 +282,24 @@ type rawJSON struct{ N int }
 func (rawJSON) MarshalJSON() ([]byte, error)  { return nil, nil }
 func (*rawJSON) UnmarshalJSON(b []byte) error { return nil }
 
+type waitText int
+
+func (waitText) MarshalText() ([]byte, error) {
+	time.Sleep(1)
+	return nil, nil
+}
+
+func (*waitText) UnmarshalText(b []byte) error {
+	time.Sleep(1)
+	return nil
+}
+
+func jsonText() {
+	_, _ = json.Marshal(waitText(1)) // want "using JSON with MarshalText of waitText, which is async, is not supported yet"
+	var w waitText
+	_ = json.Unmarshal(nil, &w) // want "using JSON with UnmarshalText of waitText, which is async, is not supported yet"
+}
+
 func jsonV2() {
 	_, _ = json.Marshal(time.Second)       // want "using JSON with time.Duration, which has no format in encoding/json/v2 (use a number or a string) is not supported yet"
 	_, _ = json.Marshal([2]byte{})         // want "encoding [2]byte as JSON is not supported yet"
