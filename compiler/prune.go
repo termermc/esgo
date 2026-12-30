@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"go/token"
+	"go/types"
 	"slices"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
@@ -107,7 +108,7 @@ type pruner struct {
 	roots     []*ir.Decl // what is kept even if nothing uses it
 	decls     map[*ir.Sym]*ir.Decl
 	classes   map[*ir.Sym]*ir.TypeInfo
-	live      map[any]bool // *ir.Decl or *ir.Codec
+	live      map[any]bool // *ir.Decl, *ir.Codec, or the Fresh function of one
 	methods   map[string]bool
 	converted map[*ir.TypeInfo]bool
 	crossRef  map[*ir.Sym]bool
@@ -117,6 +118,14 @@ type pruner struct {
 	copies    []*ir.Copy
 	equals    []*ir.Equal
 	polyfills map[string]map[string]bool
+}
+
+// codecFunc returns the version of a live codec that the program needs.
+func (pr *pruner) codecFunc(c *ir.Codec) *ir.Func {
+	if c.Fresh != nil && pr.live[c.Fresh] {
+		return c.Fresh
+	}
+	return c.Decl.Func
 }
 
 func (pr *pruner) decl(d *ir.Decl) {
@@ -182,9 +191,14 @@ func (pr *pruner) visit(refs []any) {
 		case *ir.IfaceCall:
 			pr.methods[n.Name] = true
 		case *ir.JSON:
-			if c := n.Codec(); !pr.live[c] && c.Decl != nil {
+			c := n.Codec()
+			if !pr.live[c] && c.Decl != nil {
 				pr.live[c] = true
 				pr.visit(c.Decl.FindRefs())
+			}
+			if n.Fresh && c.Fresh != nil && !pr.live[c.Fresh] {
+				pr.live[c.Fresh] = true
+				pr.visit(ir.FindRefs(c.Fresh.Body[0]))
 			}
 		case *ir.Copy:
 			pr.copies = append(pr.copies, n)
@@ -197,20 +211,25 @@ func (pr *pruner) visit(refs []any) {
 // helpers finds which types need generated copy and comparison functions, now
 // that it is known which are classes.
 func (pr *pruner) helpers() {
-	var eq func(ti *ir.TypeInfo)
-	eq = func(ti *ir.TypeInfo) {
-		if ti.NeedEq {
-			return
+	var eq func(t types.Type)
+	eq = func(t types.Type) {
+		s := pr.structType(t)
+		if !pr.argsMatter(t, true) {
+			ti := pr.typeInfo(t)
+			if ti.NeedEq {
+				return
+			}
+			ti.NeedEq = true
+			s = ti.Struct
 		}
-		ti.NeedEq = true
-		for f := range ti.Struct.Fields() {
+		for f := range s.Fields() {
 			if pr.structType(f.Type()) != nil {
-				eq(pr.typeInfo(f.Type()))
+				eq(f.Type())
 			}
 		}
 	}
 	for _, e := range pr.equals {
-		eq(e.Type)
+		eq(e.Of)
 	}
 	for _, c := range pr.copies {
 		pr.markCopy(c.X, c.Type)

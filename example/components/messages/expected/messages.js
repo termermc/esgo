@@ -1,7 +1,7 @@
 import * as ui from "./pkg.termer.net/esgo/example/ui.js"
 import { unmarshal } from "./polyfills.js"
 
-function Message_fromJSON(m, v) {
+function Message_fromJSON(v, m) {
 	v ??= {}
 	m.Count = v.count ?? m.Count
 	m.Text = v.message ?? m.Text
@@ -23,7 +23,7 @@ export function Messages(h) {
 		source.addEventListener("message", (e) => {
 			const data = e.data
 			const msg = { Count: 0, Text: "" }
-			const err = unmarshal(data, msg, Message_fromJSON)
+			const err = unmarshal(data, Message_fromJSON, msg)
 			if (err != null) {
 				return
 			}

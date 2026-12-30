@@ -99,6 +99,9 @@ func children(n any, f func(any) bool) {
 		if n.CreatedIn != nil {
 			Walk(n.CreatedIn, f)
 		}
+		if n.Needs != nil {
+			Walk(n.Needs, f)
+		}
 	case *Cond:
 		if n.Test != nil {
 			Walk(n.Test, f)

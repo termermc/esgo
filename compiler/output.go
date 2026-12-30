@@ -129,7 +129,7 @@ func (g *gen) outputKey() string {
 	for _, ti := range g.pkg.types {
 		for _, c := range ti.Codecs() {
 			if g.pruner.live[c] {
-				for _, t := range g.typesIn(c.Decl.FindRefs()) {
+				for _, t := range g.typesIn(ir.FindRefs(g.pruner.codecFunc(c))) {
 					b.WriteString(g.typeState(t))
 				}
 			}
@@ -191,11 +191,15 @@ func (g *gen) typesIn(refs []any) []*ir.TypeInfo {
 		case *ir.JSON:
 			add(n.Type)
 		case *ir.Equal:
-			add(n.Type)
+			for _, ti := range g.structsIn(n.Of) {
+				add(ti)
+			}
 		case *ir.Append:
 			add(n.Owner)
 		case *ir.Copy:
-			add(g.structIn(n.Type))
+			for _, ti := range g.structsIn(n.Type) {
+				add(ti)
+			}
 		}
 	}
 	return out
@@ -217,6 +221,29 @@ func (p *program) structIn(t types.Type) *ir.TypeInfo {
 	return p.typeInfo(t)
 }
 
+// structsIn is like structIn, but for a generic struct, it includes those that are in it
+// because of its type arguments.
+func (p *program) structsIn(t types.Type) []*ir.TypeInfo {
+	for typeParam(t) == nil {
+		a, ok := t.Underlying().(*types.Array)
+		if !ok {
+			break
+		}
+		t = a.Elem()
+	}
+	ti := p.structIn(t)
+	if ti == nil {
+		return nil
+	}
+	out := []*ir.TypeInfo{ti}
+	if n := namedType(t); n != nil && n.TypeArgs().Len() > 0 {
+		for f := range p.structType(t).Fields() {
+			out = append(out, p.structsIn(f.Type())...)
+		}
+	}
+	return out
+}
+
 // typeState describes what generated code can depend on about a type, including
 // the structs inside it.
 func (g *gen) typeState(ti *ir.TypeInfo) string {
@@ -230,6 +257,7 @@ func (g *gen) typeState(ti *ir.TypeInfo) string {
 	}
 	for _, c := range ti.Codecs() {
 		b.WriteByte(bit(g.pruner.live[c]))
+		b.WriteByte(bit(c.Fresh != nil && g.pruner.live[c.Fresh]))
 	}
 	for _, f := range ti.Forwarders {
 		b.WriteByte(bit(f.Keep))
@@ -239,7 +267,7 @@ func (g *gen) typeState(ti *ir.TypeInfo) string {
 	}
 	if ti.Struct != nil {
 		for f := range ti.Struct.Fields() {
-			if nested := g.structIn(f.Type()); nested != nil {
+			for _, nested := range g.structsIn(f.Type()) {
 				b.WriteString(g.typeState(nested))
 			}
 		}

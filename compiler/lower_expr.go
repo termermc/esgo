@@ -714,8 +714,8 @@ func (l *lower) equal(x ir.Expr, tx types.Type, y ir.Expr, ty types.Type, isNil 
 		if ti.Sym == nil {
 			return l.unsupported(n, "comparing unnamed structs")
 		}
-		l.checkComparable(ti.Struct, n)
-		return &ir.Equal{X: x, Y: y, Type: ti}
+		l.checkComparable(l.structType(tx), n)
+		return &ir.Equal{X: x, Y: y, Type: ti, Of: tx}
 	}
 	return &ir.Binary{Op: "===", X: x, Y: y}
 }
@@ -727,6 +727,8 @@ func (l *lower) checkComparable(s *types.Struct, n ast.Node) {
 		}
 		if l.structType(f.Type()) != nil && l.typeInfo(f.Type()).Sym == nil {
 			l.unsupported(n, "comparing unnamed structs")
+		} else if s := l.structType(f.Type()); s != nil {
+			l.checkComparable(s, n)
 		}
 	}
 }

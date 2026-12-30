@@ -84,7 +84,7 @@ func deadlines() {
 	<-longer.Done()
 	show("both", ctx)
 	show("longer", longer)
-	println(time.Now().Before(soon))
+	println(time.Now().Before(soon.Add(-5 * time.Millisecond))) // browsers can be a bit early
 
 	past, stopPast := context.WithDeadlineCause(root, time.Now().Add(-time.Second), errLate)
 	show("past", past)

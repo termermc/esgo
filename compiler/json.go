@@ -13,36 +13,84 @@ import (
 
 const jsonPath = "encoding/json"
 
-// decoder returns a function that converts parsed JSON to a value of any type. Its first
-// parameter is the old value, which the result can contain, as in Go.
-func (l *lower) decoder(t types.Type, v1 bool, n ast.Node) ir.Expr {
+// decoder returns a function that converts parsed JSON to a value of any type. Its second
+// parameter is the old value, which the result can contain, as in Go. If fresh is set, that
+// can be missing, and it returns the zero value if it gets nothing.
+func (l *lower) decoder(t types.Type, v1, fresh bool, n ast.Node) ir.Expr {
 	root := &ir.Codec{V1: v1}
 	defer l.reportCodec(root, false, n)
-	if s := l.structType(t); s != nil {
-		if namedType(t) != nil {
-			return l.codec(root, t, false, n)
-		}
-		return l.decodeFields(root, s, n)
-	}
-	m, v := &ir.Local{Name: "m"}, &ir.Local{Name: "v"}
-	return &ir.Func{Params: []*ir.Local{m, v}, OneLine: true, Body: []ir.Stmt{&ir.Return{
-		X: l.decode(root, &ir.LocalRef{Local: m}, &ir.LocalRef{Local: v}, t, n, true),
-	}}}
+	return l.decodeFunc(root, t, fresh, n)
 }
 
 // encoder returns a function that converts a value of any type to one for
 // JSON.stringify.
 func (l *lower) encoder(t types.Type, v1 bool, n ast.Node) ir.Expr {
 	root := &ir.Codec{V1: v1}
+	defer l.reportCodec(root, true, n)
+	return l.encodeFunc(root, t, n)
+}
+
+func (l *lower) decodeFunc(c *ir.Codec, t types.Type, fresh bool, n ast.Node) ir.Expr {
+	v, m := &ir.Local{Name: "v"}, &ir.Local{Name: "m"}
+	in, old := &ir.LocalRef{Local: v}, &oldValue{&ir.LocalRef{Local: m}, fresh}
+	if s := l.structType(t); s == nil {
+		return arrow(l.decode(c, old, in, t, n), v, m)
+	} else if namedType(t) == nil {
+		return l.decodeFields(c, t, s, fresh, n)
+	}
+	return arrow(l.callDecoder(c, t, old, in, n), v, m)
+}
+
+// decodeEach returns a function that converts an item of a list, or of a map if isMap is
+// set. It is nil if items stay as they are.
+func (l *lower) decodeEach(c *ir.Codec, t types.Type, isMap bool, n ast.Node) ir.Expr {
+	if b, ok := t.Underlying().(*types.Basic); ok && typeParam(t) == nil && jsonBasic(b) && jsonMethod(t, "Unmarshal") == "" && !isDuration(c, t) {
+		return nil
+	}
+	if isTime(t) {
+		return dateParse()
+	}
 	x := &ir.Local{Name: "x"}
-	result := l.encode(root, &ir.LocalRef{Local: x}, t, n, true)
-	l.reportCodec(root, true, n)
-	if call, ok := result.(*ir.Call); ok && len(call.Args) == 1 {
-		if arg, ok := call.Args[0].(*ir.LocalRef); ok && arg.Local == x {
+	result := l.decode(c, nil, &ir.LocalRef{Local: x}, t, n)
+	if isMap {
+		return arrow(result, x)
+	}
+	// The method map also passes the index, which a decoder would use as the old value.
+	return &ir.Func{Params: []*ir.Local{x}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: result}}}
+}
+
+func (l *lower) encodeFunc(c *ir.Codec, t types.Type, n ast.Node) ir.Expr {
+	x := &ir.Local{Name: "x"}
+	return arrow(l.encode(c, &ir.LocalRef{Local: x}, t, n), x)
+}
+
+// arrow returns a function with a result, or only f if the result is f(params).
+func arrow(result ir.Expr, params ...*ir.Local) ir.Expr {
+	if call, ok := result.(*ir.Call); ok && slices.EqualFunc(call.Args, params, func(arg ir.Expr, p *ir.Local) bool {
+		ref, ok := arg.(*ir.LocalRef)
+		return ok && ref.Local == p
+	}) {
+		switch call.Fun.(type) {
+		case *ir.JSON, *ir.Polyfill, *ir.LocalRef:
 			return call.Fun
 		}
 	}
-	return &ir.Func{Params: []*ir.Local{x}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: result}}}
+	// The caller can pass more than the function uses.
+	for len(params) > 1 && !refers(result, params[len(params)-1]) {
+		params = params[:len(params)-1]
+	}
+	return &ir.Func{Params: params, OneLine: true, Body: []ir.Stmt{&ir.Return{X: result}}}
+}
+
+func refers(x ir.Expr, l *ir.Local) bool {
+	found := false
+	ir.Walk(x, func(n any) bool {
+		if ref, ok := n.(*ir.LocalRef); ok && ref.Local == l {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // reportCodec reports why a codec cannot work. The codecs it uses could have been
@@ -65,9 +113,55 @@ func (l *lower) reportCodec(c *ir.Codec, encode bool, n ast.Node) {
 	report(c)
 }
 
+// oldValue is what a value was before decoding. If maybe is set, it can be undefined or null.
+type oldValue struct {
+	ir.Expr
+	maybe bool
+}
+
+// callDecoder calls the decoder of a named struct type, for the codec user. The decoder
+// changes the old struct, or creates one if there is none.
+func (l *lower) callDecoder(user *ir.Codec, t types.Type, old *oldValue, x ir.Expr, n ast.Node) ir.Expr {
+	ref := l.codec(user, t, false, n)
+	ref.Fresh = old == nil || old.maybe
+	args := append([]ir.Expr{x}, l.codecArgs(user, ref, t, n)...)
+	if old != nil {
+		args = append(args, old.Expr)
+	}
+	return &ir.Call{Fun: ref, Args: args}
+}
+
+// codecArgs returns what the codec of a generic struct needs to know about its type
+// arguments.
+func (l *lower) codecArgs(user *ir.Codec, ref *ir.JSON, t types.Type, n ast.Node) []ir.Expr {
+	var out []ir.Expr
+	needs, _ := ref.Codec().Needs.(map[hiddenArg]bool)
+	for _, h := range sortedHidden(needs) {
+		t := namedType(t).TypeArgs().At(h.param)
+		var arg ir.Expr
+		switch h.kind {
+		case "zero":
+			arg = l.zeroFunc(t, n)
+		case "boxed":
+			arg = l.boxFlag(t)
+		case "json", "jsonv1":
+			if l.structType(t) != nil && l.typeInfo(t).Ref {
+				// Other structs can have the old value too, so this does not use it.
+				arg = l.decodeEach(user, t, false, n)
+			} else {
+				arg = l.decodeFunc(user, t, true, n)
+			}
+		default:
+			arg = l.encodeFunc(user, t, n)
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
 // codec returns a reference to the codec of a named struct type, for use by the
 // codec user.
-func (l *lower) codec(user *ir.Codec, t types.Type, encode bool, n ast.Node) ir.Expr {
+func (l *lower) codec(user *ir.Codec, t types.Type, encode bool, n ast.Node) *ir.JSON {
 	ti := l.typeInfo(t)
 	user.Deps = append(user.Deps, ti)
 	ref := &ir.JSON{Type: ti, Encode: encode, V1: user.V1}
@@ -78,13 +172,42 @@ func (l *lower) codec(user *ir.Codec, t types.Type, encode bool, n ast.Node) ir.
 	if c.Decl != nil && (ti.Sym.Pkg != l.src.path || c.CreatedIn == l.pkg) {
 		return ref
 	}
+	if l.codecs != nil {
+		l.createCodec(ref, n)
+		return ref
+	}
+	// Codecs of generic structs can use each other. What they need of their type
+	// arguments is only known when all of them exist, so this repeats until nothing is new.
+	l.codecs = map[*ir.Codec]bool{}
+	for again := true; again; {
+		l.needsMore = false
+		l.createCodec(ref, n)
+		if again = l.needsMore; again {
+			for c := range l.codecs {
+				c.Decl = nil
+			}
+		}
+	}
+	l.codecs = nil
+	return ref
+}
+
+func (l *lower) createCodec(ref *ir.JSON, n ast.Node) {
+	c, ti := ref.Codec(), ref.Type
 	c.Problems, c.Deps = nil, nil
 	if ti.External {
-		return c.Problem("using JSON with a type from an external package")
+		c.Problem("using JSON with a type from an external package")
+		return
+	}
+	needs, _ := c.Needs.(map[hiddenArg]bool)
+	if !l.codecs[c] {
+		l.codecs[c] = true
+		needs = map[hiddenArg]bool{}
+		c.Needs = needs
 	}
 	c.CreatedIn = l.pkg
 	name := ti.Sym.Name + "_fromJSON"
-	if encode {
+	if ref.Encode {
 		name = ti.Sym.Name + "_toJSON"
 	}
 	if c.V1 {
@@ -92,14 +215,35 @@ func (l *lower) codec(user *ir.Codec, t types.Type, encode bool, n ast.Node) ir.
 	}
 	// It is set before the body exists, because the type can contain itself.
 	c.Decl = &ir.Decl{Sym: l.sym(ti.Sym.Pkg, name, ir.SymFunc, false), Pos: ti.Pos}
-	if encode {
+
+	ctx := &funcCtx{name: "codec", facts: &funcFacts{Hidden: needs}, hidden: map[hiddenArg]*ir.Local{}, codec: true}
+	if l.fn != nil {
+		ctx.node = l.fn.node
+	}
+	for tp := range ti.Named.TypeParams().TypeParams() {
+		ctx.tparams = append(ctx.tparams, tp)
+	}
+	hidden := ctx.addHidden()
+	outer := l.fn
+	l.fn = ctx
+	if ref.Encode {
 		x := &ir.Local{Name: "x"}
 		c.Decl.Func = &ir.Func{Params: []*ir.Local{x}}
 		c.Decl.Func.Body = []ir.Stmt{&ir.Return{X: l.encodeFields(c, &ir.LocalRef{Local: x}, ti.Struct, n)}}
+		c.Fresh = nil
 	} else {
-		c.Decl.Func = l.decodeFields(c, ti.Struct, n)
+		c.Fresh = l.decodeFields(c, ti.Named, ti.Struct, true, n)
+		// The first statement creates the struct.
+		c.Decl.Func = &ir.Func{Params: c.Fresh.Params, Body: c.Fresh.Body[1:]}
 	}
-	return ref
+	if len(hidden) > 0 {
+		f := c.Decl.Func
+		f.Params = slices.Insert(f.Params, 1, hidden...)
+		if c.Fresh != nil {
+			c.Fresh.Params = f.Params
+		}
+	}
+	l.fn = outer
 }
 
 // jsonField is a struct field that JSON has too.
@@ -183,10 +327,11 @@ func recursive(c *ir.Codec, t types.Type) (done func(), ok bool) {
 }
 
 // decodeFields returns a function that sets the fields of a struct to those of an object. For
-// null it does nothing, as in Go.
-func (l *lower) decodeFields(c *ir.Codec, s *types.Struct, n ast.Node) *ir.Func {
-	m, v := &ir.Local{Name: "m"}, &ir.Local{Name: "v"}
-	f := &ir.Func{Params: []*ir.Local{m, v}}
+// null it does nothing, as in Go. If fresh is set, its first statement creates the struct if
+// there is none.
+func (l *lower) decodeFields(c *ir.Codec, t types.Type, s *types.Struct, fresh bool, n ast.Node) *ir.Func {
+	v, m := &ir.Local{Name: "v"}, &ir.Local{Name: "m"}
+	f := &ir.Func{Params: []*ir.Local{v, m}}
 	fields := jsonFields(c, s)
 	if len(fields) > 0 {
 		f.Body = append(f.Body, &ir.Assign{Op: "??=", Target: &ir.LocalRef{Local: v}, X: &ir.Object{}})
@@ -195,37 +340,54 @@ func (l *lower) decodeFields(c *ir.Codec, s *types.Struct, n ast.Node) *ir.Func 
 		t := field.Type()
 		in := &ir.Member{X: &ir.LocalRef{Local: v}, Name: field.key}
 		target := &ir.Member{X: &ir.LocalRef{Local: m}, Name: field.Name()}
-		x := l.decode(c, target, in, t, n, false)
+		x := l.decode(c, &oldValue{target, false}, in, t, n)
 		if l.structType(t) != nil && !l.typeInfo(t).Ref {
 			f.Body = append(f.Body, &ir.ExprStmt{X: x}) // it changes the struct
 			continue
 		}
 		set := ir.Stmt(&ir.Assign{Op: "=", Target: target, X: x})
 		switch t.Underlying().(type) {
-		case *types.Pointer, *types.Slice, *types.Map: // null sets them to nil
+		case *types.Pointer, *types.Slice, *types.Map, *types.Interface: // null can set them to nil
 			set = &ir.If{Cond: &ir.Binary{Op: "!==", X: in, Y: &ir.Undefined{}}, Then: []ir.Stmt{set}}
 		}
 		f.Body = append(f.Body, set)
 	}
 	f.Body = append(f.Body, &ir.Return{X: &ir.LocalRef{Local: m}})
+	if fresh {
+		// Only now is it known whether there are decoders for type parameters.
+		f.Body = slices.Insert(f.Body, 0, ir.Stmt(&ir.Assign{Op: "??=", Target: &ir.LocalRef{Local: m}, X: l.zero(t, n)}))
+	}
 	return f
 }
 
 // decode converts a parsed JSON value to type t, for the codec c. x can be null, and can be
-// used more than once. old is the value before, or nil if it is zero. If generic is set, t can
-// contain type parameters of the function that is being lowered.
-func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, generic bool) ir.Expr {
+// used more than once. old is nil if there is no old value, or it does not matter.
+func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
 	orOld := func() ir.Expr {
-		if old != nil {
-			return old
+		switch {
+		case old == nil:
+			return l.zero(t, n)
+		case old.maybe:
+			return &ir.Binary{Op: "??", X: old.Expr, Y: l.zero(t, n)}
 		}
-		return l.zero(t, n)
+		return old.Expr
+	}
+	// or returns x, or the old value if x is null or undefined.
+	or := func(x ir.Expr) ir.Expr {
+		if old != nil && old.maybe {
+			return &ir.Binary{Op: "??", X: &ir.Binary{Op: "??", X: x, Y: old.Expr}, Y: l.zero(t, n)}
+		}
+		return &ir.Binary{Op: "??", X: x, Y: orOld()}
 	}
 	if tp := typeParam(t); tp != nil {
-		if !generic {
-			return c.Problem("decoding JSON into a generic struct")
+		if f, _ := l.tparamIndex(tp); f == nil {
+			return c.Problem(localProblem)
 		}
-		return &ir.Call{Fun: l.hiddenLocal(tp, hiddenJSON("json", c), ""), Args: []ir.Expr{orOld(), x}}
+		args := []ir.Expr{x}
+		if old != nil {
+			args = append(args, old.Expr)
+		}
+		return &ir.Call{Fun: l.hiddenLocal(tp, hiddenJSON("json", c), ""), Args: args}
 	}
 	isNull := &ir.Binary{Op: "==", X: x, Y: &ir.Null{}}
 	if isTime(t) {
@@ -237,28 +399,18 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 	if isDuration(c, t) {
 		return c.Problem(durationProblem)
 	}
-	// each returns a function that converts an item. It is nil if items stay as they are.
-	each := func(elem types.Type) ir.Expr {
-		if b, ok := elem.Underlying().(*types.Basic); ok && typeParam(elem) == nil && jsonBasic(b) && jsonMethod(elem, "Unmarshal") == "" && !isDuration(c, elem) {
-			return nil
-		}
-		if isTime(elem) {
-			return dateParse()
-		}
-		item := &ir.Local{Name: "x"}
-		return &ir.Func{Params: []*ir.Local{item}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, &ir.LocalRef{Local: item}, elem, n, generic)}}}
-	}
 	if s := l.structType(t); s != nil {
 		if l.typeInfo(t).Ref {
 			old = nil // other structs can have the same one
 		}
-		var f ir.Expr
 		if namedType(t) != nil {
-			f = l.codec(c, t, false, n)
-		} else {
-			f = l.decodeFields(c, s, n)
+			return l.callDecoder(c, t, old, x, n)
 		}
-		return &ir.Call{Fun: f, Args: []ir.Expr{orOld(), x}}
+		args := []ir.Expr{x}
+		if old != nil {
+			args = append(args, old.Expr)
+		}
+		return &ir.Call{Fun: l.decodeFields(c, t, s, old == nil || old.maybe, n), Args: args}
 	}
 	done, again := recursive(c, t)
 	if again {
@@ -268,20 +420,20 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		if jsonBasic(u) {
-			return &ir.Binary{Op: "??", X: x, Y: orOld()}
+			return or(x)
 		}
 	case *types.Pointer:
 		elem := u.Elem()
-		var to ir.Expr
+		var to *oldValue
 		if l.structType(elem) != nil && old != nil {
-			to = &ir.Binary{Op: "??", X: old, Y: l.zero(elem, n)}
+			to = &oldValue{old.Expr, true}
 		}
-		return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.toPtr(ifNotNull(l.decode(c, to, x, elem, n, generic), x), elem)}
+		return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.toPtr(ifNotNull(l.decode(c, to, x, elem, n), x), elem)}
 	case *types.Slice:
 		if isByte(u.Elem()) {
 			break
 		}
-		if f := each(u.Elem()); f != nil {
+		if f := l.decodeEach(c, u.Elem(), false, n); f != nil {
 			x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
 		}
 		return &ir.Binary{Op: "??", X: x, Y: &ir.Array{}}
@@ -290,16 +442,16 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 			if isByte(u.Elem()) {
 				break
 			}
-			if f := each(u.Elem()); f != nil {
-				return &ir.Binary{Op: "??", X: &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}, Y: orOld()}
+			if f := l.decodeEach(c, u.Elem(), false, n); f != nil {
+				x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
 			}
-			return &ir.Binary{Op: "??", X: x, Y: orOld()}
+			return or(x)
 		}
 		i := &ir.Local{Name: "i"}
 		at := &ir.Index{X: x, I: &ir.LocalRef{Local: i}}
 		out := ir.Expr(&ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Array"}, Name: "from"}, Args: []ir.Expr{
 			&ir.Object{Props: []ir.Prop{{Name: "length", Value: &ir.Lit{Text: strconv.FormatInt(u.Len(), 10)}}}},
-			&ir.Func{Params: []*ir.Local{{Name: "_"}, i}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, at, u.Elem(), n, generic)}}},
+			&ir.Func{Params: []*ir.Local{{Name: "_"}, i}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, at, u.Elem(), n)}}},
 		}})
 		return &ir.Cond{Test: isNull, A: orOld(), B: out}
 	case *types.Map:
@@ -309,18 +461,25 @@ func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, ge
 		if m := jsonMethod(u.Key(), "Unmarshal"); m != "" {
 			return c.Problem("decoding JSON with " + m)
 		}
-		args := []ir.Expr{orOld(), x}
 		if isDuration(c, u.Key()) {
 			return c.Problem(durationProblem)
 		}
-		f := each(u.Elem())
-		if !isString(u.Key()) {
-			if f == nil {
-				f = &ir.Null{}
-			}
-			args = append(args, f, &ir.Global{Name: "Number"})
-		} else if f != nil {
+		args := []ir.Expr{x}
+		if old != nil {
+			args = append(args, old.Expr)
+		}
+		f := l.decodeEach(c, u.Elem(), true, n)
+		isNumber := !isString(u.Key())
+		if old == nil && (f != nil || isNumber) {
+			args = append(args, &ir.Null{})
+		}
+		if f != nil {
 			args = append(args, f)
+		} else if isNumber {
+			args = append(args, &ir.Null{})
+		}
+		if isNumber {
+			args = append(args, &ir.Global{Name: "Number"})
 		}
 		return &ir.Call{Fun: &ir.Polyfill{Name: "mapFromJSON"}, Args: args}
 	}
@@ -359,6 +518,8 @@ func isDuration(c *ir.Codec, t types.Type) bool {
 	return !c.V1 && n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time" && n.Obj().Name() == "Duration"
 }
 
+const localProblem = "using JSON with a type declared in a generic function"
+
 const durationProblem = "using JSON with time.Duration, which has no format in encoding/json/v2 (use a number or a string)"
 
 // jsonBasic reports whether JSON has values of a basic type.
@@ -393,12 +554,14 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 	for _, field := range jsonFields(c, s) {
 		t := field.Type()
 		in := &ir.Member{X: x, Name: field.Name()}
-		v := l.encode(c, in, t, n, false)
+		v := l.encode(c, in, t, n)
 		size := func(name string) ir.Expr {
 			return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
 		}
 		empty, zero := slices.Contains(field.opts, "omitempty"), slices.Contains(field.opts, "omitzero")
-		if isTime(t) {
+		if typeParam(t) != nil && (zero || empty && c.V1) {
+			v = c.Problem("the option " + field.opts[0] + " in the JSON tag of a field whose type is a type parameter")
+		} else if isTime(t) {
 			if zero {
 				v = &ir.Cond{Test: &ir.Binary{Op: "===", X: in, Y: l.zero(t, n)}, A: &ir.Undefined{}, B: v}
 			}
@@ -463,6 +626,9 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 		// It is false for undefined, the size of a nil map.
 		return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name, Optional: name == "size"}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
 	}
+	if typeParam(t) != nil {
+		return &ir.Call{Fun: &ir.Polyfill{Name: "omitEmpty"}, Args: []ir.Expr{v}}
+	}
 	p, isPtr := t.Underlying().(*types.Pointer)
 	if isPtr {
 		t = p.Elem()
@@ -509,12 +675,11 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 }
 
 // encode converts x, of type t, to a value for JSON.stringify. x can be used more
-// than once. If generic is set, t can contain type parameters of the function that
-// is being lowered.
-func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic bool) ir.Expr {
+// than once.
+func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
 	if tp := typeParam(t); tp != nil {
-		if !generic {
-			return c.Problem("encoding a generic struct as JSON")
+		if f, _ := l.tparamIndex(tp); f == nil {
+			return c.Problem(localProblem)
 		}
 		return &ir.Call{Fun: l.hiddenLocal(tp, hiddenJSON("encode", c), ""), Args: []ir.Expr{x}}
 	}
@@ -535,11 +700,11 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 	each := func(list ir.Expr, elem types.Type) ir.Expr {
 		item := &ir.Local{Name: "x"}
 		ref := &ir.LocalRef{Local: item}
-		v := l.encode(c, ref, elem, n, generic)
+		v := l.encode(c, ref, elem, n)
 		if v == ir.Expr(ref) {
 			return list
 		}
-		return &ir.Call{Fun: &ir.Member{X: list, Name: "map"}, Args: []ir.Expr{&ir.Func{Params: []*ir.Local{item}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: v}}}}}
+		return &ir.Call{Fun: &ir.Member{X: list, Name: "map"}, Args: []ir.Expr{arrow(v, item)}}
 	}
 	if l.structType(t) == nil {
 		done, again := recursive(c, t)
@@ -563,9 +728,10 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 		if namedType(t) == nil {
 			return l.encodeFields(c, x, u, n)
 		}
-		return &ir.Call{Fun: l.codec(c, t, true, n), Args: []ir.Expr{x}}
+		ref := l.codec(c, t, true, n)
+		return &ir.Call{Fun: ref, Args: append([]ir.Expr{x}, l.codecArgs(c, ref, t, n)...)}
 	case *types.Pointer:
-		return orNull(l.encode(c, l.deref(x, u.Elem()), u.Elem(), n, generic))
+		return orNull(l.encode(c, l.deref(x, u.Elem()), u.Elem(), n))
 	case *types.Slice:
 		if !isByte(u.Elem()) {
 			return each(x, u.Elem())
@@ -588,7 +754,7 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 		at := func(i string) ir.Expr { return &ir.Index{X: &ir.LocalRef{Local: kv}, I: &ir.Lit{Text: i}} }
 		value := at("1")
 		entries := x
-		if v := l.encode(c, value, u.Elem(), n, generic); v != value {
+		if v := l.encode(c, value, u.Elem(), n); v != value {
 			entries = &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Array"}, Name: "from"}, Args: []ir.Expr{x, &ir.Func{
 				Params: []*ir.Local{kv}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: &ir.Array{Elems: []ir.Expr{at("0"), v}}}},
 			}}}

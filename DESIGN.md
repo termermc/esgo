@@ -109,10 +109,11 @@ b.Name = "x"
 - Struct arguments for a variadic parameter are copied by the caller, since they are stored in a new slice.
 - A function also copies a struct parameter if a nested function uses it, since that function could outlive the call and see the caller's later changes.
 - `a == b` on structs compares fields, using a generated function (`Point_equal`).
+- For a generic struct such as `Box[T]`, whether its fields are copied, and how they are compared, can depend on `T`. Those functions do not know it, so the code is inline where the type arguments matter: `{ ...a, V: { ...a.V } }`.
 - Struct and array map keys are a compile error.
 - Fixed-size arrays are copied like structs, using `[...a]`. Slicing one copies, as for slices. Comparing them is not supported yet.
 - If the program takes the address of a field or element of some struct type, assigning to one replaces its contents using `Object.assign`, so that pointers to it stay valid.
-- Generic functions cannot copy a `T`, since they do not know its type. Returning a `T` is fine, because the caller copies it. The caller also copies an argument if the function keeps it: a nested function or pointer refers to the parameter, or its only use is being stored. Using a copied struct with a function that stores a `T` in any other way, or compares one, is an error that suggests pointers or `//js:ref`.
+- Generic functions cannot copy a `T`, since they do not know its type. Returning a `T` is fine, because the caller copies it. The caller also copies an argument if the function keeps it: a nested function or pointer refers to the parameter, or its only use is being stored. Using a copied struct with a function that stores a `T` in any other way, compares one, or does that with a struct that contains one, is an error that suggests pointers or `//js:ref`.
 - Assigning a `//js:ref` struct to a field or element always replaces the reference, even if something points to the field. It never changes the old struct, which other code could share.
 
 **Known difference.** Generic functions cannot copy a `T`, so one that uses a `T` parameter after calling other code can see changes made to the caller's struct, unless the caller copied it because the function keeps it. Nothing reports this.
@@ -460,15 +461,18 @@ func Split(s, sep string) []string {
 - `encoding/json/v2` has `Marshal` and `Unmarshal`, without options. `encoding/json` is an error unless `Config.JSONv1` or `-jsonv1` allows it. Its rules need more code, and a program that uses both has encoders and decoders for each.
 - `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
 - `json.Unmarshal` decodes into every type that `json.Marshal` accepts. The compiler generates a decoder for each struct type, and passes one to generic functions as a hidden argument.
+- A decoder returns the old value `m` after changing it. Without one, it creates a new struct, but the code for that is only there if something calls it that way. A generic function that has a decoder uses `T_json()` for zero values too, so it needs no `T_zero`.
+- The encoder and decoder of a generic struct exist once. They get what they need for each type argument as more arguments: `Page_fromJSON(v, T_json, m)`. The compiler finds out what is needed from the fields, as it does for generic functions. A field whose type is a type parameter cannot have `omitzero`, or `omitempty` in `encoding/json`, and a struct declared in a generic function cannot use the type parameters of that function.
 - What Go only reports while the program runs is a compile error if it depends on the type: a `time.Duration`, which has no format in v2, a struct without exported fields, mistakes in tags, and two fields with the same name.
 - Differences of `Unmarshal` from Go:
   - It does not check that JSON values have the right type, that arrays have the right length, or that names are unique.
   - `null` only sets pointers, slices, and maps to nil. Other values stay as they are, and in a list or map they do not become the zero value. Go never writes `null` for these types.
   - Values that are already in a map are replaced, and not merged.
+  - In a generic struct, a `*T` always gets a new value.
   - A slice is always a new one. Go writes to the old array if it is large enough, which also changes other slices of it. Pointers to anything but structs are also new.
 - `encoding/json` has the same limits, except that arrays of another length work. It also matches names by exact case, writes a nil slice as `[]`, and does not sort the keys of maps.
 - A `time.Time` is read with `Date.parse` and written with `toISOString`, so it needs no code of its own. Digits after the milliseconds are lost, and the result is always in UTC with three decimals, such as `2026-12-30T21:08:10.500Z`. Go reads that, but writes the zone and up to nine decimals itself. So a time that a browser sends back can be a different moment than the one in a database.
-- JSON does not support `MarshalJSON` and similar methods, the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, embedded fields, generic structs, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
+- JSON does not support `MarshalJSON` and similar methods, the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, embedded fields, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
 - `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
 - `errors.AsType` works for every type that can be checked for. In a generic function that calls it with its own type parameter, that parameter must be a pointer to a struct.
 - `errors.As(err, &nf)` works for every type that can be checked for. The compiler passes two functions instead of the target, so that `nf` stays a normal variable: `errors.As(err, (e) => e instanceof notFound, (e) => { nf = e })`.
@@ -874,7 +878,7 @@ A `Temporal` object is not a good form for every `time.Time`. It would need a ve
 - [x] `json.Marshal`.
 - [x] Decode JSON into everything that can be encoded, such as `*int` and arrays.
 - [x] JSON for `time.Time`.
-- [ ] JSON for `[]byte`, generic structs, and embedded fields.
+- [ ] JSON for `[]byte` and embedded fields.
 - [x] An optional bundler for production builds.
 - [x] `select`, iterator functions, small integers, and `defer` with early returns.
 - [ ] [Time zones](#time-zones), and then formatting and parsing times.

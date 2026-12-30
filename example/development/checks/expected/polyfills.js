@@ -257,9 +257,9 @@ export function decodeUTF8(b) {
 }
 
 // Decodes JSON into target. fromJSON is generated from the target's type.
-export function unmarshal(text, target, fromJSON) {
+export function unmarshal(text, fromJSON, target) {
 	try {
-		fromJSON(target, JSON.parse(text))
+		fromJSON(JSON.parse(text), target)
 		return null
 	} catch (e) {
 		return new JSError(e)
@@ -267,7 +267,7 @@ export function unmarshal(text, target, fromJSON) {
 }
 
 // Adds the entries of an object to a map. value and key convert them, if necessary.
-export function mapFromJSON(m, x, value, key) {
+export function mapFromJSON(x, m, value, key) {
 	if (x == null) return null
 	m ??= new Map()
 	for (const k in x) m.set(key ? key(k) : k, value ? value(x[k]) : x[k])

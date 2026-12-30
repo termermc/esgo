@@ -268,8 +268,15 @@ func (g *gen) eachName(m *moduleParts, f func(s *ir.Sym)) {
 func (g *gen) chooseNames(m *moduleParts, static, dynamic []string) {
 	// Names used by JavaScript globals are avoided.
 	taken := map[string]bool{}
+	// Functions that copy or compare structs have parameters with these names, and refer to
+	// imports and classes.
+	params := map[string]bool{}
 	globals := func(n any) {
 		ir.Walk(n, func(n any) bool {
+			switch n.(type) {
+			case *ir.Copy, *ir.Equal:
+				params["a"], params["b"], params["x"] = true, true, true
+			}
 			switch n := n.(type) {
 			case *ir.Global:
 				taken[n.Name] = true
@@ -286,7 +293,7 @@ func (g *gen) chooseNames(m *moduleParts, static, dynamic []string) {
 	}
 	g.eachName(m, func(s *ir.Sym) {
 		name := js.SafeName(s.Name)
-		for taken[name] {
+		for taken[name] || s.Kind == ir.SymClass && params[name] {
 			name += "$"
 		}
 		taken[name] = true
@@ -299,7 +306,7 @@ func (g *gen) chooseNames(m *moduleParts, static, dynamic []string) {
 	for _, imp := range slices.Concat(static, dynamic) {
 		base := js.SafeName(pkgNames[imp])
 		name := base
-		for i := 1; taken[name]; i++ {
+		for i := 1; taken[name] || params[name]; i++ {
 			name = fmt.Sprintf("%s$%d", base, i)
 		}
 		taken[name] = true
@@ -310,6 +317,7 @@ func (g *gen) chooseNames(m *moduleParts, static, dynamic []string) {
 // nameLocals gives the module's local variables their final names.
 func (g *gen) nameLocals(everything []any) {
 	nm := &namer{outer: func(n any) []string {
+		var roots []string
 		switch n := n.(type) {
 		case *ir.SymRef:
 			if g.inlined(n.Sym) != nil {
@@ -333,7 +341,10 @@ func (g *gen) nameLocals(everything []any) {
 		case *ir.JSON:
 			return []string{g.outerName(n.Codec().Decl.Sym)}
 		case *ir.Equal:
-			return []string{g.helperRoot(n.Type, "equal")}
+			roots = g.equalRoots(n.Of)
+			if !g.argsMatter(n.Of, true) {
+				return roots
+			}
 		case *ir.Copy:
 			return g.copyRoots(n.Type)
 		}
@@ -345,7 +356,7 @@ func (g *gen) nameLocals(everything []any) {
 				}
 			}
 		}
-		return names
+		return append(roots, names...)
 	}}
 	if g.chunk != nil {
 		nm.short = true
@@ -673,8 +684,22 @@ func (g *gen) copyRoots(t types.Type) []string {
 	if ti.Sym != nil && ti.Emit {
 		out = append(out, g.outerName(ti.Sym))
 	}
-	for f := range ti.Struct.Fields() {
+	for f := range g.structType(t).Fields() {
 		out = append(out, g.copyRoots(f.Type())...)
+	}
+	return out
+}
+
+// equalRoots returns the names that comparing two structs uses.
+func (g *gen) equalRoots(t types.Type) []string {
+	if !g.argsMatter(t, true) {
+		return []string{g.helperRoot(g.typeInfo(t), "equal")}
+	}
+	var out []string
+	for f := range g.structType(t).Fields() {
+		if g.structType(f.Type()) != nil {
+			out = append(out, g.equalRoots(f.Type())...)
+		}
 	}
 	return out
 }
@@ -699,7 +724,7 @@ func (g *gen) bodies(funcs, consts, vars []*ir.Decl, liveTypes []*ir.TypeInfo) [
 	for _, ti := range liveTypes {
 		for _, c := range ti.Codecs() {
 			if g.pruner.live[c] {
-				out = append(out, c.Decl.Func)
+				out = append(out, g.pruner.codecFunc(c))
 			}
 		}
 		for _, f := range ti.Forwarders {
@@ -711,7 +736,7 @@ func (g *gen) bodies(funcs, consts, vars []*ir.Decl, liveTypes []*ir.TypeInfo) [
 			out = append(out, &ir.Copy{X: &ir.LocalRef{Local: &ir.Local{Name: "x"}}, Type: ti.Named})
 		}
 		if ti.NeedEq {
-			out = append(out, &ir.Equal{X: &ir.Null{}, Y: &ir.Null{}, Type: ti})
+			out = append(out, &ir.Equal{X: &ir.Null{}, Y: &ir.Null{}, Type: ti, Of: ti.Named})
 		}
 	}
 	for _, body := range g.pkg.inits {
@@ -739,14 +764,31 @@ func (g *gen) findImports(everything []any) []string {
 
 // eachRef calls ref for each use of a package-level name.
 func (g *gen) eachRef(everything []any, ref func(pkg, name string)) {
-	var copied func(ti *ir.TypeInfo)
-	copied = func(ti *ir.TypeInfo) {
+	var copied func(t types.Type)
+	copied = func(t types.Type) {
+		ti := g.typeInfo(t)
 		if ti.Sym != nil && ti.NeedCopy {
 			ref(ti.Sym.Pkg, ti.Sym.Name+"_copy")
 		}
-		for f := range ti.Struct.Fields() {
+		for f := range g.structType(t).Fields() {
 			if g.structType(f.Type()) != nil && g.copied(f.Type()) {
-				copied(g.typeInfo(f.Type()))
+				copied(f.Type())
+			}
+		}
+	}
+	// If body is set, this includes what is in the function that compares t.
+	var compared func(t types.Type, body bool)
+	compared = func(t types.Type, body bool) {
+		if !g.argsMatter(t, true) {
+			ti := g.typeInfo(t)
+			ref(ti.Sym.Pkg, ti.Sym.Name+"_equal")
+			if !body {
+				return
+			}
+		}
+		for f := range g.structType(t).Fields() {
+			if g.structType(f.Type()) != nil {
+				compared(f.Type(), false)
 			}
 		}
 	}
@@ -775,16 +817,10 @@ func (g *gen) eachRef(everything []any, ref func(pkg, name string)) {
 				ref(sym.Pkg, sym.Name)
 			case *ir.Copy:
 				if g.structType(n.Type) != nil {
-					copied(g.typeInfo(n.Type))
+					copied(n.Type)
 				}
 			case *ir.Equal:
-				ref(n.Type.Sym.Pkg, n.Type.Sym.Name+"_equal")
-				for f := range n.Type.Struct.Fields() {
-					if g.structType(f.Type()) != nil {
-						ti := g.typeInfo(f.Type())
-						ref(ti.Sym.Pkg, ti.Sym.Name+"_equal")
-					}
-				}
+				compared(n.Of, true)
 			}
 			return true
 		})
@@ -908,18 +944,18 @@ func (g *gen) typeDecls(ti *ir.TypeInfo, exportName func(*ir.Sym) bool) []js.Stm
 	if ti.NeedCopy {
 		out = append(out, js.Func{
 			Name: g.refer(g.pkg.path, ti.Sym.Name+"_copy"), Params: []js.Param{{Name: "x"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_copy"),
-			Body: []js.Stmt{js.Return{X: g.copyFields(ti, x)}},
+			Body: []js.Stmt{js.Return{X: g.copyFields(ti, ti.Struct, x)}},
 		})
 	}
 	if ti.NeedEq {
 		out = append(out, js.Func{
 			Name: g.refer(g.pkg.path, ti.Sym.Name+"_equal"), Params: []js.Param{{Name: "a"}, {Name: "b"}}, OneLine: true, Export: g.exportsHelper(ti.Sym.Name + "_equal"),
-			Body: []js.Stmt{js.Return{X: g.equalFields(ti)}},
+			Body: []js.Stmt{js.Return{X: g.equalFields(ti.Struct, js.Ident{Name: "a"}, js.Ident{Name: "b"})}},
 		})
 	}
 	for _, c := range ti.Codecs() {
 		if g.pruner.live[c] {
-			out = append(out, g.function(g.names[c.Decl.Sym], c.Decl.Func, g.exportsHelper(c.Decl.Sym.Name)))
+			out = append(out, g.function(g.names[c.Decl.Sym], g.pruner.codecFunc(c), g.exportsHelper(c.Decl.Sym.Name)))
 		}
 	}
 	for i := range out {

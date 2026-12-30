@@ -419,3 +419,23 @@ func TestIncrementalSubslice(t *testing.T) {
 		}
 	}
 }
+
+// TestIncrementalJSON changes what a generic struct needs to know to be decoded, which the
+// structs of other packages that contain it must pass on.
+func TestIncrementalJSON(t *testing.T) {
+	p := newProject(t)
+	inner := "package inner\n\ntype Inner[T any] struct {\n\tN int\n\tV FIELD\n}\n"
+	p.write("inner/inner.go", strings.Replace(inner, "FIELD", "int", 1))
+	p.write("outer/outer.go", "package outer\n\nimport \"example.com/x/inner\"\n\ntype Outer[T any] struct{ In inner.Inner[T] }\n")
+	p.write("get/get.go", "package get\n\nimport (\n\t\"encoding/json/v2\"\n\n\t\"example.com/x/outer\"\n)\n\nfunc Get[T any](text string) outer.Outer[T] {\n\tvar v outer.Outer[T]\n\t_ = json.Unmarshal([]byte(text), &v)\n\treturn v\n}\n\nfunc Put(v outer.Outer[string]) string {\n\tdata, _ := json.Marshal(v)\n\treturn string(data)\n}\n")
+	p.write("main.go", "package main\n\nimport \"example.com/x/get\"\n\nfunc main() { println(get.Put(get.Get[string](`{}`))) }\n")
+	for _, dev := range []bool{false, true} {
+		c := New(p.config(dev))
+		for _, field := range []string{"int", "T", "[]T", "*T", "int", "*Inner[T]", "map[string]*T", "string"} {
+			p.write("inner/inner.go", strings.Replace(inner, "FIELD", field, 1))
+			if _, err := p.same(c, dev, "."); err != nil {
+				t.Fatal(field, err)
+			}
+		}
+	}
+}

@@ -156,6 +156,8 @@ func (l *lower) canInline(fn *types.Func, body *inlineBody) bool {
 				ok = ok && !l.src.dynamic[n.Sym.Pkg]
 			case *ir.Copy:
 				ok = ok && !l.holdsDynamic(n.Type)
+			case *ir.Equal:
+				ok = ok && !l.holdsDynamic(n.Of)
 			default:
 				if ti := nodeType(n); ti != nil && ti.Named != nil {
 					ok = ok && !l.holdsDynamic(ti.Named)
@@ -201,7 +203,7 @@ func (l *lower) holdsDynamic(t types.Type) bool {
 		return true
 	}
 	if l.structType(t) != nil {
-		for f := range l.typeInfo(t).Struct.Fields() {
+		for f := range l.structType(t).Fields() {
 			if l.holdsDynamic(f.Type()) {
 				return true
 			}
@@ -269,7 +271,11 @@ func (l *lower) checkDynamic() {
 		}
 		for _, c := range ti.Codecs() {
 			if c.Decl != nil {
-				l.findNeeds(c.Decl.Func, false, ti.Pos, report)
+				f := c.Decl.Func
+				if c.Fresh != nil {
+					f = c.Fresh
+				}
+				l.findNeeds(f, false, ti.Pos, report)
 			}
 		}
 	}
@@ -295,7 +301,7 @@ func (l *lower) findNeeds(n any, loaded bool, pos token.Pos, report func(pkg str
 			l.checkCopy(n.Type, loaded, need)
 			return true
 		case *ir.Equal:
-			l.checkEqual(n.Type, loaded, need)
+			l.checkEqual(n.Of, loaded, need)
 			return true
 		case *ir.SymRef:
 			if !loaded && l.src.dynamic[n.Sym.Pkg] {
@@ -344,7 +350,7 @@ func (l *lower) checkCopy(t types.Type, loaded bool, need func(s *ir.Sym, format
 	}
 	ti := l.typeInfo(t)
 	nested := false
-	for f := range ti.Struct.Fields() {
+	for f := range l.structType(t).Fields() {
 		nested = nested || l.copied(f.Type())
 	}
 	if l.isDynamicType(ti) {
@@ -354,22 +360,23 @@ func (l *lower) checkCopy(t types.Type, loaded bool, need func(s *ir.Sym, format
 		}
 		return
 	}
-	for f := range ti.Struct.Fields() {
+	for f := range l.structType(t).Fields() {
 		// The code for this could be a function of this package.
 		l.checkCopy(f.Type(), false, need)
 	}
 }
 
-func (l *lower) checkEqual(ti *ir.TypeInfo, loaded bool, need func(s *ir.Sym, format string)) {
+func (l *lower) checkEqual(t types.Type, loaded bool, need func(s *ir.Sym, format string)) {
+	ti := l.typeInfo(t)
 	if l.isDynamicType(ti) {
 		if !loaded {
 			need(ti.Sym, "%s cannot be compared")
 		}
 		return
 	}
-	for f := range ti.Struct.Fields() {
+	for f := range l.structType(t).Fields() {
 		if l.structType(f.Type()) != nil {
-			l.checkEqual(l.typeInfo(f.Type()), false, need)
+			l.checkEqual(f.Type(), false, need)
 		}
 	}
 }

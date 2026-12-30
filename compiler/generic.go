@@ -3,6 +3,7 @@ package compiler
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
 )
@@ -67,6 +68,69 @@ func onlyBoxed(t types.Type) bool {
 		return false
 	}
 	return typeParam(t) == nil
+}
+
+// argsMatter reports whether t is a generic struct whose type arguments change how it is
+// copied, or compared if equal is set. The generated functions for that do not know them.
+func (p *program) argsMatter(t types.Type, equal bool) bool {
+	n := namedType(t)
+	if n == nil || n.TypeArgs().Len() == 0 {
+		return false
+	}
+	var differs func(generic, t types.Type) bool
+	differs = func(generic, t types.Type) bool {
+		if typeParam(generic) != nil {
+			if typeParam(t) != nil {
+				return false
+			}
+			return equal && (p.structType(t) != nil || isInterface(t)) || !equal && p.copied(t)
+		}
+		if a, ok := generic.Underlying().(*types.Array); ok {
+			return differs(a.Elem(), t.Underlying().(*types.Array).Elem())
+		}
+		g, s := p.structType(generic), p.structType(t)
+		if g == nil || s == nil {
+			return false
+		}
+		for i := range g.NumFields() {
+			if differs(g.Field(i).Type(), s.Field(i).Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return differs(n.Origin(), n)
+}
+
+// findHeld notes when a function copies or compares structs that contain a value whose type is
+// a type parameter, since it cannot do that for all types.
+func (l *lower) findHeld(ctx *funcCtx, f *ir.Func) {
+	if len(ctx.tparams) == 0 {
+		return
+	}
+	var held func(t types.Type, facts map[int]bool)
+	held = func(t types.Type, facts map[int]bool) {
+		if tp := typeParam(t); tp != nil {
+			if i := slices.Index(ctx.tparams, tp); i >= 0 {
+				l.setInt(facts, i)
+			}
+		} else if a, ok := t.Underlying().(*types.Array); ok {
+			held(a.Elem(), facts)
+		} else if s := l.structType(t); s != nil {
+			for f := range s.Fields() {
+				held(f.Type(), facts)
+			}
+		}
+	}
+	ir.Walk(f, func(n any) bool {
+		switch n := n.(type) {
+		case *ir.Copy:
+			held(n.Type, ctx.facts.Stores)
+		case *ir.Equal:
+			held(n.Of, ctx.facts.Compares)
+		}
+		return true
+	})
 }
 
 // boxFlag returns whether pointers to t are boxes, which is a hidden argument if

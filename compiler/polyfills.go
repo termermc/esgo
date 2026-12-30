@@ -245,16 +245,16 @@ function decodeUTF8(b) {
 	return new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(b))
 }`},
 	{"unmarshal", []string{"JSError"}, `// Decodes JSON into target. fromJSON is generated from the target's type.
-function unmarshal(text, target, fromJSON) {
+function unmarshal(text, fromJSON, target) {
 	try {
-		fromJSON(target, JSON.parse(text))
+		fromJSON(JSON.parse(text), target)
 		return null
 	} catch (e) {
 		return new JSError(e)
 	}
 }`},
 	{"mapFromJSON", nil, `// Adds the entries of an object to a map. value and key convert them, if necessary.
-function mapFromJSON(m, x, value, key) {
+function mapFromJSON(x, m, value, key) {
 	if (x == null) return null
 	m ??= new Map()
 	for (const k in x) m.set(key ? key(k) : k, value ? value(x[k]) : x[k])

@@ -302,18 +302,32 @@ func unmarshals[T any]() {
 
 type boxJSON[T any] struct{ V T }
 
+type zeroJSON[T any] struct {
+	V T `json:",omitzero"`
+}
+
+type keyJSON[K comparable] struct{ M map[K]int }
+
+func localJSON[T any](v T) {
+	type local struct{ V T }
+	_, _ = json.Marshal(local{v}) // want "using JSON with a type declared in a generic function is not supported yet"
+}
+
 func marshals[T any](v T) {
 	_, _ = json.Marshal(v)
 }
 
 func encodes(v any) {
-	_, _ = json.Marshal(v)                      // want "encoding an interface as JSON (use a struct instead) is not supported yet"
-	_, _ = json.Marshal(usesNoJSON{})           // want "encoding an interface as JSON (use a struct instead) is not supported yet"
-	_, _ = json.Marshal(boxJSON[int]{1})        // want "encoding a generic struct as JSON is not supported yet"
-	_, _ = json.Marshal(map[string]any{"a": 1}) // want "encoding an interface as JSON (use a struct instead) is not supported yet"
-	_, _ = json.Marshal([]byte("a"))            // want "encoding []byte as JSON is not supported yet"
-	_, _ = json.Marshal(struct{ Plain }{})      // want "using JSON with a struct that has embedded fields is not supported yet"
-	_, _ = json.Marshal(struct {                // want "the string option in JSON tags is not supported yet"
+	_, _ = json.Marshal(v)                         // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal(usesNoJSON{})              // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal(boxJSON[any]{1})           // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal(boxJSON[time.Duration]{1}) // want "using JSON with time.Duration, which has no format in encoding/json/v2 (use a number or a string) is not supported yet"
+	_, _ = json.Marshal(zeroJSON[int]{1})          // want "the option omitzero in the JSON tag of a field whose type is a type parameter is not supported yet"
+	_, _ = json.Marshal(keyJSON[string]{})         // want "encoding map[K]int as JSON is not supported yet"
+	_, _ = json.Marshal(map[string]any{"a": 1})    // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal([]byte("a"))               // want "encoding []byte as JSON is not supported yet"
+	_, _ = json.Marshal(struct{ Plain }{})         // want "using JSON with a struct that has embedded fields is not supported yet"
+	_, _ = json.Marshal(struct {                   // want "the string option in JSON tags is not supported yet"
 		N int `json:",string"`
 	}{})
 	_, _ = json.Marshal(struct { // want "the omitzero option for a slice in JSON tags is not supported yet"
@@ -326,7 +340,7 @@ func encodes(v any) {
 	_ = json.Unmarshal(nil, &unknown)        // want "decoding JSON into any is not supported yet"
 	_ = json.Unmarshal(nil, &anyJSON{})      // want "decoding JSON into any is not supported yet"
 	_ = json.Unmarshal(nil, unknown)         // want "json.Unmarshal into something other than a pointer is not supported yet"
-	_ = json.Unmarshal(nil, &boxJSON[int]{}) // want "decoding JSON into a generic struct is not supported yet"
+	_ = json.Unmarshal(nil, &boxJSON[any]{}) // want "decoding JSON into any is not supported yet"
 	_ = json.Unmarshal(nil, &treeJSON{})     // want "using JSON with the recursive type treeJSON is not supported yet"
 	var bytes []byte
 	_ = json.Unmarshal(nil, &bytes) // want "decoding JSON into []byte is not supported yet"
@@ -601,4 +615,24 @@ func contextKeys(ctx context.Context, k any) {
 	_ = ctx.Value                  // want "using context.Context.Value without calling it is not supported yet"
 	_ = context.WithValue          // want "using context.WithValue without calling it is not supported yet"
 	contextOf[int](ctx)
+}
+
+type held[T any] struct{ V T }
+
+func copiesHeld[T any](v held[T]) held[T] {
+	w := v
+	w.V = v.V
+	return w
+}
+
+func comparesHeld[T comparable](a, b held[T]) bool { return a == b }
+
+type heldArray struct{ A [2]int }
+
+func holds() {
+	copiesHeld(held[int]{})
+	copiesHeld(held[Plain]{}) // want "copiesHeld keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	comparesHeld(held[int]{}, held[int]{})
+	comparesHeld(held[Plain]{}, held[Plain]{}) // want "comparesHeld compares values of type Plain, which is not supported yet"
+	_ = held[heldArray]{} == held[heldArray]{} // want "comparing arrays is not supported yet"
 }

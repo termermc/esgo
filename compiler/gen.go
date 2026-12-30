@@ -211,7 +211,12 @@ func (g *gen) exprFrom(e ir.Expr) js.Expr {
 	case *ir.Copy:
 		return g.copy(e.X, e.Type)
 	case *ir.Equal:
-		return js.Call{Fun: g.helper(e.Type, "equal"), Args: js.Args(g.expr(e.X), g.expr(e.Y))}
+		x, y := g.expr(e.X), g.expr(e.Y)
+		if !g.argsMatter(e.Of, true) || repeats(e.X) && repeats(e.Y) {
+			return g.equal(e.Of, x, y)
+		}
+		a, b := js.Ident{Name: "a"}, js.Ident{Name: "b"}
+		return js.Call{Fun: js.Arrow{Params: []js.Param{{Name: "a"}, {Name: "b"}}, Expr: g.equal(e.Of, a, b)}, Args: js.Args(x, y)}
 	case *ir.Box:
 		return js.Object{Props: []js.Prop{{Name: "v", Value: g.expr(e.X)}}}
 	case *ir.ToPtr:
@@ -389,8 +394,9 @@ func (p *program) hasCopiedFields(s *types.Struct) bool {
 }
 
 // usesCopyFunc reports whether to copy with a generated function.
-func (p *program) usesCopyFunc(ti *ir.TypeInfo, x ir.Expr) bool {
-	if ti.Sym == nil || ti.External {
+func (p *program) usesCopyFunc(t types.Type, x ir.Expr) bool {
+	ti := p.typeInfo(t)
+	if ti.Sym == nil || ti.External || p.argsMatter(t, false) {
 		return false
 	}
 	return ti.Emit || x != nil && !repeats(x) && p.hasCopiedFields(ti.Struct)
@@ -410,14 +416,16 @@ func (pr *pruner) markCopy(x ir.Expr, t types.Type) {
 	}
 	ti := pr.typeInfo(t)
 	ti.Copied = true
-	if pr.usesCopyFunc(ti, x) {
+	s := pr.structType(t)
+	if pr.usesCopyFunc(t, x) {
 		if ti.NeedCopy {
 			return
 		}
 		ti.NeedCopy = true
 		x = &ir.LocalRef{}
+		s = ti.Struct
 	}
-	for f := range ti.Struct.Fields() {
+	for f := range s.Fields() {
 		if f.Name() != "_" && pr.copied(f.Type()) {
 			pr.markCopy(x, f.Type())
 		}
@@ -435,25 +443,26 @@ func (g *gen) copy(x ir.Expr, t types.Type) js.Expr {
 		})}
 	}
 	ti := g.typeInfo(t)
-	if g.usesCopyFunc(ti, x) {
+	s := g.structType(t)
+	if g.usesCopyFunc(t, x) {
 		return js.Call{Fun: g.helper(ti, "copy"), Args: js.Args(g.expr(x))}
 	}
-	if !repeats(x) && g.hasCopiedFields(ti.Struct) {
-		return js.Call{Fun: js.Arrow{Params: []js.Param{{Name: "x"}}, Expr: g.copyFields(ti, &ir.LocalRef{Local: &ir.Local{Name: "x"}})}, Args: js.Args(g.expr(x))}
+	if !repeats(x) && (ti.Emit || g.hasCopiedFields(s)) {
+		return js.Call{Fun: js.Arrow{Params: []js.Param{{Name: "x"}}, Expr: g.copyFields(ti, s, &ir.LocalRef{Local: &ir.Local{Name: "x"}})}, Args: js.Args(g.expr(x))}
 	}
-	return g.copyFields(ti, x)
+	return g.copyFields(ti, s, x)
 }
 
-func (g *gen) copyFields(ti *ir.TypeInfo, x ir.Expr) js.Expr {
+func (g *gen) copyFields(ti *ir.TypeInfo, s *types.Struct, x ir.Expr) js.Expr {
 	if ti.Emit {
 		var fields []js.Expr
-		for f := range ti.Struct.Fields() {
+		for f := range s.Fields() {
 			fields = append(fields, g.copyField(f, x))
 		}
 		return g.construct(ti, fields, ir.Layout{})
 	}
 	o := js.Object{Props: []js.Prop{{Value: js.Spread{X: g.expr(x)}}}}
-	for f := range ti.Struct.Fields() {
+	for f := range s.Fields() {
 		if f.Name() != "_" && g.copied(f.Type()) {
 			o.Props = append(o.Props, js.Prop{Name: f.Name(), Value: g.copyField(f, x)})
 		}
@@ -474,17 +483,24 @@ func (g *gen) helper(ti *ir.TypeInfo, kind string) js.Expr {
 	return g.referTo(ti.Sym.Pkg, ti.Sym.Name+"_"+kind)
 }
 
-func (g *gen) equalFields(ti *ir.TypeInfo) js.Expr {
+func (g *gen) equal(t types.Type, a, b js.Expr) js.Expr {
+	if g.argsMatter(t, true) {
+		return g.equalFields(g.structType(t), a, b)
+	}
+	return js.Call{Fun: g.helper(g.typeInfo(t), "equal"), Args: js.Args(a, b)}
+}
+
+func (g *gen) equalFields(s *types.Struct, x, y js.Expr) js.Expr {
 	var out js.Expr
-	for f := range ti.Struct.Fields() {
+	for f := range s.Fields() {
 		if f.Name() == "_" {
 			continue
 		}
-		a, b := js.Expr(js.Member{X: js.Ident{Name: "a"}, Name: f.Name()}), js.Expr(js.Member{X: js.Ident{Name: "b"}, Name: f.Name()})
+		a, b := js.Expr(js.Member{X: x, Name: f.Name()}), js.Expr(js.Member{X: y, Name: f.Name()})
 		var eq js.Expr
 		switch {
 		case g.structType(f.Type()) != nil:
-			eq = js.Call{Fun: g.helper(g.typeInfo(f.Type()), "equal"), Args: js.Args(a, b)}
+			eq = g.equal(f.Type(), a, b)
 		case isInterface(f.Type()):
 			eq = js.Call{Fun: g.polyfill("equal"), Args: js.Args(a, b)}
 		default:

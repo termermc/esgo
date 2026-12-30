@@ -43,6 +43,10 @@ type lower struct {
 	noAwait, calleeAsync bool
 	rangeAssign          []func() // assignments for the start of the next loop
 	lastInline           ir.Stmt  // set when a call was inlined as a statement
+	// codecs holds the JSON codecs that are being created together, and needsMore is set if
+	// one of them turned out to need more about its type arguments.
+	codecs    map[*ir.Codec]bool
+	needsMore bool
 }
 
 // funcCtx is the function being lowered.
@@ -57,6 +61,7 @@ type funcCtx struct {
 	params  map[*types.Var]int
 	tparams []*types.TypeParam // of the outermost function
 	hidden  map[hiddenArg]*ir.Local
+	codec   bool // for the codec of a struct
 	defers  *deferCtx
 	state   *ir.Local // panic state, in a deferred function that recovers
 	jsArgs  *jsArgs
@@ -393,15 +398,11 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 		ctx.tparams = append(ctx.tparams, tp)
 	}
 	// Give every hidden argument that is known to be needed a parameter.
-	var hidden []*ir.Local
-	for _, h := range sortedHidden(facts.Hidden) {
-		local := &ir.Local{Name: ctx.tparams[h.param].Obj().Name() + "_" + h.label()}
-		ctx.hidden[h] = local
-		hidden = append(hidden, local)
-	}
+	hidden := ctx.addHidden()
 	l.fn = nil
 	f := l.function(ctx, d.Recv, d.Type, d.Body, hidden)
 	l.findKept(ctx)
+	l.findHeld(ctx, f)
 	if l.hasDirective(key, "readonly") {
 		if how, pos := breaksReadonly(facts); how != "" {
 			var at ast.Node = d
@@ -914,13 +915,32 @@ func (l *lower) awaitIf(x ir.Expr, async bool, n *ast.CallExpr) ir.Expr {
 	return &ir.Await{X: x}
 }
 
+// addHidden returns parameters for the hidden arguments that are known to be needed.
+func (ctx *funcCtx) addHidden() []*ir.Local {
+	var out []*ir.Local
+	for _, h := range sortedHidden(ctx.facts.Hidden) {
+		local := &ir.Local{Name: ctx.tparams[h.param].Obj().Name() + "_" + h.label()}
+		ctx.hidden[h] = local
+		out = append(out, local)
+	}
+	return out
+}
+
 // hiddenLocal returns the parameter for a hidden argument about tp.
 func (l *lower) hiddenLocal(tp *types.TypeParam, kind, method string) ir.Expr {
 	ctx := l.fn
 	for ctx != nil {
 		if i := slices.Index(ctx.tparams, tp); i >= 0 {
 			h := hiddenArg{i, kind, method}
-			l.set(ctx.facts.Hidden, h)
+			if kind == "zero" {
+				h = zeroArg(ctx.facts.Hidden, i)
+			}
+			if !ctx.codec {
+				l.set(ctx.facts.Hidden, h)
+			} else if !ctx.facts.Hidden[h] {
+				ctx.facts.Hidden[h] = true
+				l.needsMore = true
+			}
 			local := ctx.hidden[h]
 			if local == nil {
 				local = &ir.Local{Name: "$pending"}

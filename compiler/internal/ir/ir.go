@@ -170,6 +170,7 @@ type (
 	Equal struct {
 		X, Y Expr
 		Type *TypeInfo
+		Of   types.Type // with its type arguments
 	}
 	// Box creates the storage of a boxed variable.
 	Box struct{ X Expr }
@@ -213,6 +214,8 @@ type (
 		Type   *TypeInfo
 		Encode bool
 		V1     bool
+		// Fresh is set if a decoder is not always called with an old struct.
+		Fresh bool
 	}
 	// Dyn loads packages, and then calls F, a *Func that uses them. It is an error,
 	// or throws if Must is set.

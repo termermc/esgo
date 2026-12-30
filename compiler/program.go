@@ -6,7 +6,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"maps"
 	"slices"
 	"strings"
 
@@ -102,9 +101,30 @@ func (h hiddenArg) label() string {
 	return h.kind
 }
 
+// zeroArg returns the hidden argument that creates zero values of a type parameter. A JSON
+// decoder does that too, if it gets nothing, so a function that has one needs no other.
+func zeroArg(m map[hiddenArg]bool, param int) hiddenArg {
+	for _, kind := range []string{"json", "jsonv1"} {
+		if h := (hiddenArg{param, kind, ""}); m[h] {
+			return h
+		}
+	}
+	return hiddenArg{param, "zero", ""}
+}
+
+// sortedHidden returns the hidden arguments that callers pass.
 func sortedHidden(m map[hiddenArg]bool) []hiddenArg {
 	order := map[string]int{"zero": 0, "method": 1, "type": 2, "json": 3, "encode": 4, "boxed": 5, "jsonv1": 6, "encodev1": 7}
-	return slices.SortedFunc(maps.Keys(m), func(a, b hiddenArg) int {
+	return slices.SortedFunc(func(yield func(hiddenArg) bool) {
+		for h := range m {
+			if h.kind == "zero" && zeroArg(m, h.param) != h {
+				continue
+			}
+			if !yield(h) {
+				return
+			}
+		}
+	}, func(a, b hiddenArg) int {
 		if a.param != b.param {
 			return a.param - b.param
 		}

@@ -384,7 +384,7 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs [
 		case "type":
 			out = append(out, l.classArg(t, at))
 		case "json", "jsonv1":
-			out = append(out, l.decoder(t, h.kind == "jsonv1", at))
+			out = append(out, l.decoder(t, h.kind == "jsonv1", true, at))
 		case "encode", "encodev1":
 			out = append(out, l.encoder(t, h.kind == "encodev1", at))
 		case "method":
@@ -1830,34 +1830,37 @@ func (l *lower) unmarshal(call *ast.CallExpr, v1 bool) ir.Expr {
 	if x != nil {
 		l.checkWrite(x)
 	}
-	result := func(target, f ir.Expr) ir.Expr {
-		return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, f}}
+	result := func(f ir.Expr, target ...ir.Expr) ir.Expr {
+		return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: append([]ir.Expr{text, f}, target...)}
 	}
 	if l.structType(t) != nil {
 		if x != nil {
-			return result(l.expr(x), l.decoder(t, v1, call))
+			target := l.expr(x)
+			return result(l.decoder(t, v1, false, call), target)
 		}
-		return result(l.expr(call.Args[1]), l.decoder(t, v1, call))
+		target := l.expr(call.Args[1])
+		return result(l.decoder(t, v1, false, call), target)
 	}
 
 	root := &ir.Codec{V1: v1}
 	defer l.reportCodec(root, false, call)
 	p, v := &ir.Local{Name: "p"}, &ir.Local{Name: "v"}
 	ptr, value := &ir.LocalRef{Local: p}, &ir.LocalRef{Local: v}
-	target := ir.Expr(&ir.Null{})
+	var target []ir.Expr
+	params := []*ir.Local{v}
 	outer := l.out
 	l.out = nil
 	switch _, isArray := t.Underlying().(*types.Array); {
 	case x != nil && !isArray && l.repeatable(x):
-		p.Name = "_"
-		l.assignTo(x, l.decode(root, l.expr(x), value, t, call, true))
+		l.assignTo(x, l.decode(root, &oldValue{l.expr(x), false}, value, t, call))
 	default:
+		params = append(params, p)
 		if x != nil {
-			target = l.address(x)
+			target = append(target, l.address(x))
 		} else {
-			target = l.expr(call.Args[1])
+			target = append(target, l.expr(call.Args[1]))
 		}
-		decoded := l.decode(root, l.deref(ptr, t), value, t, call, true)
+		decoded := l.decode(root, &oldValue{l.deref(ptr, t), false}, value, t, call)
 		if l.anyPointer(t) {
 			l.emit(&ir.SetPtr{Ptr: ptr, X: decoded, Boxed: l.boxFlag(t)})
 		} else if isArray {
@@ -1868,5 +1871,5 @@ func (l *lower) unmarshal(call *ast.CallExpr, v1 bool) ir.Expr {
 	}
 	set := l.out
 	l.out = outer
-	return result(target, &ir.Func{Params: []*ir.Local{p, v}, Body: set, OneLine: true})
+	return result(&ir.Func{Params: params, Body: set, OneLine: true}, target...)
 }

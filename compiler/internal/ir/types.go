@@ -7,12 +7,17 @@ import (
 
 // Codec is a generated function that decodes or encodes a struct type as JSON.
 type Codec struct {
-	V1        bool // for encoding/json instead of encoding/json/v2
-	Decl      *Decl
+	V1   bool // for encoding/json instead of encoding/json/v2
+	Decl *Decl
+	// Fresh is the function of Decl for a decoder that also creates the struct, for callers
+	// that do not pass one.
+	Fresh     *Func
 	CreatedIn any // identifies what was being lowered when Decl was created
 	// Problems says why it cannot work, and Deps holds types whose codecs it uses.
 	Problems []string
 	Deps     []*TypeInfo
+	// Needs is what a generic struct must know about its type arguments.
+	Needs any
 	// Open holds the types that contain what is being lowered, apart from structs.
 	Open []types.Type
 }
