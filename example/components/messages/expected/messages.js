@@ -3,12 +3,8 @@ import { unmarshal } from "./polyfills.js"
 
 function Message_fromJSON(m, v) {
 	v ??= {}
-	if (v.count != null) {
-		m.Count = v.count
-	}
-	if (v.message != null) {
-		m.Text = v.message
-	}
+	m.Count = v.count ?? m.Count
+	m.Text = v.message ?? m.Text
 	return m
 }
 

@@ -3,7 +3,8 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"log"
@@ -54,7 +55,7 @@ func (s *store) change(w http.ResponseWriter, r *http.Request) {
 	s.removed[id] = r.Method == http.MethodDelete
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.props())
+	json.MarshalWrite(w, s.props())
 }
 
 func (s *store) page(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +65,7 @@ func (s *store) page(w http.ResponseWriter, r *http.Request) {
 		Messages: messages.Props{URL: "/messages"},
 		Search:   search.Props{InitialQuery: "new", States: []string{"New Jersey", "New York", "North Dakota", "South Dakota"}},
 	}
-	data, err := json.Marshal(props) // escapes <, so it is safe in a script element
+	data, err := json.Marshal(props, jsontext.EscapeForHTML(true)) // safe in a script element
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

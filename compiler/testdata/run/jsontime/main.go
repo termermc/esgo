@@ -2,7 +2,7 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"time"
 )
 
@@ -15,7 +15,6 @@ type Post struct {
 	Views   []time.Time          `json:"views"`
 	ByName  map[string]time.Time `json:"byName"`
 	Pair    [2]time.Time         `json:"pair"`
-	Took    time.Duration        `json:"took"`
 }
 
 func decode[T any](text string) (T, error) {
@@ -36,11 +35,11 @@ func encode[T any](v T) string {
 
 func main() {
 	const text = `{"created":"2026-12-30T16:08:10.123-05:00","edited":"2026-12-30T21:08:10Z","views":["1969-12-31T23:59:59.5Z"],
-		"byName":{"a":"0001-01-01T00:00:00Z"},"pair":["2000-02-29T00:00:00+05:30"],"took":1500000000}`
+		"byName":{"a":"0001-01-01T00:00:00Z"},"pair":["2000-02-29T00:00:00+05:30","0001-01-01T00:00:00Z"]}`
 	var p Post
 	println(json.Unmarshal([]byte(text), &p) == nil)
 	println(p.Created.UnixMilli(), p.Edited.Unix(), p.Deleted.IsZero(), len(p.Views), p.Views[0].UnixMilli())
-	println(p.ByName["a"].IsZero(), p.Pair[0].Unix(), p.Pair[1].IsZero(), p.Took == 1500*time.Millisecond)
+	println(p.ByName["a"].IsZero(), p.Pair[0].Unix(), p.Pair[1].IsZero())
 
 	// Both sides must read what the other writes.
 	var back Post
@@ -54,7 +53,7 @@ func main() {
 	}{})
 	println(string(omitted))
 
-	println(json.Unmarshal([]byte(`{"created":null,"edited":null}`), &p) == nil, p.Created.IsZero(), p.Edited == nil)
+	println(json.Unmarshal([]byte(`{"edited":null}`), &p) == nil, p.Edited == nil)
 
 	t := p.Created
 	before := t

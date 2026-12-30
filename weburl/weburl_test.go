@@ -1,7 +1,8 @@
 package weburl_test
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,10 +11,13 @@ import (
 	"pkg.termer.net/esgo/weburl"
 )
 
+// invalid allows half characters, which some cases have.
+var invalid = jsontext.AllowInvalidUTF8(true)
+
 func read(t *testing.T, name string, v any) {
 	data, err := os.ReadFile("testdata/wpt/" + name)
 	if err == nil {
-		err = json.Unmarshal(data, v)
+		err = json.Unmarshal(data, v, invalid)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -35,12 +39,12 @@ var setters = map[string]func(weburl.URL, string){
 }
 
 func TestParse(t *testing.T) {
-	var cases []json.RawMessage
+	var cases []jsontext.Value
 	read(t, "urltestdata.json", &cases)
 	n := 0
 	for _, raw := range cases {
 		var c map[string]any
-		if json.Unmarshal(raw, &c) != nil {
+		if json.Unmarshal(raw, &c, invalid) != nil {
 			continue // a comment
 		}
 		n++
@@ -71,15 +75,15 @@ func TestParse(t *testing.T) {
 }
 
 func TestSetters(t *testing.T) {
-	var cases map[string]json.RawMessage
+	var cases map[string]jsontext.Value
 	read(t, "setters_tests.json", &cases)
 	for name, set := range setters {
 		var list []struct {
-			Href     string
-			Value    string `json:"new_value"`
-			Expected map[string]string
+			Href     string            `json:"href"`
+			Value    string            `json:"new_value"`
+			Expected map[string]string `json:"expected"`
 		}
-		if err := json.Unmarshal(cases[name], &list); err != nil || len(list) == 0 {
+		if err := json.Unmarshal(cases[name], &list, invalid); err != nil || len(list) == 0 {
 			t.Fatal(name, len(list), err)
 		}
 		for _, c := range list {

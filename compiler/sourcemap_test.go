@@ -1,7 +1,7 @@
 package compiler
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,11 +152,11 @@ func TestSourceMaps(t *testing.T) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			for _, dev := range []bool{false, true} {
-				plain, err := Compile(Config{Development: dev}, "./"+dir)
+				plain, err := Compile(Config{Development: dev, JSONv1: true}, "./"+dir)
 				if err != nil {
 					t.Fatal(err)
 				}
-				res, err := Compile(Config{Development: dev, SourceMaps: true}, "./"+dir)
+				res, err := Compile(Config{Development: dev, SourceMaps: true, JSONv1: true}, "./"+dir)
 				if err != nil {
 					t.Fatal(err)
 				}

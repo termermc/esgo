@@ -60,7 +60,7 @@ var variants = map[string][]string{
 		"package a\n\nfunc Ptr[T any](v T) *T { return &v }\n\ntype alt struct{ X int }\n\nfunc (a *alt) Show() string { return \"alt\" }\n\nvar Alt any = &alt{}\n",
 	},
 	"b/b.go": {
-		"package b\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/x/a\"\n)\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box {\n\tvar b Box\n\tif err := json.Unmarshal([]byte(s), &b); err != nil {\n\t\treturn Box{}\n\t}\n\treturn b\n}\n\nfunc (b Box) Both() int { return a.Touch(&global) + b.P.X }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
+		"package b\n\nimport (\n\t\"encoding/json/v2\"\n\n\t\"example.com/x/a\"\n)\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box {\n\tvar b Box\n\tif err := json.Unmarshal([]byte(s), &b); err != nil {\n\t\treturn Box{}\n\t}\n\treturn b\n}\n\nfunc (b Box) Both() int { return a.Touch(&global) + b.P.X }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
 		"package b\n\nimport \"example.com/x/a\"\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box { return Box{Name: s} }\n\nfunc (b Box) Both() int { n := a.Touch(&global); return n + b.P.X + a.Size }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
 		"package b\n\nimport \"example.com/x/a\"\n\ntype Box struct {\n\tP    a.P\n\tName string\n}\n\nfunc Decode(s string) Box {\n\ttype Local struct{ a.P }\n\tvar v any = Local{}\n\t_ = v\n\treturn Box{Name: s}\n}\n\nfunc (b *Box) Both() int { b.P.X = a.Double(b.P.X); return b.P.X }\n\nvar global = a.P{X: 1}\n\nfunc Global() *a.P { return &global }\n",
 	},
@@ -68,7 +68,7 @@ var variants = map[string][]string{
 		// This uses a without importing it.
 		"package c\n\nimport \"example.com/x/b\"\n\nfunc Run(x b.Box) int {\n\tn := x.Both()\n\tcopied := x.P\n\tcopied.X = 7\n\tp := b.Global()\n\tn += p.Show()\n\treturn n + copied.X + x.P.X\n}\n",
 		"package c\n\nimport \"example.com/x/b\"\n\nfunc Run(x b.Box) int {\n\t*b.Global() = x.P\n\treturn b.Decode(`{\"P\":{\"X\":3}}`).P.X + x.P.X\n}\n",
-		"package c\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/x/b\"\n)\n\nfunc Run(x b.Box) int {\n\tdata, _ := json.Marshal([]b.Box{x})\n\tprintln(string(data))\n\treturn x.P.X\n}\n",
+		"package c\n\nimport (\n\t\"encoding/json/v2\"\n\n\t\"example.com/x/b\"\n)\n\nfunc Run(x b.Box) int {\n\tdata, _ := json.Marshal([]b.Box{x})\n\tprintln(string(data))\n\treturn x.P.X\n}\n",
 	},
 	"main.go": {
 		"package main\n\nimport (\n\t\"example.com/x/a\"\n\t\"example.com/x/b\"\n\t\"example.com/x/c\"\n)\n\nfunc use(p a.P, s a.Shower) int { n := s.Show(); return n + p.X }\n\nfunc main() {\n\tbox := b.Decode(`{\"P\":{\"X\":4}}`)\n\tprintln(c.Run(box), a.Double(a.Size), a.Last([]int{box.P.X}))\n\tprintln(use(box.P, box.P))\n\tlist := []a.P{{X: 1}}\n\tlist[0] = a.P{X: 2}\n\tp := a.Ptr(list[0])\n\tp.X++\n\tprintln(list[0].X, p.X, *a.Ptr(3))\n}\n",

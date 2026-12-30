@@ -1,7 +1,8 @@
 package example
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,7 +29,7 @@ func TestBrowser(t *testing.T) {
 	counterProps := counter.Props{InitialCount: 5, Label: "<Likes> & \"more\""}
 	messagesProps := messages.Props{URL: "/messages"}
 	searchProps := search.Props{InitialQuery: "new", States: []string{"New York", "North Dakota", "South Dakota", "Newfoundland"}}
-	props, err := json.Marshal(map[string]any{"Cart": cartProps, "Counter": counterProps, "Messages": messagesProps, "Search": searchProps})
+	props, err := json.Marshal(map[string]any{"Cart": cartProps, "Counter": counterProps, "Messages": messagesProps, "Search": searchProps}, jsontext.EscapeForHTML(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ setTimeout = (f, ms) => wait(f, ms / 20)
 				if removed {
 					current = cart.Props{Items: []cart.Item{kind}}
 				}
-				json.NewEncoder(w).Encode(current)
+				json.MarshalWrite(w, current)
 			}
 			mux.HandleFunc("DELETE /cart/1", func(w http.ResponseWriter, r *http.Request) {
 				removed = true

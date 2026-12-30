@@ -23,7 +23,7 @@ func TestDecls(t *testing.T) {
 			t.Parallel()
 			var exprs strings.Builder
 			for _, dev := range []bool{false, true} {
-				res, err := Compile(Config{Development: dev}, "./"+dir)
+				res, err := Compile(Config{JSONv1: true, Development: dev}, "./"+dir)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -203,7 +203,7 @@ func TestOutput(t *testing.T) {
 		}
 		return res
 	}
-	check("map[a.js:1 b.js:1 c.js:1 encoding/json.js:1 main.js:1 polyfills.js:1]")
+	check("map[a.js:1 b.js:1 c.js:1 encoding/json/v2.js:1 main.js:1 polyfills.js:1]")
 	check("map[]")
 	p.write("c/c.go", strings.Replace(variants["c/c.go"][0], "copied.X = 7", "copied.X = 8", 1))
 	check("map[c.js:1]")

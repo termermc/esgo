@@ -212,6 +212,7 @@ type (
 	JSON struct {
 		Type   *TypeInfo
 		Encode bool
+		V1     bool
 	}
 	// Dyn loads packages, and then calls F, a *Func that uses them. It is an error,
 	// or throws if Must is set.

@@ -3,7 +3,7 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"syscall/js"
 
 	"pkg.termer.net/esgo/example/dom"

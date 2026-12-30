@@ -1,6 +1,6 @@
 package main
 
-import "encoding/json"
+import "encoding/json/v2"
 
 // This file is before the one that declares the type.
 func init() {

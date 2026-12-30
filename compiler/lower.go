@@ -126,7 +126,7 @@ func (p *program) lowerPackage(s *source, codecs []*ir.JSON) (*loweredPkg, error
 			l.fn = &funcCtx{name: "codec", facts: &funcFacts{Hidden: map[hiddenArg]bool{}}}
 			for _, n := range codecs {
 				if !n.Type.Stale && n.Type.Struct != nil {
-					l.structCodec(n.Type.Named, n.Encode, nil)
+					l.codec(&ir.Codec{V1: n.V1}, n.Type.Named, n.Encode, nil)
 				}
 			}
 			l.pkg.findRefs()
@@ -167,6 +167,13 @@ func (l *lower) lowerFiles() {
 			}
 		}
 		l.lines[l.fset.File(f.Pos())] = covered
+		if !l.cfg.JSONv1 {
+			for _, spec := range f.Imports {
+				if spec.Path.Value == `"encoding/json"` {
+					l.errorf(spec, "encoding/json is not enabled; use encoding/json/v2, or enable it with -jsonv1 or Config.JSONv1")
+				}
+			}
+		}
 		l.checkMapKeys(f)
 	}
 

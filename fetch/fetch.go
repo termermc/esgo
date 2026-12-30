@@ -17,7 +17,7 @@ package fetch
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"strconv"
 )
 

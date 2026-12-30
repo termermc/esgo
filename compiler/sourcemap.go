@@ -1,7 +1,8 @@
 package compiler
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"go/ast"
 	"go/token"
 	"path"
@@ -163,13 +164,11 @@ type sourceMapFile struct {
 }
 
 func (m *sourceMapFile) encode() string {
-	var text strings.Builder
-	enc := json.NewEncoder(&text)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(m); err != nil {
+	text, err := json.Marshal(m, jsontext.AllowInvalidUTF8(true))
+	if err != nil {
 		panic(err) // it only holds strings
 	}
-	return text.String()
+	return string(text) + "\n"
 }
 
 // cutSourceMap returns a source map for some lines of a file, starting at col.

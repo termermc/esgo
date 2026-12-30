@@ -33,7 +33,7 @@ func TestBundleRun(t *testing.T) {
 				t.Fatalf("native: %v\n%s", err, want)
 			}
 			for _, dev := range []bool{false, true} {
-				res, err := Compile(Config{Development: dev, Bundle: true, SourceMaps: true}, "./"+dir)
+				res, err := Compile(Config{JSONv1: true, Development: dev, Bundle: true, SourceMaps: true}, "./"+dir)
 				if err != nil {
 					t.Fatal(err)
 				}

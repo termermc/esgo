@@ -5,18 +5,10 @@ const restoring = "restoring"
 
 function Item_fromJSON(m, v) {
 	v ??= {}
-	if (v.ID != null) {
-		m.ID = v.ID
-	}
-	if (v.Title != null) {
-		m.Title = v.Title
-	}
-	if (v.Cents != null) {
-		m.Cents = v.Cents
-	}
-	if (v.Quantity != null) {
-		m.Quantity = v.Quantity
-	}
+	m.ID = v.ID ?? m.ID
+	m.Title = v.Title ?? m.Title
+	m.Cents = v.Cents ?? m.Cents
+	m.Quantity = v.Quantity ?? m.Quantity
 	return m
 }
 

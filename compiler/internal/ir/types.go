@@ -7,6 +7,7 @@ import (
 
 // Codec is a generated function that decodes or encodes a struct type as JSON.
 type Codec struct {
+	V1        bool // for encoding/json instead of encoding/json/v2
 	Decl      *Decl
 	CreatedIn any // identifies what was being lowered when Decl was created
 	// Problems says why it cannot work, and Deps holds types whose codecs it uses.
@@ -38,6 +39,8 @@ type TypeInfo struct {
 	Forwarders []*Forwarder
 	Decoder    Codec
 	Encoder    Codec
+	DecoderV1  Codec
+	EncoderV1  Codec
 	Stale      bool   // the package that declares it is being lowered again
 	Shape      string // its fields
 
@@ -48,12 +51,19 @@ type TypeInfo struct {
 	NeedEq   bool
 }
 
-// Codecs returns the type's JSON decoder and encoder.
-func (ti *TypeInfo) Codecs() []*Codec { return []*Codec{&ti.Decoder, &ti.Encoder} }
+// Codecs returns the type's JSON decoders and encoders.
+func (ti *TypeInfo) Codecs() []*Codec {
+	return []*Codec{&ti.Decoder, &ti.Encoder, &ti.DecoderV1, &ti.EncoderV1}
+}
 
 // Codec returns the codec that the node refers to.
 func (n *JSON) Codec() *Codec {
-	if n.Encode {
+	switch {
+	case n.V1 && n.Encode:
+		return &n.Type.EncoderV1
+	case n.V1:
+		return &n.Type.DecoderV1
+	case n.Encode:
 		return &n.Type.Encoder
 	}
 	return &n.Type.Decoder

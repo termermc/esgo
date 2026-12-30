@@ -22,6 +22,9 @@ type Config struct {
 	Env []string
 	// Tags holds extra build tags. js and esgo are always set.
 	Tags []string
+	// JSONv1 allows encoding/json. It is an error otherwise, since encoding/json/v2 is smaller
+	// and closer to JavaScript, and using both adds code for each to the output.
+	JSONv1 bool
 	// Development adds runtime checks, and keeps code that is not used. The modules also
 	// have a form that tools can rely on to change a program while it runs:
 	//

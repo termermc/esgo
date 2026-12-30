@@ -52,7 +52,7 @@ func TestRun(t *testing.T) {
 				t.Fatalf("native: %v\n%s", err, want)
 			}
 			for _, dev := range []bool{false, true} {
-				res, err := Compile(Config{Development: dev}, "./"+dir)
+				res, err := Compile(Config{Development: dev, JSONv1: strings.HasSuffix(name, "v1")}, "./"+dir)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -266,5 +266,14 @@ returned %[1]t
 		if literal := `{ method: "GET", "a-b": true, in: { x: [1, { y: 2 }] } }`; !strings.Contains(main, literal) {
 			t.Errorf("development %t: no object literal in\n%s", dev, main)
 		}
+	}
+}
+
+// TestJSONv1 checks that encoding/json is an error unless it is allowed.
+func TestJSONv1(t *testing.T) {
+	_, err := Compile(Config{}, "./testdata/run/marshalv1")
+	var errs Errors
+	if !errors.As(err, &errs) || len(errs) != 1 || !strings.Contains(errs[0].Message, "encoding/json is not enabled; use encoding/json/v2") {
+		t.Errorf("got %v", err)
 	}
 }

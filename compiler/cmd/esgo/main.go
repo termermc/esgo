@@ -2,7 +2,8 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ func main() {
 	watch := flag.Bool("watch", false, "keep running, and compile again when the source code changes")
 	maps := flag.Bool("sourcemap", false, "write source maps, which development builds do unless this is false")
 	bundle := flag.Bool("bundle", false, "write few, small files with hashes in their names, and a manifest.json that says which to load")
+	v1 := flag.Bool("jsonv1", false, "allow encoding/json, and not only encoding/json/v2")
 	external := map[string]string{}
 	flag.Func("external", "import a package from a URL instead of compiling it, as `package=url`", func(s string) error {
 		pkg, url, ok := strings.Cut(s, "=")
@@ -43,7 +45,7 @@ func main() {
 	if !setMaps {
 		*maps = *dev
 	}
-	cfg := compiler.Config{Development: *dev, SourceMaps: *maps, Bundle: *bundle, External: external}
+	cfg := compiler.Config{Development: *dev, SourceMaps: *maps, Bundle: *bundle, External: external, JSONv1: *v1}
 	if *tags != "" {
 		cfg.Tags = strings.Split(*tags, ",")
 	}
@@ -162,6 +164,6 @@ func manifest(res *compiler.Result) (string, error) {
 		visit(f)
 		out[f.Package] = c
 	}
-	text, err := json.MarshalIndent(out, "", "  ")
+	text, err := json.Marshal(out, json.Deterministic(true), jsontext.WithIndent("  "))
 	return string(text) + "\n", err
 }

@@ -91,7 +91,7 @@ func TestDynamicNeeds(t *testing.T) {
 			t.Parallel()
 			std := ""
 			if strings.Contains(test.body, "json.") {
-				std = "\t\"encoding/json\"\n"
+				std = "\t\"encoding/json/v2\"\n"
 			}
 			if strings.Contains(test.body, "meta.") {
 				std += "\t\"pkg.termer.net/esgo/meta\"\n"

@@ -93,7 +93,7 @@ func main() {
 	n := 0
 	for i := range 3 {
 		g.Go(func() error {
-			time.Sleep(time.Duration(i) * 3 * time.Millisecond)
+			time.Sleep(time.Duration(i) * 100 * time.Millisecond)
 			n++
 			if i > 0 {
 				return errors.New([]string{"zero", "one", "two"}[i])

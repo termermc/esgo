@@ -230,7 +230,7 @@ func (g *gen) collect() *moduleParts {
 	}
 	var liveTypes []*ir.TypeInfo
 	for _, ti := range g.pkg.types {
-		if ti.Emit || ti.NeedCopy || ti.NeedEq || pr.live[&ti.Decoder] || pr.live[&ti.Encoder] {
+		if ti.Emit || ti.NeedCopy || ti.NeedEq || slices.ContainsFunc(ti.Codecs(), func(c *ir.Codec) bool { return pr.live[c] }) {
 			liveTypes = append(liveTypes, ti)
 		}
 	}

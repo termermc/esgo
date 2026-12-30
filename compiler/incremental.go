@@ -533,8 +533,8 @@ func (c *Compiler) lower(u *unit) error {
 			if ti.Sym != nil && ti.Sym.Pkg == u.path {
 				old[k] = ti
 				ti.Stale = true
-				for _, encode := range []bool{false, true} {
-					if n := (&ir.JSON{Type: ti, Encode: encode}); n.Codec().Decl != nil {
+				for i := range 4 {
+					if n := (&ir.JSON{Type: ti, Encode: i%2 == 1, V1: i > 1}); n.Codec().Decl != nil {
 						codecs = append(codecs, n)
 					}
 				}

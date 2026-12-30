@@ -225,8 +225,11 @@ func (g *gen) typeState(ti *ir.TypeInfo) string {
 	}
 	var b strings.Builder
 	b.WriteString(ti.Shape)
-	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.Copied, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External, g.pruner.live[&ti.Decoder], g.pruner.live[&ti.Encoder]} {
+	for _, flag := range []bool{ti.Emit, ti.NeedCopy, ti.Copied, ti.NeedEq, ti.Typed, ti.Ref, ti.PtrForm, ti.External} {
 		b.WriteByte(bit(flag))
+	}
+	for _, c := range ti.Codecs() {
+		b.WriteByte(bit(g.pruner.live[c]))
 	}
 	for _, f := range ti.Forwarders {
 		b.WriteByte(bit(f.Keep))

@@ -2,7 +2,7 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 )
 
@@ -90,7 +90,7 @@ func decodeField[T any](text string) (int, error) {
 }
 
 func changesParam(p Point, a [2]int, list []string) (Point, [2]int, []string) {
-	println(ok(json.Unmarshal([]byte(`{"X":100}`), &p)), ok(json.Unmarshal([]byte(`[100]`), &a)), ok(json.Unmarshal([]byte(`["changed"]`), &list)))
+	println(ok(json.Unmarshal([]byte(`{"X":100}`), &p)), ok(json.Unmarshal([]byte(`[100, 200]`), &a)), ok(json.Unmarshal([]byte(`["changed"]`), &list)))
 	return p, a, list
 }
 
@@ -110,7 +110,7 @@ func values() {
 	var id ID
 	println(ok(json.Unmarshal([]byte(`"text"`), &s)), ok(json.Unmarshal([]byte(`3`), &n)), ok(json.Unmarshal([]byte(`1.5`), &f)), ok(json.Unmarshal([]byte(`true`), &b)), ok(json.Unmarshal([]byte(`7`), &id)))
 	println(s, n, f, b, id)
-	println(ok(json.Unmarshal([]byte(`null`), &s)), s, ok(json.Unmarshal([]byte(`nul`), &s)), s)
+	println(ok(json.Unmarshal([]byte(`nul`), &s)), s)
 
 	var names Names
 	var points []Point
@@ -135,14 +135,16 @@ func values() {
 	m := map[string]int{"a": 1, "b": 2}
 	same := m
 	println(ok(json.Unmarshal([]byte(`{"b":3,"__proto__":4}`), &m)), len(m), m["a"], m["b"], m["__proto__"], len(same))
+	merged := map[string]Point{"b": {3, 4}}
+	println(ok(json.Unmarshal([]byte(`{"a":{"X":5},"c":{"Y":6}}`), &merged)), len(merged), merged["a"].X, merged["b"].X, merged["c"].Y)
 	var byID map[ID]*Point
 	println(ok(json.Unmarshal([]byte(`{"3":{"X":1},"-4":null}`), &byID)), len(byID), byID[3].X, byID[-4] == nil)
 	println(ok(json.Unmarshal([]byte(`null`), &byID)), byID == nil)
 
 	arr := [3]int{7, 8, 9}
 	at := &arr
-	println(ok(json.Unmarshal([]byte(`[1,2]`), &arr)), arr[0], arr[1], arr[2], at[0])
-	println(ok(json.Unmarshal([]byte(`[4,5,6,7]`), at)), arr[0], arr[2], ok(json.Unmarshal([]byte(`null`), &arr)), arr[0])
+	println(ok(json.Unmarshal([]byte(`[1,2,0]`), &arr)), arr[0], arr[1], arr[2], at[0])
+	println(ok(json.Unmarshal([]byte(`[4,5,6]`), at)), arr[0], arr[2])
 
 	var anon struct {
 		A int
@@ -153,7 +155,7 @@ func values() {
 
 func structs() {
 	text := `{"a-name":"n","At":{"X":1},"Next":{"a-name":"next"},"Tags":["t"],"List":[null,{"a-name":"l"}],"Grid":[null,[1]],
-		"Count":0,"Counts":{"c":1},"ByID":{"2":{"Y":3}},"Pair":[1],"Points":[null,{"X":5}],"Shared":{"N":1},
+		"Count":0,"Counts":{"c":1},"ByID":{"2":{"Y":3}},"Pair":[1,0],"Points":[{},{"X":5}],"Shared":{"N":1},
 		"Inner":{"A":1,"B":{"X":2}},"Ptrs":[1,null],"Deep":{"a":{"b":[{"X":9}],"c":null}}}`
 	var i Item
 	println(ok(json.Unmarshal([]byte(text), &i)))
@@ -165,9 +167,8 @@ func structs() {
 	next, at := i.Next, &i.At
 	println(ok(json.Unmarshal([]byte(`{"At":{"Y":2},"Next":{"Tags":["x"]},"Counts":{"d":2},"Inner":{"B":{"Y":3}},"Pair":[5,6],"Tags":["1","2"]}`), &i)))
 	println(i.At.X, i.At.Y, at.Y, i.Next.Name, len(next.Tags), len(i.Counts), i.Inner.A, i.Inner.B.X, i.Inner.B.Y, i.Pair[1], len(i.Tags))
-	println(ok(json.Unmarshal([]byte(`{"a-name":null,"At":null,"Next":null,"Tags":null,"Count":null,"Counts":null,"Pair":null}`), &i)))
+	println(ok(json.Unmarshal([]byte(`{"Next":null,"Tags":null,"Count":null,"Counts":null}`), &i)))
 	println(i.Name, i.At.X, i.Next == nil, len(i.Tags), i.Count == nil, i.Counts == nil, i.Pair[1], len(i.List))
-	println(ok(json.Unmarshal([]byte(`null`), &i)), i.Name)
 
 	// Copies are independent.
 	a := Item{Name: "a", At: Point{1, 2}}
@@ -177,9 +178,9 @@ func structs() {
 	p2, arr2, list2 := changesParam(p, arr, list)
 	println(p.X, arr[0], p2.X, p2.Y, arr2[0], arr2[1], list2[0])
 	arr3 := arr
-	println(ok(json.Unmarshal([]byte(`[8]`), &arr3)), arr[0], arr3[0])
+	println(ok(json.Unmarshal([]byte(`[8,2]`), &arr3)), arr[0], arr3[0])
 	kept, _ := decodeOver(`["new"]`, list)
-	n, err := decodeOver(`null`, 5)
+	n, err := decodeOver(`6`, 5)
 	println(kept[0], n, err == nil)
 }
 
@@ -233,7 +234,7 @@ func generic() {
 
 	for n := range 4 {
 		p, err := early[Point](`{"X":2}`, n)
-		a, _ := early[[2]int](`[3]`, n)
+		a, _ := early[[2]int](`[3,0]`, n)
 		p.Y++
 		a[1]++
 		println(p.X, p.Y, a[0], a[1], err == nil)

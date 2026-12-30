@@ -457,13 +457,18 @@ func Split(s, sep string) []string {
 - Simple calls of `strings` functions become JavaScript methods, such as `s.split(",")` and `s.replaceAll("a", "b")`. This needs constant arguments, since an empty separator splits half characters in JavaScript, and `$` has a special meaning in replacements. Other calls use a function.
 - A loop over `strings.SplitSeq`, `strings.Lines`, `slices.Chunk`, and similar iterators creates a whole array first, and becomes `for…of`.
 - `strings.Reader`, `strings.Replacer`, `strings.Title`, and the functions for `unicode.SpecialCase` are not supported.
-- `json.Unmarshal` decodes into every type that `json.Marshal` accepts, also in generic functions. The compiler generates a decoder for each struct type, and passes one to generic functions as a hidden argument. Differences from Go:
-  - It does not check that JSON values have the right type, and `null` in a list or map of strings, numbers, booleans, or times does not become the zero value. Go encodes neither if both sides have the same types.
-  - It matches field names by exact case.
+- `encoding/json/v2` has `Marshal` and `Unmarshal`, without options. `encoding/json` is an error unless `Config.JSONv1` or `-jsonv1` allows it. Its rules need more code, and a program that uses both has encoders and decoders for each.
+- `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
+- `json.Unmarshal` decodes into every type that `json.Marshal` accepts. The compiler generates a decoder for each struct type, and passes one to generic functions as a hidden argument.
+- What Go only reports while the program runs is a compile error if it depends on the type: a `time.Duration`, which has no format in v2, a struct without exported fields, mistakes in tags, and two fields with the same name.
+- Differences of `Unmarshal` from Go:
+  - It does not check that JSON values have the right type, that arrays have the right length, or that names are unique.
+  - `null` only sets pointers, slices, and maps to nil. Other values stay as they are, and in a list or map they do not become the zero value. Go never writes `null` for these types.
+  - Values that are already in a map are replaced, and not merged.
   - A slice is always a new one. Go writes to the old array if it is large enough, which also changes other slices of it. Pointers to anything but structs are also new.
-- `json.Marshal` accepts any value whose type is known, including in generic functions. The compiler generates an encoder for each struct type that it needs. The output is the same as Go's, except that a nil slice becomes `[]`, and map keys are not sorted. Interfaces such as `any` are an error, because the types they can hold are not known. A failed encoding, such as of NaN or a value that contains itself, returns an error.
+- `encoding/json` has the same limits, except that arrays of another length work. It also matches names by exact case, writes a nil slice as `[]`, and does not sort the keys of maps.
 - A `time.Time` is read with `Date.parse` and written with `toISOString`, so it needs no code of its own. Digits after the milliseconds are lost, and the result is always in UTC with three decimals, such as `2026-12-30T21:08:10.500Z`. Go reads that, but writes the zone and up to nine decimals itself. So a time that a browser sends back can be a different moment than the one in a database.
-- Neither supports `MarshalJSON` and similar methods, embedded fields, generic structs, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
+- JSON does not support `MarshalJSON` and similar methods, the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, embedded fields, generic structs, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
 - `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
 - `errors.AsType` works for every type that can be checked for. In a generic function that calls it with its own type parameter, that parameter must be a pointer to a struct.
 - `errors.As(err, &nf)` works for every type that can be checked for. The compiler passes two functions instead of the target, so that `nf` stays a normal variable: `errors.As(err, (e) => e instanceof notFound, (e) => { nf = e })`.
@@ -481,7 +486,7 @@ func Split(s, sep string) []string {
   - `Since` and `Until` use the system clock, so they are wrong if it is changed in between. Go's use a separate clock for this.
   - Formatting, parsing, and dates are not supported yet, and neither are time zones. See [Time zones](#time-zones).
 
-Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `errors`, `iter`, `maps`, `math`, `slices`, `strconv`, `strings`, `sync`, `sync/atomic`, `time`, `unicode/utf8`.
+Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `encoding/json/v2`, `errors`, `iter`, `maps`, `math`, `slices`, `strconv`, `strings`, `sync`, `sync/atomic`, `time`, `unicode/utf8`.
 
 **Proposed.** JavaScript has one thread, so `sync.Pool`, `sync.Once`, and `sync/atomic` are plain values with the same methods.
 

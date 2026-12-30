@@ -2,7 +2,7 @@
 package messages
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"strconv"
 
 	"pkg.termer.net/esgo/example/dom"

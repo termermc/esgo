@@ -3,7 +3,7 @@ package errors
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -277,6 +277,24 @@ type anyJSON struct{ V any }
 
 type treeJSON []treeJSON
 
+type rawJSON struct{ N int }
+
+func (rawJSON) MarshalJSON() ([]byte, error)  { return nil, nil }
+func (*rawJSON) UnmarshalJSON(b []byte) error { return nil }
+
+func jsonV2() {
+	_, _ = json.Marshal(time.Second)       // want "using JSON with time.Duration, which has no format in encoding/json/v2 (use a number or a string) is not supported yet"
+	_, _ = json.Marshal([2]byte{})         // want "encoding [2]byte as JSON is not supported yet"
+	_, _ = json.Marshal(noJSON{})          // want "using JSON with a struct that has no exported fields is not supported yet"
+	_, _ = json.Marshal(1, nil)            // want "json.Marshal with options is not supported yet"
+	_ = json.Unmarshal(nil, new(int), nil) // want "json.Unmarshal with options, or with the results of another call is not supported yet"
+	_, _ = json.Marshal(struct {           // want "the option case:ignore in JSON tags is not supported yet"
+		N int `json:",case:ignore"`
+	}{})
+}
+
+type noJSON struct{ n int }
+
 func unmarshals[T any]() {
 	var list []T
 	_ = json.Unmarshal(nil, &list)
@@ -302,7 +320,7 @@ func encodes(v any) {
 		S []int `json:",omitzero"`
 	}{})
 	_, _ = json.Marshal(struct{ F func() }{}) // want "encoding func() as JSON is not supported yet"
-	_, _ = json.Marshal(json.RawMessage(nil)) // want "encoding JSON with MarshalJSON is not supported yet"
+	_, _ = json.Marshal(rawJSON{})            // want "encoding JSON with MarshalJSON is not supported yet"
 	_, _ = json.Marshal(treeJSON{})           // want "using JSON with the recursive type treeJSON is not supported yet"
 	var unknown any
 	_ = json.Unmarshal(nil, &unknown)        // want "decoding JSON into any is not supported yet"
@@ -312,7 +330,7 @@ func encodes(v any) {
 	_ = json.Unmarshal(nil, &treeJSON{})     // want "using JSON with the recursive type treeJSON is not supported yet"
 	var bytes []byte
 	_ = json.Unmarshal(nil, &bytes) // want "decoding JSON into []byte is not supported yet"
-	var raw []json.RawMessage
+	var raw []rawJSON
 	_ = json.Unmarshal(nil, &raw) // want "decoding JSON with UnmarshalJSON is not supported yet"
 	unmarshals[map[bool]int]()    // want "decoding JSON into map[bool]int is not supported yet"
 	marshals(anyJSON{})           // want "encoding an interface as JSON (use a struct instead) is not supported yet"

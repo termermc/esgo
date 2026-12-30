@@ -165,11 +165,18 @@ func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) 
 		if !l.src.std { // it calls itself with a function
 			return l.errorsAs(call, fn), true
 		}
-	case "encoding/json.Unmarshal":
-		return l.unmarshal(call), true
-	case "encoding/json.Marshal":
-		x := call.Args[0]
-		return &ir.Call{Fun: &ir.Polyfill{Name: "marshal"}, Args: []ir.Expr{l.expr(x), l.encoder(l.info.TypeOf(x), x)}}, true
+	case jsonPath + ".Unmarshal", jsonPath + "/v2.Unmarshal":
+		return l.unmarshal(call, fn.Pkg().Path() == jsonPath), true
+	case jsonPath + ".Marshal", jsonPath + "/v2.Marshal":
+		if len(call.Args) != 1 {
+			return l.unsupported(call, "json.Marshal with options"), true
+		}
+		x, v1 := call.Args[0], fn.Pkg().Path() == jsonPath
+		name := "marshal"
+		if v1 {
+			name = "marshalV1"
+		}
+		return &ir.Call{Fun: &ir.Polyfill{Name: name}, Args: []ir.Expr{l.expr(x), l.encoder(l.info.TypeOf(x), v1, x)}}, true
 	case "slices.Concat":
 		s, ok := core(l.info.TypeOf(call)).(*types.Slice)
 		if !ok || !l.copied(s.Elem()) || call.Ellipsis.IsValid() {
@@ -376,10 +383,10 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs [
 			out = append(out, l.boxFlag(t))
 		case "type":
 			out = append(out, l.classArg(t, at))
-		case "json":
-			out = append(out, l.decoder(t, at))
-		case "encode":
-			out = append(out, l.encoder(t, at))
+		case "json", "jsonv1":
+			out = append(out, l.decoder(t, h.kind == "jsonv1", at))
+		case "encode", "encodev1":
+			out = append(out, l.encoder(t, h.kind == "encodev1", at))
 		case "method":
 			out = append(out, l.methodArg(t, h.name, fn, h.param, at))
 		}
@@ -1805,9 +1812,9 @@ func (l *lower) errorsAsType(call *ast.CallExpr) ir.Expr {
 
 // unmarshal lowers json.Unmarshal, which needs a decoder for the target's type. Structs and
 // arrays are changed, and other targets are assigned.
-func (l *lower) unmarshal(call *ast.CallExpr) ir.Expr {
+func (l *lower) unmarshal(call *ast.CallExpr, v1 bool) ir.Expr {
 	if len(call.Args) != 2 {
-		return l.unsupported(call, "passing several results to json.Unmarshal")
+		return l.unsupported(call, "json.Unmarshal with options, or with the results of another call")
 	}
 	t, isPtr := deref(l.info.TypeOf(call.Args[1]))
 	if !isPtr {
@@ -1828,12 +1835,12 @@ func (l *lower) unmarshal(call *ast.CallExpr) ir.Expr {
 	}
 	if l.structType(t) != nil {
 		if x != nil {
-			return result(l.expr(x), l.decoder(t, call))
+			return result(l.expr(x), l.decoder(t, v1, call))
 		}
-		return result(l.expr(call.Args[1]), l.decoder(t, call))
+		return result(l.expr(call.Args[1]), l.decoder(t, v1, call))
 	}
 
-	root := &ir.Codec{}
+	root := &ir.Codec{V1: v1}
 	defer l.reportCodec(root, false, call)
 	p, v := &ir.Local{Name: "p"}, &ir.Local{Name: "v"}
 	ptr, value := &ir.LocalRef{Local: p}, &ir.LocalRef{Local: v}

@@ -1,6 +1,6 @@
 package main
 
-import "encoding/json"
+import "encoding/json/v2"
 
 type Addr struct {
 	City string `json:"city"`
@@ -32,5 +32,5 @@ func main() {
 	var e Person
 	err := json.Unmarshal([]byte("{bad"), &e)
 	println(err != nil)
-	println(json.Unmarshal([]byte(`{"name":null,"tags":null}`), &p) == nil, p.Name)
+	println(json.Unmarshal([]byte(`{"tags":null}`), &p) == nil, p.Name)
 }

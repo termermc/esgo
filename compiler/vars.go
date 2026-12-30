@@ -273,7 +273,7 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 			switch fn.Pkg().Path() + "." + fn.Name() {
 			case metaPath + ".Push":
 				a.noAddr[ast.Unparen(n.Args[0])] = true
-			case "encoding/json.Unmarshal":
+			case jsonPath + ".Unmarshal", jsonPath + "/v2.Unmarshal":
 				if x := asTarget(n); x != nil {
 					a.noAddr[ast.Unparen(n.Args[1])] = true
 					v, direct := rootVar(a.info, x)

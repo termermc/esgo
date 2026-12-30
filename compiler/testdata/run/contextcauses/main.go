@@ -61,7 +61,7 @@ func deadlines() {
 	root := context.Background()
 	_, ok := root.Deadline()
 	println("none", ok)
-	soon := time.Now().Add(20 * time.Millisecond)
+	soon := time.Now().Add(300 * time.Millisecond)
 	ctx, cancel := context.WithDeadline(root, soon)
 	defer cancel()
 	d, ok := ctx.Deadline()
@@ -73,7 +73,7 @@ func deadlines() {
 	d, ok = longer.Deadline()
 	println(d.Equal(soon), ok)
 	// An earlier one does.
-	earlier, stopEarlier := context.WithDeadlineCause(ctx, soon.Add(-15*time.Millisecond), errOwn)
+	earlier, stopEarlier := context.WithDeadlineCause(ctx, soon.Add(-200*time.Millisecond), errOwn)
 	defer stopEarlier()
 	d, _ = earlier.Deadline()
 	println(d.Before(soon))

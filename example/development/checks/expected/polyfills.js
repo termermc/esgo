@@ -277,6 +277,21 @@ export function mapFromJSON(m, x, value, key) {
 // Encodes x as JSON. toJSON is generated from its type.
 export function marshal(x, toJSON) {
 	try {
+		return [encodeUTF8(JSON.stringify(toJSON(x))), null]
+	} catch (e) {
+		return [[], new JSError(e)]
+	}
+}
+
+// Returns x, or undefined if JSON has it as null or as something empty.
+export function omitEmpty(x) {
+	for (const k in x) if (x[k] !== undefined) return x
+	return typeof x === "object" || x === "" ? undefined : x
+}
+
+// Encodes x as JSON for encoding/json, which escapes some characters.
+export function marshalV1(x, toJSON) {
+	try {
 		const escape = (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
 		return [encodeUTF8(JSON.stringify(toJSON(x)).replace(/[<>&\u2028\u2029]/g, escape)), null]
 	} catch (e) {
