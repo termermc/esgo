@@ -9,8 +9,8 @@ const suffix = mark()
 const ending = suffix + "!"
 
 export function Hello(name) {
-  count++
-  return words.Hello + ", " + name + ending
+	count++
+	return words.Hello + ", " + name + ending
 }
 
 export function Count() { return count }
@@ -18,8 +18,8 @@ export function Count() { return count }
 function mark() { return "~" }
 
 export function Bonjour(name) {
-  count++
-  return words$1.Hello + ", " + name + ending
+	count++
+	return words$1.Hello + ", " + name + ending
 }
 
 // init

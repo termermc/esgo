@@ -44,7 +44,7 @@ func scan(src string) []jsToken {
 		case c == '\n':
 			newline = true
 			src = src[1:]
-		case c == ' ':
+		case c == ' ' || c == '\t':
 			src = src[1:]
 		case strings.HasPrefix(src, "//"):
 			_, src, _ = strings.Cut(src, "\n")

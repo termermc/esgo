@@ -129,8 +129,8 @@ b.Name = "x"
 function User_String(u) { return u.Name }
 
 class User {
-  constructor(Name) { this.Name = Name }
-  String() { return User_String(this) }
+	constructor(Name) { this.Name = Name }
+	String() { return User_String(this) }
 }
 
 User_String(user) // direct call
@@ -171,8 +171,8 @@ Structs without methods are plain objects in every build. The exception to both 
 
 ```js
 class Joined {
-  Unwrap() { return Joined_Unwrap(this) }
-  "Unwrap() []error"() {}
+	Unwrap() { return Joined_Unwrap(this) }
+	"Unwrap() []error"() {}
 }
 
 typeof err?.["Unwrap() []error"] === "function"
@@ -228,10 +228,10 @@ First(names)
 
 ```js
 function First(s, zero) {
-  if (s.length === 0) {
-    return zero()
-  }
-  return s[0]
+	if (s.length === 0) {
+		return zero()
+	}
+	return s[0]
 }
 
 First(names, () => "")
@@ -249,7 +249,7 @@ SayName(user)
 
 ```js
 function SayName(n, T_Name) {
-  console.log("I am " + T_Name(n))
+	console.log("I am " + T_Name(n))
 }
 
 SayName(user, User_Name)
@@ -273,9 +273,9 @@ func Update[T any](v T, f func(*T)) T {
 
 ```js
 function Update(v, f, T_boxed) {
-  const v$1 = T_boxed ? { v } : v
-  f(v$1)
-  return T_boxed ? v$1.v : v$1
+	const v$1 = T_boxed ? { v } : v
+	f(v$1)
+	return T_boxed ? v$1.v : v$1
 }
 
 Update({ ...user }, (u) => { u.Name = "Ann" }, false)
@@ -601,10 +601,10 @@ func open() {
 
 ```js
 async function open() {
-  {
-    const settings = await import("./settings.js")
-    settings.Show()
-  }
+	{
+		const settings = await import("./settings.js")
+		settings.Show()
+	}
 }
 ```
 

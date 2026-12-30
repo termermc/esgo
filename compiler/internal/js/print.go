@@ -270,7 +270,7 @@ func (p *printer) newline() {
 		return
 	}
 	p.ws("\n")
-	p.ws(strings.Repeat("  ", p.depth))
+	p.ws(strings.Repeat("\t", p.depth))
 }
 
 func (p *printer) expr(e Expr, min int) {
@@ -623,7 +623,7 @@ func (p *printer) body(stmts []Stmt, oneLine bool) {
 		p.stmt(s)
 	}
 	p.depth--
-	p.ws(strings.Repeat("  ", p.depth) + "}")
+	p.ws(strings.Repeat("\t", p.depth) + "}")
 }
 
 func simple(s Stmt) bool {
@@ -723,7 +723,7 @@ func (p *printer) stmt(s Stmt) {
 		p.pending = p.pending || needsSemicolon(s)
 		return
 	}
-	p.ws(strings.Repeat("  ", p.depth))
+	p.ws(strings.Repeat("\t", p.depth))
 	p.inline(s)
 	p.ws("\n")
 }
@@ -857,7 +857,7 @@ func (p *printer) inline(s Stmt) {
 		p.ws(") {\n")
 		p.depth++
 		for _, c := range s.Cases {
-			p.ws(strings.Repeat("  ", p.depth))
+			p.ws(strings.Repeat("\t", p.depth))
 			for i, v := range c.Values {
 				if i > 0 {
 					p.newline()
@@ -883,7 +883,7 @@ func (p *printer) inline(s Stmt) {
 			p.depth--
 		}
 		p.depth--
-		p.ws(strings.Repeat("  ", p.depth) + "}")
+		p.ws(strings.Repeat("\t", p.depth) + "}")
 	case Labeled:
 		p.ws(s.Label + ":")
 		p.sp()
@@ -934,7 +934,7 @@ func (p *printer) inline(s Stmt) {
 		defer func() { p.inside-- }()
 		p.depth++
 		if len(s.Fields) > 0 {
-			p.ws(strings.Repeat("  ", p.depth) + "constructor(")
+			p.ws(strings.Repeat("\t", p.depth) + "constructor(")
 			for i, f := range s.Fields {
 				if i > 0 {
 					p.ws(", ")
@@ -951,7 +951,7 @@ func (p *printer) inline(s Stmt) {
 			p.ws(" }\n")
 		}
 		for _, m := range s.Methods {
-			p.ws(strings.Repeat("  ", p.depth))
+			p.ws(strings.Repeat("\t", p.depth))
 			if m.Async {
 				p.ws("async ")
 			}
@@ -962,7 +962,7 @@ func (p *printer) inline(s Stmt) {
 			p.ws("\n")
 		}
 		p.depth--
-		p.ws(strings.Repeat("  ", p.depth) + "}")
+		p.ws(strings.Repeat("\t", p.depth) + "}")
 	case Import:
 		switch {
 		case s.Namespace != "":

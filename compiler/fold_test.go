@@ -38,9 +38,9 @@ func work() {
 func main() { work() }
 `)
 	const want = `function work() {
-  console.log("before")
-  console.log("after", false)
-  return
+	console.log("before")
+	console.log("after", false)
+	return
 }
 
 function main() { work() }

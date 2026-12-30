@@ -1,29 +1,29 @@
 function open(todos) {
-  const out = []
-  for (const todo of todos) {
-    if (!todo.Done) {
-      out.push({ ...todo })
-    }
-  }
-  return out
+	const out = []
+	for (const todo of todos) {
+		if (!todo.Done) {
+			out.push({ ...todo })
+		}
+	}
+	return out
 }
 
 function openNotes(notes) {
-  const out = []
-  for (const note of notes) {
-    if (!note.Done) {
-      out.push(note)
-    }
-  }
-  return out
+	const out = []
+	for (const note of notes) {
+		if (!note.Done) {
+			out.push(note)
+		}
+	}
+	return out
 }
 
 function main() {
-  const todos = [{ Title: "write", Done: false }, { Title: "read", Done: true }, { Title: "test", Done: false }]
-  console.log(open(todos).length)
+	const todos = [{ Title: "write", Done: false }, { Title: "read", Done: true }, { Title: "test", Done: false }]
+	console.log(open(todos).length)
 
-  const notes = [{ Title: "write", Done: false }, { Title: "read", Done: true }]
-  console.log(openNotes(notes).length)
+	const notes = [{ Title: "write", Done: false }, { Title: "read", Done: true }]
+	console.log(openNotes(notes).length)
 }
 
 main()
