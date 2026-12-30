@@ -2,6 +2,7 @@
 package errors
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -499,3 +500,44 @@ func asTypes(err error) {
 type notFoundError struct{}
 
 func (e *notFoundError) Error() string { return "" }
+
+type ownDone struct{ context.Context }
+
+func (ownDone) Done() <-chan struct{} { return nil }
+
+type embeds struct{ ownDone }
+
+type likeContext interface {
+	context.Context
+	Other()
+}
+
+func (ownDone) Other() {}
+
+func customContexts(ctx context.Context) {
+	context.WithCancel(ownDone{ctx}) // want "ownDone cannot be a context, because it has its own method Done; embed a context without changing its methods"
+	ctx = &embeds{}                  // want "*embeds cannot be a context, because it has its own method Done; embed a context without changing its methods"
+	var c likeContext = ownDone{ctx} // want "ownDone cannot be a context, because it has its own method Done; embed a context without changing its methods"
+	println(c.Err() == nil)
+}
+
+type emptyKey struct{}
+
+type genericKey[T any] struct{}
+
+func newKey() emptyKey { return emptyKey{} }
+
+func contextOf[T any](ctx context.Context) any {
+	return ctx.Value(genericKey[T]{}) // want "the key of a context cannot be of type genericKey[T], because its type arguments are not known here"
+}
+
+func contextKeys(ctx context.Context, k any) {
+	ctx.Value(k)                   // want "the key of a context cannot be of type any, because esgo must know the type of the key"
+	ctx.Value(Plain{1})            // want "the key of a context cannot be a struct with fields; use an empty struct or a pointer"
+	ctx.Value(1.5)                 // want "the key of a context cannot be of type float64"
+	ctx.Value(newKey())            // want "calling a function for the key of a context is not supported yet"
+	context.WithValue(ctx, nil, 1) // want "the key of a context cannot be nil"
+	_ = ctx.Value                  // want "using context.Context.Value without calling it is not supported yet"
+	_ = context.WithValue          // want "using context.WithValue without calling it is not supported yet"
+	contextOf[int](ctx)
+}

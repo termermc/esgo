@@ -81,7 +81,9 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 		}
 		l.checkSubsliceArgs(call, fn, 0)
 		facts := l.factsFor(funcKey(fn))
-		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, typeArgs(targs), l.args(call, sig, facts.Async, facts), layout)
+		args := l.args(call, sig, facts.Async, facts)
+		l.contextKey(call, fn, args)
+		return l.methodCall(call, l.recvExpr(sel, s, fn), s, fn, typeArgs(targs), args, layout)
 	}
 
 	if !l.checkStd(call, fn) {
@@ -93,6 +95,7 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 	l.checkSubsliceArgs(call, fn, 0)
 	facts := l.factsFor(funcKey(fn))
 	args := l.args(call, sig, facts.Async, facts)
+	l.contextKey(call, fn, args)
 	if fn.Pkg().Path() == "cmp" && fn.Name() == "Or" {
 		if x := orOperator(sig.Results().At(0).Type(), args); x != nil {
 			return x

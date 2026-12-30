@@ -257,6 +257,7 @@ func (l *lower) toIface(n ast.Node, x ir.Expr, from, to types.Type) ir.Expr {
 		return &ir.Null{}
 	}
 	l.checkReadonlyMethods(n, from, to)
+	l.checkContext(n, from, to)
 	if typeParam(from) != nil {
 		if facts, i := l.tparamIndex(from); facts != nil {
 			l.setInt(facts.Boxes, i)
@@ -360,6 +361,9 @@ func (l *lower) ident(id *ast.Ident) ir.Expr {
 func (l *lower) funcValue(n ast.Node, fn *types.Func, targs *types.TypeList) ir.Expr {
 	if !l.checkStd(n, fn) {
 		return &ir.Undefined{}
+	}
+	if l.contextKeyParam(fn) >= 0 {
+		return l.unsupported(n, "using "+displayName(l.src, fn)+" without calling it")
 	}
 	facts := l.factsFor(funcKey(fn))
 	for i := range targs.Len() {
@@ -476,6 +480,9 @@ func (l *lower) selector(e *ast.SelectorExpr) ir.Expr {
 			return l.funcValue(e, obj, l.info.Instances[e.Sel].TypeArgs)
 		}
 		return l.unsupported(e, "this selector")
+	}
+	if fn, ok := sel.Obj().(*types.Func); ok && l.contextKeyParam(fn) >= 0 {
+		return l.unsupported(e, "using "+displayName(l.src, fn)+" without calling it")
 	}
 	// A generic method has its type arguments here.
 	sig, _ := sel.Type().(*types.Signature)

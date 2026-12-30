@@ -466,7 +466,11 @@ func Split(s, sep string) []string {
 - Neither calls `As` methods of errors, since those need a pointer to the target.
 - `println` becomes `console.log`. `print` is an error, since a browser console always ends the line.
 
-- `context` has cancellation and timeouts, but not values or deadlines. Values are left out because their keys are usually empty structs, which esgo cannot compare in an interface. A context cannot have a parent of a custom type.
+- `context` has everything that Go's has, with these limits:
+  - A type can embed a context, but cannot have its own `Deadline`, `Done`, `Err`, or `Value`. That is a compile error where it becomes a context. Waiting for such a type's `Done` needs channels, which would add 700 bytes, compressed, to every program that uses contexts. It is not noticed if the type is converted to `any` first.
+  - Deadlines use the system clock, so they move if it is changed.
+  - Keys of values are usually of a type that exists only for them, such as `type key struct{}` or `type key int`. An interface in JavaScript does not have that type, so the compiler replaces the key in calls of `WithValue` and `Value` with a string: a hash of the type, and the value if it is an integer, string, or boolean. Pointers and channels stay, and all keys are compared with `===`.
+  - The type of the key must therefore be known where it is used. A key that is an interface or a type parameter is a compile error, and so are structs with fields, since a lookup would otherwise find nothing without telling why. `ctx.Value` and `context.WithValue` can only be called, and not used as function values.
 - `time.Time` is a number of milliseconds since 1970, so most of its methods become arithmetic: `time.Now()` is `Date.now()`, and `t.Add(time.Second)` is `t + 1000`. Comparing times with `==` and using them as map keys also works.
   - The zero value is the year 1, as in Go. The compiler writes it as `-621355968e5`.
   - Browsers only tell whole milliseconds. Other times are exact to about a microsecond, and `UnixNano` is rounded, because larger integers do not fit in a JavaScript number.
