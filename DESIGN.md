@@ -492,6 +492,30 @@ u.searchParams.append("q", "2")
 - The native version passes the parser and setter tests of web-platform-tests, which are in `weburl/testdata/wpt`.
 - `URL` is not a pointer, but copies of it are the same URL, as with other JavaScript objects. `Clone` makes a separate one.
 
+### Requests
+
+**Decided.** Package `fetch` is a typed version of the `fetch` function of browsers. **Proposed** is everything else about it:
+
+```go
+res, err := fetch.Do(ctx, &fetch.Request{
+	Method:  "POST",
+	URL:     "/users",
+	Body:    body, // fetch.Text, Bytes, JSON, Form, or Multipart
+	Options: fetch.Options{Credentials: fetch.CredentialsInclude},
+})
+user, err := res.JSON[User]()
+```
+
+- Like `weburl`, it also works natively, there with `net/http`. `net/http` itself stays unsupported in browsers. `TestSame` runs a program in both, and compares what the server gets, results, and errors.
+- `Options` has what can be the same for many requests, so that a library can have it in its configuration. What is requested is in `Request`.
+- A context replaces `signal`. If it stops a request, the error is that of the context.
+- A status such as 404 is not an error, as in browsers and in `net/http`. `Response.Check` returns one.
+- `*fetch.Error` is for requests without a whole response. Browsers do not tell scripts why, so it does not either.
+- `Response.Read` returns parts of the body as they arrive. It is not an iterator, because loops over those cannot wait.
+- Natively, `Integrity` is checked, but options about cookies, caches, and origins do nothing, and URLs must have a scheme.
+- `RedirectManual` is a known difference: browsers hide the redirect, and native Go returns it.
+- Not supported: bodies that are sent while they are created, which browsers only allow with HTTP/2, and the progress of uploads, which `fetch` cannot tell.
+
 ## Packages and build tags
 
 **Decided.**
