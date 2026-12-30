@@ -237,7 +237,7 @@ func (r *Response) Check() error {
 	return &StatusError{r.method, r.URL(), r.Status()}
 }
 
-// JSON reads the whole body, and decodes it. T must be a struct type with a name.
+// JSON reads the whole body, and decodes it.
 func (r *Response) JSON[T any]() (T, error) {
 	var v T
 	text, err := r.Text()

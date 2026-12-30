@@ -28,7 +28,7 @@ func (l *lower) keptOnce(e ast.Expr) bool {
 	v, _ := l.info.ObjectOf(id).(*types.Var)
 	i, isParam := l.fn.params[v]
 	vi := l.vars[v]
-	if vi != nil && vi.zero && vi.assigns == 0 && vi.lastUse(id.Pos()) {
+	if vi != nil && vi.zero && vi.assigns == vi.fresh && (vi.lastUse(id.Pos()) || vi.onlyReturned(id.Pos())) {
 		return true // a new value that nothing else refers to
 	}
 	if !isParam || vi == nil || len(vi.uses) != 1 || len(vi.uses[0].loops) > 0 || vi.assigns > 0 || i < 0 {

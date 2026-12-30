@@ -4,6 +4,7 @@ const canUndo = "undo"
 const restoring = "restoring"
 
 function Item_fromJSON(m, v) {
+	v ??= {}
 	if (v.ID != null) {
 		m.ID = v.ID
 	}
@@ -20,8 +21,9 @@ function Item_fromJSON(m, v) {
 }
 
 function Props_fromJSON(m, v) {
-	if (v.Items != null) {
-		m.Items = v.Items.map((x) => Item_fromJSON({ ID: 0, Title: "", Cents: 0, Quantity: 0 }, x))
+	v ??= {}
+	if (v.Items !== undefined) {
+		m.Items = v.Items?.map((x) => Item_fromJSON({ ID: 0, Title: "", Cents: 0, Quantity: 0 }, x)) ?? []
 	}
 	return m
 }

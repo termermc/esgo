@@ -111,7 +111,31 @@ type hasPtr interface{ Ptr() *int }
 
 func same[T comparable](a, b T) bool { return a == b }
 
+func returnTwice[T any]() (T, T) {
+	var v T
+	return v, v
+}
+
+func keepAndReturn[T any](list []T) ([]T, T) {
+	var v T
+	list = append(list, v)
+	return list, v
+}
+
+func returnCaptured[T any](n int) (T, func() T) {
+	var v T
+	f := func() T { return v }
+	if n == 0 {
+		return v, f
+	}
+	return v, f
+}
+
 func generics(p Plain) {
+	returnTwice[int]()
+	returnTwice[Plain]()      // want "returnTwice keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	keepAndReturn[Plain](nil) // want "keepAndReturn keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
+	returnCaptured[Plain](1)  // want "returnCaptured keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
 	keep([]Plain{}, p)
 	keepTwice(1)
 	keepTwice(p) // want "keepTwice keeps values of type Plain without copying them; use pointers, or add //js:ref to the type"
@@ -251,6 +275,13 @@ type usesNoJSON struct{ List []*anyJSON }
 
 type anyJSON struct{ V any }
 
+type treeJSON []treeJSON
+
+func unmarshals[T any]() {
+	var list []T
+	_ = json.Unmarshal(nil, &list)
+}
+
 type boxJSON[T any] struct{ V T }
 
 func marshals[T any](v T) {
@@ -272,7 +303,19 @@ func encodes(v any) {
 	}{})
 	_, _ = json.Marshal(struct{ F func() }{}) // want "encoding func() as JSON is not supported yet"
 	_, _ = json.Marshal(json.RawMessage(nil)) // want "encoding JSON with MarshalJSON is not supported yet"
-	marshals(anyJSON{})                       // want "encoding an interface as JSON (use a struct instead) is not supported yet"
+	_, _ = json.Marshal(treeJSON{})           // want "using JSON with the recursive type treeJSON is not supported yet"
+	var unknown any
+	_ = json.Unmarshal(nil, &unknown)        // want "decoding JSON into any is not supported yet"
+	_ = json.Unmarshal(nil, &anyJSON{})      // want "decoding JSON into any is not supported yet"
+	_ = json.Unmarshal(nil, unknown)         // want "json.Unmarshal into something other than a pointer is not supported yet"
+	_ = json.Unmarshal(nil, &boxJSON[int]{}) // want "decoding JSON into a generic struct is not supported yet"
+	_ = json.Unmarshal(nil, &treeJSON{})     // want "using JSON with the recursive type treeJSON is not supported yet"
+	var bytes []byte
+	_ = json.Unmarshal(nil, &bytes) // want "decoding JSON into []byte is not supported yet"
+	var raw []json.RawMessage
+	_ = json.Unmarshal(nil, &raw) // want "decoding JSON with UnmarshalJSON is not supported yet"
+	unmarshals[map[bool]int]()    // want "decoding JSON into map[bool]int is not supported yet"
+	marshals(anyJSON{})           // want "encoding an interface as JSON (use a struct instead) is not supported yet"
 	marshals(1)
 }
 

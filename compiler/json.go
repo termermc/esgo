@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"pkg.termer.net/esgo/compiler/internal/ir"
@@ -17,6 +18,23 @@ func (l *lower) structCodec(t types.Type, encode bool, n ast.Node) ir.Expr {
 	x := l.codec(root, t, encode, n)
 	l.reportCodec(root, encode, n)
 	return x
+}
+
+// decoder returns a function that converts parsed JSON to a value of any type. Its first
+// parameter is the old value, which the result can contain, as in Go.
+func (l *lower) decoder(t types.Type, n ast.Node) ir.Expr {
+	root := &ir.Codec{}
+	defer l.reportCodec(root, false, n)
+	if s := l.structType(t); s != nil {
+		if namedType(t) != nil {
+			return l.codec(root, t, false, n)
+		}
+		return l.decodeFields(root, s, n)
+	}
+	m, v := &ir.Local{Name: "m"}, &ir.Local{Name: "v"}
+	return &ir.Func{Params: []*ir.Local{m, v}, OneLine: true, Body: []ir.Stmt{&ir.Return{
+		X: l.decode(root, &ir.LocalRef{Local: m}, &ir.LocalRef{Local: v}, t, n, true),
+	}}}
 }
 
 // encoder returns a function that converts a value of any type to one for
@@ -124,67 +142,168 @@ func jsonFields(c *ir.Codec, s *types.Struct) []jsonField {
 	return out
 }
 
+// recursive reports whether t is a type such as []t, which would need a function of its own.
+// If not, the caller must call the result when it is done with t.
+func recursive(c *ir.Codec, t types.Type) (done func(), ok bool) {
+	named := namedType(t)
+	if named == nil {
+		return func() {}, false
+	}
+	for _, other := range c.Open {
+		if types.Identical(other, named) {
+			return nil, true
+		}
+	}
+	c.Open = append(c.Open, named)
+	return func() { c.Open = c.Open[:len(c.Open)-1] }, false
+}
+
+// decodeFields returns a function that sets the fields of a struct to those of an object. For
+// null it does nothing, as in Go.
 func (l *lower) decodeFields(c *ir.Codec, s *types.Struct, n ast.Node) *ir.Func {
 	m, v := &ir.Local{Name: "m"}, &ir.Local{Name: "v"}
 	f := &ir.Func{Params: []*ir.Local{m, v}}
-	for _, field := range jsonFields(c, s) {
+	fields := jsonFields(c, s)
+	if len(fields) > 0 {
+		f.Body = append(f.Body, &ir.Assign{Op: "??=", Target: &ir.LocalRef{Local: v}, X: &ir.Object{}})
+	}
+	for _, field := range fields {
+		t := field.Type()
 		in := &ir.Member{X: &ir.LocalRef{Local: v}, Name: field.key}
 		target := &ir.Member{X: &ir.LocalRef{Local: m}, Name: field.Name()}
-		f.Body = append(f.Body, &ir.If{
-			Cond: &ir.Binary{Op: "!=", X: in, Y: &ir.Null{}},
-			Then: []ir.Stmt{&ir.Assign{Op: "=", Target: target, X: l.decode(c, in, field.Type(), n)}},
-		})
+		x := l.decode(c, target, in, t, n, false)
+		if l.structType(t) != nil && !l.typeInfo(t).Ref {
+			f.Body = append(f.Body, &ir.ExprStmt{X: x}) // it changes the struct
+			continue
+		}
+		cond := &ir.Binary{Op: "!=", X: in, Y: &ir.Null{}}
+		switch t.Underlying().(type) {
+		case *types.Pointer, *types.Slice, *types.Map:
+			cond = &ir.Binary{Op: "!==", X: in, Y: &ir.Undefined{}} // null sets them to nil
+		case *types.Basic:
+			x = in
+		}
+		f.Body = append(f.Body, &ir.If{Cond: cond, Then: []ir.Stmt{&ir.Assign{Op: "=", Target: target, X: x}}})
 	}
 	f.Body = append(f.Body, &ir.Return{X: &ir.LocalRef{Local: m}})
 	return f
 }
 
-// decode converts a parsed JSON value to type t, for the codec c.
-func (l *lower) decode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
-	for _, m := range []string{"UnmarshalJSON", "UnmarshalText"} {
-		if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m); obj != nil {
-			return c.Problem("decoding JSON with " + m)
+// decode converts a parsed JSON value to type t, for the codec c. x can be null, and can be
+// used more than once. old is the value before, or nil if it is zero. If generic is set, t can
+// contain type parameters of the function that is being lowered.
+func (l *lower) decode(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node, generic bool) ir.Expr {
+	orOld := func() ir.Expr {
+		if old != nil {
+			return old
 		}
+		return l.zero(t, n)
 	}
-	each := func(elem types.Type) *ir.Func {
+	if tp := typeParam(t); tp != nil {
+		if !generic {
+			return c.Problem("decoding JSON into a generic struct")
+		}
+		return &ir.Call{Fun: l.hiddenLocal(tp, "json", ""), Args: []ir.Expr{orOld(), x}}
+	}
+	if m := jsonMethod(t, "Unmarshal"); m != "" {
+		return c.Problem("decoding JSON with " + m)
+	}
+	isNull := &ir.Binary{Op: "==", X: x, Y: &ir.Null{}}
+	// each returns a function that converts an item. It is nil if items stay as they are.
+	each := func(elem types.Type) ir.Expr {
+		if b, ok := elem.Underlying().(*types.Basic); ok && typeParam(elem) == nil && jsonBasic(b) && jsonMethod(elem, "Unmarshal") == "" {
+			return nil
+		}
 		item := &ir.Local{Name: "x"}
-		return &ir.Func{Params: []*ir.Local{item}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, &ir.LocalRef{Local: item}, elem, n)}}}
+		return &ir.Func{Params: []*ir.Local{item}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, &ir.LocalRef{Local: item}, elem, n, generic)}}}
 	}
+	if s := l.structType(t); s != nil {
+		if l.typeInfo(t).Ref {
+			old = nil // other structs can have the same one
+		}
+		var f ir.Expr
+		if namedType(t) != nil {
+			f = l.codec(c, t, false, n)
+		} else {
+			f = l.decodeFields(c, s, n)
+		}
+		return &ir.Call{Fun: f, Args: []ir.Expr{orOld(), x}}
+	}
+	done, again := recursive(c, t)
+	if again {
+		return c.Problem("using JSON with the recursive type " + l.typeName(t))
+	}
+	defer done()
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
-		return x
-	case *types.Struct:
-		if l.structType(t) != nil && namedType(t) != nil {
-			return &ir.Call{Fun: l.codec(c, t, false, n), Args: []ir.Expr{l.zero(t, n), x}}
+		if jsonBasic(u) {
+			return &ir.Binary{Op: "??", X: x, Y: orOld()}
 		}
 	case *types.Pointer:
-		if l.structType(u.Elem()) != nil && namedType(u.Elem()) != nil {
-			return &ir.Call{Fun: l.codec(c, u.Elem(), false, n), Args: []ir.Expr{l.zero(u.Elem(), n), x}}
+		elem := u.Elem()
+		var to ir.Expr
+		if l.structType(elem) != nil && old != nil {
+			to = &ir.Binary{Op: "??", X: old, Y: l.zero(elem, n)}
 		}
+		return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.toPtr(l.decode(c, to, x, elem, n, generic), elem)}
 	case *types.Slice:
 		if isByte(u.Elem()) {
 			break
 		}
-		if _, ok := u.Elem().Underlying().(*types.Basic); ok {
-			return x
+		if f := each(u.Elem()); f != nil {
+			x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
 		}
-		return &ir.Call{Fun: &ir.Member{X: x, Name: "map"}, Args: []ir.Expr{each(u.Elem())}}
+		return &ir.Binary{Op: "??", X: x, Y: &ir.Array{}}
+	case *types.Array:
+		i := &ir.Local{Name: "i"}
+		at := &ir.Index{X: x, I: &ir.LocalRef{Local: i}}
+		out := ir.Expr(&ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Array"}, Name: "from"}, Args: []ir.Expr{
+			&ir.Object{Props: []ir.Prop{{Name: "length", Value: &ir.Lit{Text: strconv.FormatInt(u.Len(), 10)}}}},
+			&ir.Func{Params: []*ir.Local{{Name: "_"}, i}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, at, u.Elem(), n, generic)}}},
+		}})
+		return &ir.Cond{Test: isNull, A: orOld(), B: out}
 	case *types.Map:
-		if !isString(u.Key()) {
+		if !jsonKey(u) {
 			break
 		}
-		var entries ir.Expr = &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Object"}, Name: "entries"}, Args: []ir.Expr{x}}
-		if _, ok := u.Elem().Underlying().(*types.Basic); !ok {
-			kv := &ir.Local{Name: "e"}
-			at := func(i string) ir.Expr { return &ir.Index{X: &ir.LocalRef{Local: kv}, I: &ir.Lit{Text: i}} }
-			entries = &ir.Call{Fun: &ir.Member{X: entries, Name: "map"}, Args: []ir.Expr{&ir.Func{
-				Params: []*ir.Local{kv}, OneLine: true,
-				Body: []ir.Stmt{&ir.Return{X: &ir.Array{Elems: []ir.Expr{at("0"), l.decode(c, at("1"), u.Elem(), n)}}}},
-			}}}
+		if m := jsonMethod(u.Key(), "Unmarshal"); m != "" {
+			return c.Problem("decoding JSON with " + m)
 		}
-		return &ir.NewExpr{Fun: &ir.Global{Name: "Map"}, Args: []ir.Expr{entries}}
+		args := []ir.Expr{orOld(), x}
+		f := each(u.Elem())
+		if !isString(u.Key()) {
+			if f == nil {
+				f = &ir.Null{}
+			}
+			args = append(args, f, &ir.Global{Name: "Number"})
+		} else if f != nil {
+			args = append(args, f)
+		}
+		return &ir.Call{Fun: &ir.Polyfill{Name: "mapFromJSON"}, Args: args}
 	}
 	return c.Problem("decoding JSON into " + l.typeName(t))
+}
+
+// jsonBasic reports whether JSON has values of a basic type.
+func jsonBasic(b *types.Basic) bool {
+	return b.Info()&(types.IsInteger|types.IsFloat|types.IsString|types.IsBoolean) != 0
+}
+
+// jsonKey reports whether the keys of a map can be those of an object.
+func jsonKey(m *types.Map) bool {
+	k, ok := m.Key().Underlying().(*types.Basic)
+	return ok && typeParam(m.Key()) == nil && k.Info()&(types.IsInteger|types.IsString) != 0
+}
+
+// jsonMethod returns the name of the method with which t changes its JSON, or "". prefix is
+// Marshal or Unmarshal.
+func jsonMethod(t types.Type, prefix string) string {
+	for _, m := range []string{prefix + "JSON", prefix + "Text"} {
+		if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m); obj != nil {
+			return m
+		}
+	}
+	return ""
 }
 
 // encodeFields makes a plain object from the struct x. JSON.stringify leaves out
@@ -251,15 +370,7 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 		}
 		return &ir.Call{Fun: l.hiddenLocal(tp, "encode", ""), Args: []ir.Expr{x}}
 	}
-	hasMethod := func(t types.Type) string {
-		for _, m := range []string{"MarshalJSON", "MarshalText"} {
-			if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m); obj != nil {
-				return m
-			}
-		}
-		return ""
-	}
-	if m := hasMethod(t); m != "" {
+	if m := jsonMethod(t, "Marshal"); m != "" {
 		return c.Problem("encoding JSON with " + m)
 	}
 	orNull := func(v ir.Expr) ir.Expr {
@@ -274,6 +385,13 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 			return list
 		}
 		return &ir.Call{Fun: &ir.Member{X: list, Name: "map"}, Args: []ir.Expr{&ir.Func{Params: []*ir.Local{item}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: v}}}}}
+	}
+	if l.structType(t) == nil {
+		done, again := recursive(c, t)
+		if again {
+			return c.Problem("using JSON with the recursive type " + l.typeName(t))
+		}
+		defer done()
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
@@ -300,11 +418,10 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node, generic
 	case *types.Array:
 		return each(x, u.Elem())
 	case *types.Map:
-		k, ok := u.Key().Underlying().(*types.Basic)
-		if !ok || typeParam(u.Key()) != nil || k.Info()&(types.IsInteger|types.IsString) == 0 {
+		if !jsonKey(u) {
 			break
 		}
-		if m := hasMethod(u.Key()); m != "" {
+		if m := jsonMethod(u.Key(), "Marshal"); m != "" {
 			return c.Problem("encoding JSON with " + m)
 		}
 		kv := &ir.Local{Name: "e"}

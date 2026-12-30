@@ -2,6 +2,7 @@ import * as ui from "./pkg.termer.net/esgo/example/ui.js"
 import { unmarshal } from "./polyfills.js"
 
 function Message_fromJSON(m, v) {
+	v ??= {}
 	if (v.count != null) {
 		m.Count = v.count
 	}

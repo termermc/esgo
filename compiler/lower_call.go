@@ -377,11 +377,7 @@ func (l *lower) hiddenArgs(n ast.Node, fn *types.Func, facts *funcFacts, targs [
 		case "type":
 			out = append(out, l.classArg(t, at))
 		case "json":
-			if l.structType(t) == nil || l.typeInfo(t).Sym == nil {
-				out = append(out, l.unsupported(at, "decoding JSON into something other than a named struct"))
-				continue
-			}
-			out = append(out, l.structCodec(t, false, at))
+			out = append(out, l.decoder(t, at))
 		case "encode":
 			out = append(out, l.encoder(t, at))
 		case "method":
@@ -1807,24 +1803,15 @@ func (l *lower) errorsAsType(call *ast.CallExpr) ir.Expr {
 	}}
 }
 
-// unmarshal lowers json.Unmarshal, which needs a decoder for the target's type.
+// unmarshal lowers json.Unmarshal, which needs a decoder for the target's type. Structs and
+// arrays are changed, and other targets are assigned.
 func (l *lower) unmarshal(call *ast.CallExpr) ir.Expr {
-	u, ok := ast.Unparen(call.Args[1]).(*ast.UnaryExpr)
-	var t types.Type
-	var target ir.Expr
-	if ok && u.Op == token.AND {
-		t, target = l.info.TypeOf(u.X), l.expr(u.X)
-	} else if p, isPtr := deref(l.info.TypeOf(call.Args[1])); isPtr {
-		t, target = p, l.deref(l.expr(call.Args[1]), p)
+	if len(call.Args) != 2 {
+		return l.unsupported(call, "passing several results to json.Unmarshal")
 	}
-	tp := typeParam(t)
-	if tp != nil && ok && u.Op == token.AND {
-		target = l.address(u.X)
-	} else if tp != nil {
-		target = l.expr(call.Args[1]) // T must be a struct, so this is the object
-	}
-	if t == nil || tp == nil && (l.structType(t) == nil || l.typeInfo(t).Sym == nil) {
-		return l.unsupported(call, "json.Unmarshal into something other than a pointer to a named struct")
+	t, isPtr := deref(l.info.TypeOf(call.Args[1]))
+	if !isPtr {
+		return l.unsupported(call, "json.Unmarshal into something other than a pointer")
 	}
 	var text ir.Expr
 	if conv, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok && l.info.Types[conv.Fun].IsType() && isString(l.info.TypeOf(conv.Args[0])) {
@@ -1832,8 +1819,47 @@ func (l *lower) unmarshal(call *ast.CallExpr) ir.Expr {
 	} else {
 		text = &ir.Call{Fun: &ir.Polyfill{Name: "decodeUTF8"}, Args: []ir.Expr{l.expr(call.Args[0])}}
 	}
-	if tp != nil {
-		return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, l.hiddenLocal(tp, "json", "")}}
+	x := asTarget(call)
+	if x != nil {
+		l.checkWrite(x)
 	}
-	return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, l.structCodec(t, false, call)}}
+	result := func(target, f ir.Expr) ir.Expr {
+		return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshal"}, Args: []ir.Expr{text, target, f}}
+	}
+	if l.structType(t) != nil {
+		if x != nil {
+			return result(l.expr(x), l.decoder(t, call))
+		}
+		return result(l.expr(call.Args[1]), l.decoder(t, call))
+	}
+
+	root := &ir.Codec{}
+	defer l.reportCodec(root, false, call)
+	p, v := &ir.Local{Name: "p"}, &ir.Local{Name: "v"}
+	ptr, value := &ir.LocalRef{Local: p}, &ir.LocalRef{Local: v}
+	target := ir.Expr(&ir.Null{})
+	outer := l.out
+	l.out = nil
+	switch _, isArray := t.Underlying().(*types.Array); {
+	case x != nil && !isArray && l.repeatable(x):
+		p.Name = "_"
+		l.assignTo(x, l.decode(root, l.expr(x), value, t, call, true))
+	default:
+		if x != nil {
+			target = l.address(x)
+		} else {
+			target = l.expr(call.Args[1])
+		}
+		decoded := l.decode(root, l.deref(ptr, t), value, t, call, true)
+		if l.anyPointer(t) {
+			l.emit(&ir.SetPtr{Ptr: ptr, X: decoded, Boxed: l.boxFlag(t)})
+		} else if isArray {
+			l.emit(&ir.Replace{Target: ptr, X: decoded})
+		} else {
+			l.emit(&ir.Assign{Op: "=", Target: l.deref(ptr, t), X: decoded})
+		}
+	}
+	set := l.out
+	l.out = outer
+	return result(target, &ir.Func{Params: []*ir.Local{p, v}, Body: set, OneLine: true})
 }

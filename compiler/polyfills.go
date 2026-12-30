@@ -253,6 +253,13 @@ function unmarshal(text, target, fromJSON) {
 		return new JSError(e)
 	}
 }`},
+	{"mapFromJSON", nil, `// Adds the entries of an object to a map. value and key convert them, if necessary.
+function mapFromJSON(m, x, value, key) {
+	if (x == null) return null
+	m ??= new Map()
+	for (const k in x) m.set(key ? key(k) : k, value ? value(x[k]) : x[k])
+	return m
+}`},
 	{"marshal", []string{"JSError", "encodeUTF8"}, `// Encodes x as JSON. toJSON is generated from its type.
 function marshal(x, toJSON) {
 	try {

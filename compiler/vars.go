@@ -19,6 +19,7 @@ type use struct {
 type varInfo struct {
 	decl      use
 	assigns   int          // assignments after the declaration, except appends to itself
+	fresh     int          // those of assigns that are a value nothing else refers to
 	appended  bool         // assigned an append to itself
 	zero      bool         // declared without a value
 	addrTaken bool         // &v, or a pointer method called on v
@@ -28,7 +29,8 @@ type varInfo struct {
 	lit       *ast.FuncLit // the function it is assigned
 	shares    []use
 	returns   []use
-	ranges    []use // loops that range over v
+	returnsBy map[*ast.ReturnStmt]int // how often each return statement uses v
+	ranges    []use                   // loops that range over v
 	uses      []use
 }
 
@@ -272,7 +274,24 @@ func (a *varAnalysis) visit(n ast.Node) bool {
 			case metaPath + ".Push":
 				a.noAddr[ast.Unparen(n.Args[0])] = true
 			case "encoding/json.Unmarshal":
-				a.noAddr[ast.Unparen(n.Args[len(n.Args)-1])] = true
+				if x := asTarget(n); x != nil {
+					a.noAddr[ast.Unparen(n.Args[1])] = true
+					v, direct := rootVar(a.info, x)
+					if v == nil {
+						break
+					}
+					// Structs and arrays are changed. A nested function assigns others.
+					a.get(v).written = true
+					switch t := a.info.TypeOf(x); t.Underlying().(type) {
+					case *types.Struct, *types.Array:
+					default:
+						if direct {
+							a.get(v).assigns++
+							a.get(v).fresh++
+							a.assign(v, nil)
+						}
+					}
+				}
 			case "errors.As":
 				// A nested function assigns the target. See errorsAs.
 				if x := asTarget(n); x != nil {
@@ -331,6 +350,14 @@ func (a *varAnalysis) ident(id *ast.Ident) {
 	vi.uses = append(vi.uses, u)
 	if vi.decl.pos.IsValid() && u.fn != vi.decl.fn {
 		vi.captured = true
+	}
+	for _, n := range a.stack {
+		if ret, ok := n.(*ast.ReturnStmt); ok {
+			if vi.returnsBy == nil {
+				vi.returnsBy = map[*ast.ReturnStmt]int{}
+			}
+			vi.returnsBy[ret]++
+		}
 	}
 	parent := a.stack[len(a.stack)-1]
 	switch p := parent.(type) {
@@ -412,6 +439,22 @@ func commonLoop(a, b, decl use) bool {
 	for _, l := range a.loops {
 		if l.Pos() <= b.pos && b.pos < l.End() && !(l.Pos() <= decl.pos && decl.pos < l.End()) {
 			return true
+		}
+	}
+	return false
+}
+
+// onlyReturned reports whether pos is where a return statement returns v, which has no other
+// use of v. Nothing can use it afterwards then, also if there is more code.
+func (vi *varInfo) onlyReturned(pos token.Pos) bool {
+	if vi.captured || vi.addrTaken || !vi.decl.pos.IsValid() {
+		return false
+	}
+	for ret, uses := range vi.returnsBy {
+		for _, x := range ret.Results {
+			if id, ok := ast.Unparen(x).(*ast.Ident); ok && id.Pos() == pos {
+				return uses == 1
+			}
 		}
 	}
 	return false

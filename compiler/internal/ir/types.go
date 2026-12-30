@@ -12,6 +12,8 @@ type Codec struct {
 	// Problems says why it cannot work, and Deps holds types whose codecs it uses.
 	Problems []string
 	Deps     []*TypeInfo
+	// Open holds the types that contain what is being lowered, apart from structs.
+	Open []types.Type
 }
 
 // Problem records why the codec cannot work.

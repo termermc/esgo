@@ -244,9 +244,9 @@ export function clearSlice(s, zero) {
 	for (let i = 0; i < s.length; i++) s[i] = zero()
 }
 
-// Sets every struct in s to its zero value. Pointers to them see the change.
 export const encodeUTF8 = (s) => Array.from(new TextEncoder().encode(s))
 
+// Converts UTF-8 bytes to a string. Short ASCII skips the slower TextDecoder.
 export function decodeUTF8(b) {
 	if (b?.length <= 32) { // b can be null
 		let s = ""
@@ -264,6 +264,14 @@ export function unmarshal(text, target, fromJSON) {
 	} catch (e) {
 		return new JSError(e)
 	}
+}
+
+// Adds the entries of an object to a map. value and key convert them, if necessary.
+export function mapFromJSON(m, x, value, key) {
+	if (x == null) return null
+	m ??= new Map()
+	for (const k in x) m.set(key ? key(k) : k, value ? value(x[k]) : x[k])
+	return m
 }
 
 // Encodes x as JSON. toJSON is generated from its type.
