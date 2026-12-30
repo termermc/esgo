@@ -11,6 +11,9 @@ import (
 	"strings"
 )
 
+// DefaultPolyfills is where esgo's polyfills are, unless Config.Polyfills has another path.
+const DefaultPolyfills = "polyfills.js"
+
 // Config controls a compilation.
 type Config struct {
 	// Dir is the directory to resolve package patterns in.
@@ -41,7 +44,7 @@ type Config struct {
 	// from there instead of being compiled.
 	External map[string]string
 	// Polyfills is the path of the module with esgo's polyfills, relative to the output
-	// directory. The default is polyfills.js. Bundles do not have it.
+	// directory. The default is DefaultPolyfills. Bundles do not have it.
 	Polyfills string
 	// Output, if set, can change the Code and SourceMap of each module before
 	// Compile returns it. It is only called for modules that are new or changed,

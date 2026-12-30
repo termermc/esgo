@@ -16,7 +16,7 @@ import (
 )
 
 // polyfillPath returns where the polyfills go.
-func (l *loader) polyfillPath() string { return cmp.Or(l.cfg.Polyfills, "polyfills.js") }
+func (l *loader) polyfillPath() string { return cmp.Or(l.cfg.Polyfills, DefaultPolyfills) }
 
 // rewrite applies f to every expression in a tree, children first, and returns
 // the result. It modifies the tree.
