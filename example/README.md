@@ -7,14 +7,13 @@ Go code next to the JavaScript that esgo must produce from it. The tests compile
 - `ui/`: the package that components use. It renders HTML in native Go, and updates the page in a browser.
 - `dom/`: a minimal stand-in for typed browser APIs.
 - `app/`: a small fullstack program that shows all the components.
-- `hot_test.go`: edits a program while it runs in a browser.
 - `browser/`: tests of `ui` and the components, which run in a browser.
 - `rejected/`: valid Go that esgo should refuse to compile, with the expected errors in `// want` comments.
 - `development/`: output of a development build, with runtime checks and unused code.
 
 Run with `go test ./...`. This needs Node, and Chrome for the browser tests, which are skipped without it.
 
-To see the components in a browser, run `go run ./app` and open <http://localhost:8080>. The server compiles the page's JavaScript itself with [`hot`](../hot), so the page updates when you edit a component. The first HTML comes from native Go, so it only changes after restarting the server.
+To see the components in a browser, run `go run ./app` and open <http://localhost:8080>. The server compiles the page's JavaScript itself when it starts, so restart it after an edit. For updates without that, see [Kwyte](https://github.com/termermc/kwyte).
 
 To see the output for an example:
 

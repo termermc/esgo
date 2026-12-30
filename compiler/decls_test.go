@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -262,5 +263,104 @@ setup true () => n
 `
 	if got.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
+	}
+}
+
+// TestDevelopmentForm checks what Config.Development promises to tools that change a
+// program while it runs, such as Kwyte.
+func TestDevelopmentForm(t *testing.T) {
+	p := newProject(t)
+	p.write("lib/lib.go", "package lib\n\nfunc Name() string { return \"lib\" }\n\nfunc Later() { c := make(chan int); <-c }\n")
+	main := `package main
+
+import "example.com/x/lib"
+
+type point struct{ x, y int }
+
+func (p *point) Sum() int { return p.x + p.y }
+
+type number int
+
+func (n number) Twice() int { return int(n) * 2 }
+
+func each(yield func(int) bool) { yield(1) }
+
+func main() {
+	for i := range each {
+		println(i)
+	}
+	println((&point{1, 2}).Sum(), number(2).Twice(), lib.Name())
+	lib.Later()
+}
+`
+	cfg := p.config(true)
+	cfg.Polyfills = "own/all.js"
+	compile := func(text string) *Result {
+		t.Helper()
+		p.write("main.go", text)
+		res, err := Compile(cfg, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := compile(main)
+	constructors := map[string]string{}
+	constructor := regexp.MustCompile(`constructor\(.*`)
+	starts, imports, polyfills := 0, 0, ""
+	for _, f := range res.Files {
+		if f.Package == "" {
+			if f.Path != cfg.Polyfills {
+				t.Errorf("the polyfills are in %s", f.Path)
+			}
+			polyfills = f.Code
+			continue
+		}
+		for _, d := range f.Decls {
+			ok := true
+			switch {
+			case d.Kind == FuncDecl:
+				ok = regexp.MustCompile(`^(async )?function\*? ` + regexp.QuoteMeta(d.JS) + `\(`).MatchString(d.Code)
+			case d.Kind == TypeDecl && d.Code != "":
+				ok = strings.HasPrefix(d.Code, "class "+d.JS+" ") && !strings.Contains(d.Code, "static ")
+				constructors[d.Name] = constructor.FindString(d.Code)
+			case d.Kind == ImportDecl && d.Name != "":
+				ok = strings.HasPrefix(d.Code, "import * as "+d.JS+" from ")
+			case d.Kind == ImportDecl:
+				imports++
+				ok = strings.HasPrefix(d.Code, "import { ") && strings.Contains(d.Code, "/own/all.js\"")
+			case d.Kind == InitDecl && d.Name == "main":
+				starts++
+			}
+			if !ok {
+				t.Errorf("%s: %s %s has the code %s", f.Path, d.Kind, d.JS, d.Code)
+			}
+		}
+	}
+	if starts != 1 || imports == 0 || constructors["point"] == "" {
+		t.Errorf("%d calls of main, %d imports of polyfills, and the constructors %q", starts, imports, constructors)
+	}
+	for _, f := range compile(strings.Replace(main, "return p.x + p.y", "return p.x * p.y", 1)).Files {
+		for _, d := range f.Decls {
+			if f.Package != "" && d.Kind == TypeDecl && d.Code != "" && constructor.FindString(d.Code) != constructors[d.Name] {
+				t.Errorf("the constructor of %s changed with a method", d.Name)
+			}
+		}
+	}
+	for _, f := range compile("package main\n\nfunc main() {}\n").Files {
+		if f.Package == "" && f.Code != polyfills {
+			t.Error("the polyfills depend on the program")
+		}
+	}
+
+	for _, name := range []string{"../all.js", "/all.js", "all"} {
+		cfg.Polyfills = name
+		if _, err := Compile(cfg, "."); err == nil || !strings.Contains(err.Error(), "Config.Polyfills") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	cfg.Polyfills = "main.js"
+	if _, err := Compile(cfg, "."); err == nil || !strings.Contains(err.Error(), "would both be compiled to main.js") {
+		t.Errorf("got %v", err)
 	}
 }

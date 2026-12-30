@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 	"pkg.termer.net/esgo/example/components/messages"
 	"pkg.termer.net/esgo/example/components/search"
 	"pkg.termer.net/esgo/example/ui"
-	"pkg.termer.net/esgo/hot"
 )
 
 const style = `body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }
@@ -79,11 +79,6 @@ func (s *store) page(w http.ResponseWriter, r *http.Request) {
 <div id="root">%s</div>
 <script type="application/json" id="props">%s</script>
 <script type="module" src="/js/main.js"></script>
-<script type="module">
-	import { connect, load } from "/js/@hot/client.js"
-	const ui = "pkg.termer.net/esgo/example/ui.js"
-	connect({ async updated({ latest, stale }) { (await load(ui)).Refresh(latest, stale) } })
-</script>
 </html>
 `, style, ui.RenderToString(Page, props), data)
 }
@@ -104,6 +99,28 @@ func sendMessages(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// modules serves the output of the compiler.
+func modules(res *compiler.Result) http.Handler {
+	files := map[string]string{}
+	for _, f := range res.Files {
+		files[f.Path], files[f.Path+".map"] = f.Code, f.SourceMap
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		text := files[r.URL.Path]
+		if text == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".js") {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		fmt.Fprint(w, text)
+	})
+}
+
 func main() {
 	addr := flag.String("addr", "localhost:8080", "`address` to listen on")
 	flag.Parse()
@@ -112,7 +129,11 @@ func main() {
 	http.HandleFunc("DELETE /cart/{id}", s.change)
 	http.HandleFunc("PUT /cart/{id}", s.change)
 	http.HandleFunc("GET /messages", sendMessages)
-	http.Handle("GET /js/", http.StripPrefix("/js", hot.NewServer(compiler.Config{SourceMaps: true}, "./app")))
+	res, err := compiler.Compile(compiler.Config{Development: true, SourceMaps: true}, "./app")
+	if err != nil {
+		log.Fatal(err)
+	}
+	http.Handle("GET /js/", http.StripPrefix("/js/", modules(res)))
 	log.Printf("http://%s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, nil))
 }

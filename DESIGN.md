@@ -711,7 +711,7 @@ Before compression, esbuild's files are about 2% smaller, because it also rewrit
 
 ### Tools for building on the compiler
 
-**Decided.** The compiler has no features for hot reloading or for any other specific tool. It exposes generic parts to build them from. Hot reloading is a separate package, `hot`, which only uses esgo's public API, so that it can move to its own module and anyone could write a different one. `eval` is acceptable in development.
+**Decided.** The compiler has no features for hot reloading or for any other specific tool. It exposes generic parts to build them from. Hot reloading is in [Kwyte](https://github.com/termermc/kwyte), which only uses esgo's public API, so anyone could write a different one.
 
 **Proposed.** The parts are:
 
@@ -720,61 +720,17 @@ Before compression, esbuild's files are about 2% smaller, because it also rewrit
 - `Diff` compares two results and says which declarations were added, removed, or changed. It does not judge whether a change can be applied to a running program. It keeps no state, so a server can handle pages that have different versions.
 - `Decl.SourceMap` creates a source map for one declaration when it is called. Storing them all took 141 MB for a program with 2.2 MB of code.
 - `Config.Output` can add code to modules. The source map comment is added after it.
+- `Config.Polyfills` is the path of the polyfills, for a tool that must know it.
+- The form of development output is part of the API, as far as `Config.Development` describes it: functions can be assigned to, packages are imported as namespaces, and so on. `TestDevelopmentForm` checks that. A tool that patches running programs could otherwise leave old code in place without an error.
 - Development builds include every polyfill, like other unused code, so that a function can start using one without the page needing a new polyfill file.
 
 The compiler's syntax tree is in an internal package, so these parts are the whole API.
 
-### Hot reloading
-
-**Proposed.** The `hot` package has three layers, and each can be used without those after it:
-
-- `Output` and `Plan` describe how to update a program. `Output` is a `Config.Output` that registers a function for each module, which calls `eval` inside it, so that new functions see the module's existing variables. `Plan` turns two results into a list of new declarations, or reasons to reload the page.
-- `client.js` applies updates in a browser, and shows compile errors on the page.
-- `Server` is an HTTP handler that serves the modules and sends updates to open pages. Every version has its own URLs, so a page never mixes versions.
-
-`hot` does not know about `ui`, or any other framework. After an update, it calls a function that the page provides, with two functions: `latest` returns the newest version of a function, and `stale` reports whether a function must be called again, given what it returned before. `ui.Refresh` uses them to restart stale components, and to render the others again with their state.
-
-What can be updated:
-
-| Change | Result |
-| --- | --- |
-| Functions and methods, including new ones | Replaced |
-| New constants, types, and uses of packages that are already loaded | Added |
-| Existing constants, types, and variables, or new variables | Reload |
-| `main`, `init`, and other code that runs at the start | Reload |
-| Packages that are not part of the program yet | Reload |
-| New functions of a dynamic package, when code outside of it starts using them | Reload |
-
-`Server.NeedsReload` can make this stricter. Updates are compared to the last version that the page applied, so that a component does not restart again when something else changes. Names that the page did not have when it loaded are passed into the scope of later updates.
-
-An edited component keeps its state if only the function that it returns changed. This works for any function that returns a function literal, so `hot` does not need to know what a component is. `Output` wraps those literals:
-
-```js
-return $keep("Counter", 0, "3k9x…", () => { … }, ($code, $v) => eval($code))
-```
-
-The wrapper always calls the newest version, which `eval` creates among the variables of the old one. The third argument is a hash of the code around the literals. If that changed, the old variables may not fit anymore, so the result is stale and the component starts again. The hash is of the JavaScript, so comments and formatting do not matter, but a variable that now needs to be boxed does. The wrapper takes about 0.2 µs to create and 10 ns per call.
-
-[Remix](https://github.com/remix-run/remix/tree/main/packages/component-hmr) splits components in the same way. It runs the whole module again, so it has to rewrite how new render functions refer to old variables. We do not, because of `eval`, and variables of the package keep their values too. The cost is that a page's content security policy must allow `eval` in development.
-
-A dynamic package that is loaded after an update catches up before it is used. For this, `Output` adds a line to the end of each module, which waits for the changes that it missed.
-
-Known limits:
-
-- Code that kept an old function, such as an event listener added outside `ui` or a function stored in a variable, keeps running the old version. `latest` can find the new one.
-- Goroutines that are already running finish with the old code.
-- A component loses its state if its setup changed, including functions that are declared there, such as event handlers outside of the render function.
-- In source maps, columns are slightly off on the line where a wrapped literal starts.
-- HTML that the server renders with native Go stays the same until the server restarts.
-- The server looks for changes by polling, while a page is connected.
-- Each open page uses a connection, and browsers only allow six per host with HTTP/1.1.
-- `ui`'s support for `Refresh` adds about 0.8 KB (0.2 KB compressed) to production builds, because the compiler cannot tell that it is never used.
-
 ## Framework requirements
 
-The framework is called [Kwy](https://github.com/termermc/kwy). Between it and esgo is [Kwyte](https://github.com/termermc/kwyte), which has the development server and builds, and which other frameworks can use too. It uses `hot` with its own connection to pages.
+The framework is called [Kwy](https://github.com/termermc/kwy). Between it and esgo is [Kwyte](https://github.com/termermc/kwyte), which has the development server and builds, and which other frameworks can use too. Hot reloading in the browser is also there.
 
-**Decided.** The framework is a separate project, and its server design is out of scope here, including how it reloads server code. esgo only needs to work nicely with it, including supporting hot module replacement in the browser.
+**Decided.** The framework is a separate project, and its server design is out of scope here, including how it reloads server code. esgo only needs to work nicely with it, including giving it what hot module replacement needs.
 
 **Proposed.** The framework needs these from esgo:
 
@@ -787,9 +743,9 @@ For hot module replacement, it also needs:
 - Fast repeated compiles in a long-lived process, with errors returned as structured data so a dev server can display them.
 - A list of the modules whose output changed, and what kind of change each one had. `Diff` provides this.
 - Development modules that can be updated in place. `Config.Output` can add this. Functions and classes can be reassigned from inside the module, and importers see the change without being reloaded.
-- A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`. `hot` reloads the whole page.
+- A fallback for changes that cannot be applied in place, such as to types, package variables, or `init`. Kwyte loads the whole page again.
 - Component identities that stay stable across compiles, using the same package path and function name as client entries.
-- Components that keep their state when only their render function changed. `hot` does this with `Decl.Funcs`.
+- Components that keep their state when only their render function changed. Kwyte does this with `Decl.Funcs`.
 
 ## Lessons from the examples
 
@@ -853,9 +809,7 @@ A `Temporal` object is not a good form for every `time.Time`. It would need a ve
 - [ ] Give the middle of inlined functions their own source position, instead of the call's.
 - [x] Write the browser side of `ui` in Go, and test it in a browser.
 - [x] Support `*T` between generic and other code when `T` is a struct.
-- [ ] `hot`: a setting to send events from another port, so that they do not use up the connections that browsers allow per host. Not urgent.
 - [x] Dynamic imports, for splitting code between pages.
-- [ ] `hot`: show the compiler's warnings.
 - [x] `json.Marshal`.
 - [ ] Decode JSON into everything that can be encoded, such as `*int` and arrays.
 - [x] An optional bundler for production builds.

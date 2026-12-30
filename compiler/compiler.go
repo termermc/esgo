@@ -19,7 +19,16 @@ type Config struct {
 	Env []string
 	// Tags holds extra build tags. js and esgo are always set.
 	Tags []string
-	// Development adds runtime checks, and keeps code that is not used.
+	// Development adds runtime checks, and keeps code that is not used. The modules also
+	// have a form that tools can rely on to change a program while it runs:
+	//
+	//   - Functions, and methods whose code is separate, are function declarations, so code
+	//     in their module can assign to them. Other modules only use them through an import.
+	//   - A Go package is imported as a namespace, and polyfills by name.
+	//   - Classes have no static members, and their constructor only depends on Decl.Type
+	//     and on the types in it.
+	//   - The module of a main package has an InitDecl with the name main, which calls it.
+	//   - The polyfill module always has all polyfills.
 	Development bool
 	// SourceMaps adds source maps to the output.
 	SourceMaps bool
@@ -31,6 +40,9 @@ type Config struct {
 	// External maps package paths to module URLs. These packages are imported
 	// from there instead of being compiled.
 	External map[string]string
+	// Polyfills is the path of the module with esgo's polyfills, relative to the output
+	// directory. The default is polyfills.js. Bundles do not have it.
+	Polyfills string
 	// Output, if set, can change the Code and SourceMap of each module before
 	// Compile returns it. It is only called for modules that are new or changed,
 	// so its result must only depend on the File. It must not change Decls. The hashes

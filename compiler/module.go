@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/types"
+	"io/fs"
 	"maps"
 	"path"
 	"reflect"
@@ -14,7 +15,8 @@ import (
 	"pkg.termer.net/esgo/compiler/internal/js"
 )
 
-const polyfillPath = "polyfills.js"
+// polyfillPath returns where the polyfills go.
+func (l *loader) polyfillPath() string { return cmp.Or(l.cfg.Polyfills, "polyfills.js") }
 
 // rewrite applies f to every expression in a tree, children first, and returns
 // the result. It modifies the tree.
@@ -53,7 +55,7 @@ func rewrite(n any, f func(ir.Expr) ir.Expr) any {
 // modulePaths decides where each package's module goes. Packages inside the
 // entry package's directory are placed relative to it, and others go in a
 // directory named after their import path.
-func modulePaths(pkgs []*loweredPkg, roots []*source) (map[string]string, error) {
+func modulePaths(pkgs []*loweredPkg, roots []*source, polyfills string) (map[string]string, error) {
 	base := roots[0].path
 	if len(roots) > 1 {
 		base = path.Dir(base)
@@ -64,7 +66,7 @@ func modulePaths(pkgs []*loweredPkg, roots []*source) (map[string]string, error)
 		}
 	}
 	out := map[string]string{}
-	used := map[string]string{polyfillPath: "esgo's polyfills"}
+	used := map[string]string{polyfills: "esgo's polyfills"}
 	for _, p := range pkgs {
 		file := p.path + ".js"
 		if p.path == base && !p.std {
@@ -109,7 +111,10 @@ func (p *program) generate(roots []*source) (*Result, int, error) {
 			pkgs = append(pkgs, pkg)
 		}
 	}
-	paths, err := modulePaths(pkgs, roots)
+	if f := p.polyfillPath(); !fs.ValidPath(f) || path.Ext(f) != ".js" {
+		return nil, 0, fmt.Errorf("Config.Polyfills must be a relative path that ends with .js, not %q", f)
+	}
+	paths, err := modulePaths(pkgs, roots, p.polyfillPath())
 	if err != nil {
 		return nil, 0, err
 	}
@@ -533,7 +538,7 @@ func (g *gen) module(paths map[string]string) File {
 	}
 	if len(g.polyfills) > 0 {
 		names := slices.Sorted(maps.Keys(g.polyfills))
-		printed(js.Import{Names: names, From: relative(g.path, polyfillPath)}, Decl{Kind: ImportDecl, JS: strings.Join(names, ",")})
+		printed(js.Import{Names: names, From: relative(g.path, g.polyfillPath())}, Decl{Kind: ImportDecl, JS: strings.Join(names, ",")})
 	}
 	for _, it := range body {
 		if it.blank && len(out) > 0 {
@@ -548,7 +553,7 @@ func (g *gen) module(paths map[string]string) File {
 		if s := g.sources[pkg]; s != nil && s.external != "" {
 			i.Path = s.external
 		} else if pkg == "" {
-			i.Path = polyfillPath
+			i.Path = g.polyfillPath()
 		}
 		f.Imports = append(f.Imports, i)
 	}
