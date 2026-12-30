@@ -15,3 +15,7 @@ Non-goals:
  - Emitting TypeScript
  - Writing libraries to be consumed by JavaScript
  - Making existing code not meant for esgo work out-of-the-box
+
+## Status
+
+This is alpha-quality software and needs a lot of work and documentation. Use at your own risk until a 1.0 release.
