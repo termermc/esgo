@@ -266,6 +266,10 @@ export function unmarshal(text, fromJSON, target) {
 	}
 }
 
+export const toBase64 = (b) => btoa(Array.from(b, (c) => String.fromCharCode(c)).join(""))
+
+export const fromBase64 = (s) => Array.from(atob(s), (c) => c.charCodeAt(0))
+
 // Returns the text that a method such as MarshalText returned. marshal returns the error.
 export function marshalText([text, err]) {
 	if (err != null) throw { err }

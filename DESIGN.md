@@ -484,7 +484,8 @@ func Split(s, sep string) []string {
 - The fields of an embedded struct are in the same JSON object, as in Go, and which of several fields with the same name counts is decided when compiling. The struct's own encoder and decoder do the work: `{ ...Base_toJSON(x.Base), N: x.N }` and `Base_fromJSON(v, m.Base)`. The fields are only written out where an outer field hides one of them. The option `embed` does the same for a field with a name. Limits:
   - An embedded map, or another type that is not a struct, needs a JSON name.
   - Decoding into a nil pointer to an unexported struct type creates the struct, but fails in Go.
-- JSON does not support the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
+- `[]byte` and `[N]byte` are base64 strings, using `btoa` and `atob`. In `encoding/json`, arrays are lists of numbers, as in Go. Unlike Go, decoding accepts missing padding and spaces, a nil `[]byte` is `""` in `encoding/json` too, and that package does not accept a list of numbers for a `[]byte`. The `toBase64` method of `Uint8Array` is faster, but not in all browsers yet.
+- JSON does not support the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, or types that contain themselves without a struct, such as `type tree []tree`, yet.
 - `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
 - `errors.AsType` works for every type that can be checked for. In a generic function that calls it with its own type parameter, that parameter must be a pointer to a struct.
 - `errors.As(err, &nf)` works for every type that can be checked for. The compiler passes two functions instead of the target, so that `nf` stays a normal variable: `errors.As(err, (e) => e instanceof notFound, (e) => { nf = e })`.
@@ -890,7 +891,7 @@ A `Temporal` object is not a good form for every `time.Time`. It would need a ve
 - [x] `json.Marshal`.
 - [x] Decode JSON into everything that can be encoded, such as `*int` and arrays.
 - [x] JSON for `time.Time`.
-- [ ] JSON for `[]byte`.
+- [x] JSON for `[]byte`.
 - [x] An optional bundler for production builds.
 - [x] `select`, iterator functions, small integers, and `defer` with early returns.
 - [ ] [Time zones](#time-zones), and then formatting and parsing times.

@@ -529,8 +529,8 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		}
 		return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.toPtr(ifNotNull(l.decode(c, to, x, elem, n), x), elem)}
 	case *types.Slice:
-		if isByte(u.Elem()) {
-			break
+		if isBase64(c, t) {
+			return &ir.Call{Fun: &ir.Polyfill{Name: "fromBase64"}, Args: []ir.Expr{&ir.Binary{Op: "??", X: x, Y: &ir.StrLit{}}}}
 		}
 		if f := l.decodeEach(c, u.Elem(), false, n); f != nil {
 			x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
@@ -538,8 +538,8 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		return &ir.Binary{Op: "??", X: x, Y: &ir.Array{}}
 	case *types.Array:
 		if !c.V1 { // it must have the right length
-			if isByte(u.Elem()) {
-				break
+			if isBase64(c, t) {
+				return &ir.Cond{Test: isNull, A: orOld(), B: &ir.Call{Fun: &ir.Polyfill{Name: "fromBase64"}, Args: []ir.Expr{x}}}
 			}
 			if f := l.decodeEach(c, u.Elem(), false, n); f != nil {
 				x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
@@ -652,6 +652,21 @@ func jsonMethod(t types.Type, prefix string) string {
 		return methodOf(t, "MarshalJSON", "AppendText", "MarshalText")
 	}
 	return methodOf(t, "UnmarshalJSON", "UnmarshalText")
+}
+
+// isBase64 reports whether JSON has the slice or array type t as a base64 string.
+// encoding/json only does that for slices, but also if the type of the bytes has a name.
+func isBase64(c *ir.Codec, t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		if c.V1 {
+			return isByte(u.Elem()) && jsonMethod(u.Elem(), "Marshal") == "" && jsonMethod(u.Elem(), "Unmarshal") == ""
+		}
+		return types.Identical(u.Elem(), types.Typ[types.Uint8])
+	case *types.Array:
+		return !c.V1 && types.Identical(u.Elem(), types.Typ[types.Uint8])
+	}
+	return false
 }
 
 // keyMethod is like jsonMethod, for the type of the keys of a map. encoding/json only uses
@@ -1134,13 +1149,15 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr
 	case *types.Pointer:
 		return orNull(l.encode(c, l.deref(x, u.Elem()), u.Elem(), n))
 	case *types.Slice:
-		if !isByte(u.Elem()) {
-			return each(x, u.Elem())
+		if isBase64(c, t) {
+			return &ir.Call{Fun: &ir.Polyfill{Name: "toBase64"}, Args: []ir.Expr{x}}
 		}
+		return each(x, u.Elem())
 	case *types.Array:
-		if c.V1 || !isByte(u.Elem()) {
-			return each(x, u.Elem())
+		if isBase64(c, t) {
+			return &ir.Call{Fun: &ir.Polyfill{Name: "toBase64"}, Args: []ir.Expr{x}}
 		}
+		return each(x, u.Elem())
 	case *types.Map:
 		if !jsonKey(u) {
 			break

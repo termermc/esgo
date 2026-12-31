@@ -370,7 +370,6 @@ func jsonText() {
 
 func jsonV2() {
 	_, _ = json.Marshal(time.Second)       // want "using JSON with time.Duration, which has no format in encoding/json/v2 (use a number or a string) is not supported yet"
-	_, _ = json.Marshal([2]byte{})         // want "encoding [2]byte as JSON is not supported yet"
 	_, _ = json.Marshal(noJSON{})          // want "using JSON with a struct that has no exported fields is not supported yet"
 	_, _ = json.Marshal(1, nil)            // want "json.Marshal with options is not supported yet"
 	_ = json.Unmarshal(nil, new(int), nil) // want "json.Unmarshal with options, or with the results of another call is not supported yet"
@@ -411,7 +410,6 @@ func encodes(v any) {
 	_, _ = json.Marshal(zeroJSON[int]{1})          // want "the option omitzero in the JSON tag of a field whose type is a type parameter is not supported yet"
 	_, _ = json.Marshal(keyJSON[string]{})         // want "encoding map[K]int as JSON is not supported yet"
 	_, _ = json.Marshal(map[string]any{"a": 1})    // want "encoding an interface as JSON (use a struct instead) is not supported yet"
-	_, _ = json.Marshal([]byte("a"))               // want "encoding []byte as JSON is not supported yet"
 	_, _ = json.Marshal(struct {                   // want "the string option in JSON tags is not supported yet"
 		N int `json:",string"`
 	}{})
@@ -427,8 +425,6 @@ func encodes(v any) {
 	_ = json.Unmarshal(nil, unknown)         // want "json.Unmarshal into something other than a pointer is not supported yet"
 	_ = json.Unmarshal(nil, &boxJSON[any]{}) // want "decoding JSON into any is not supported yet"
 	_ = json.Unmarshal(nil, &treeJSON{})     // want "using JSON with the recursive type treeJSON is not supported yet"
-	var bytes []byte
-	_ = json.Unmarshal(nil, &bytes) // want "decoding JSON into []byte is not supported yet"
 	var raw []rawJSON
 	_ = json.Unmarshal(nil, &raw) // want "decoding JSON with UnmarshalJSONFrom is not supported yet"
 	unmarshals[map[bool]int]()    // want "decoding JSON into map[bool]int is not supported yet"

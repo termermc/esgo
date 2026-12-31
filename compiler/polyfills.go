@@ -253,6 +253,8 @@ function unmarshal(text, fromJSON, target) {
 		return e.err ?? new JSError(e)
 	}
 }`},
+	{"toBase64", nil, `const toBase64 = (b) => btoa(Array.from(b, (c) => String.fromCharCode(c)).join(""))`},
+	{"fromBase64", nil, `const fromBase64 = (s) => Array.from(atob(s), (c) => c.charCodeAt(0))`},
 	{"marshalText", []string{"decodeUTF8"}, `// Returns the text that a method such as MarshalText returned. marshal returns the error.
 function marshalText([text, err]) {
 	if (err != null) throw { err }
