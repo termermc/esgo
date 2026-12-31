@@ -258,6 +258,17 @@ function marshalText([text, err]) {
 	if (err != null) throw { err }
 	return decodeUTF8(text)
 }`},
+	{"marshalJSON", []string{"decodeUTF8"}, `// Returns the value of the JSON that MarshalJSON returned. marshal returns the error.
+function marshalJSON([text, err]) {
+	if (err != null) throw { err }
+	return JSON.parse(decodeUTF8(text))
+}`},
+	{"unmarshalJSON", []string{"encodeUTF8"}, `// Calls UnmarshalJSON of what p points to, unless x is undefined. unmarshal returns the error.
+function unmarshalJSON(p, x, method) {
+	const err = x === undefined ? null : method(p, encodeUTF8(JSON.stringify(x)))
+	if (err != null) throw { err }
+	return p
+}`},
 	{"unmarshalText", []string{"encodeUTF8"}, `// Calls UnmarshalText of what p points to, unless x is null. unmarshal returns the error.
 function unmarshalText(p, x, method) {
 	const err = x == null ? null : method(p, encodeUTF8(x))

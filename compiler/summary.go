@@ -174,7 +174,7 @@ func (p *program) factsSummary(s *source) string {
 			continue
 		}
 		b.Reset()
-		fmt.Fprintln(&b, key, f.Async, f.CallsRecover)
+		fmt.Fprintln(&b, key, f.Async, f.CallsRecover, f.ToJSON != nil)
 		fmt.Fprintln(&b, sortedHidden(f.Hidden))
 		for _, m := range []map[int]bool{f.WritesParam, f.Stores, f.Compares, f.Boxes, f.Keeps, f.Tasks, f.Effects.params} {
 			fmt.Fprintln(&b, slices.Sorted(maps.Keys(m)))

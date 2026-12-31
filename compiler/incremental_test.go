@@ -439,3 +439,23 @@ func TestIncrementalJSON(t *testing.T) {
 		}
 	}
 }
+
+// TestIncrementalMarshalJSON changes whether a method has a function that returns the value,
+// which other packages call.
+func TestIncrementalMarshalJSON(t *testing.T) {
+	p := newProject(t)
+	kind := "package kind\n\nimport \"encoding/json/v2\"\n\ntype Kind int\n\nfunc (k Kind) MarshalJSON() ([]byte, error) {\n\tBODY\n}\n\nvar _, _ = json.Marshal(1)\n"
+	p.write("main.go", "package main\n\nimport (\n\t\"encoding/json/v2\"\n\n\t\"example.com/x/kind\"\n)\n\nfunc main() {\n\tdata, _ := json.Marshal([]kind.Kind{1})\n\tprintln(string(data))\n}\n")
+	for _, dev := range []bool{false, true} {
+		var c *Compiler
+		for _, body := range []string{"return json.Marshal(int(k))", "return []byte(`2`), nil", "return json.Marshal(struct{ K int }{int(k)})", "data, err := json.Marshal(3)\n\treturn data, err"} {
+			p.write("kind/kind.go", strings.Replace(kind, "BODY", body, 1))
+			if c == nil {
+				c = New(p.config(dev))
+			}
+			if _, err := p.same(c, dev, "."); err != nil {
+				t.Fatal(body, err)
+			}
+		}
+	}
+}

@@ -1028,6 +1028,8 @@ func (l *lower) returnStmt(s *ast.ReturnStmt) {
 	results := ctx.sig.Results()
 	var x ir.Expr
 	switch {
+	case ctx.marshal != "":
+		x = l.returnJSON(s)
 	case ctx.jsArgs != nil:
 		if len(s.Results) == 1 && !l.info.Types[s.Results[0]].IsNil() {
 			x = l.jsArg(s.Results[0])

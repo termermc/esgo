@@ -394,11 +394,11 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 	if isTime(t) {
 		return &ir.Cond{Test: isNull, A: orOld(), B: &ir.Call{Fun: dateParse(), Args: []ir.Expr{x}}}
 	}
-	if m := jsonMethod(t, "Unmarshal"); m == "UnmarshalText" && !isInterface(t) {
+	if m := jsonMethod(t, "Unmarshal"); jsonSignatures[m] != "" && !isInterface(t) {
 		if l.structType(t) != nil && l.typeInfo(t).Ref {
 			old = nil
 		}
-		return l.deref(l.decodeText(c, orOld(), x, t, n), t)
+		return l.deref(l.decodeWith(c, m, orOld(), x, t, n), t)
 	} else if m != "" {
 		return c.Problem("decoding JSON with " + m)
 	}
@@ -430,12 +430,12 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		}
 	case *types.Pointer:
 		elem := u.Elem()
-		if typeParam(elem) == nil && !isTime(elem) && !isInterface(elem) && jsonMethod(elem, "Unmarshal") == "UnmarshalText" {
+		if m := jsonMethod(elem, "Unmarshal"); jsonSignatures[m] != "" && typeParam(elem) == nil && !isTime(elem) && !isInterface(elem) {
 			start := l.zero(elem, n)
 			if old != nil && !l.needsBox(elem) {
 				start = &ir.Binary{Op: "??", X: old.Expr, Y: start}
 			}
-			return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.decodeText(c, start, x, elem, n)}
+			return &ir.Cond{Test: isNull, A: &ir.Null{}, B: l.decodeWith(c, m, start, x, elem, n)}
 		}
 		var to *oldValue
 		if l.structType(elem) != nil && old != nil {
@@ -475,9 +475,9 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 			return c.Problem(durationProblem)
 		}
 		var key ir.Expr
-		if m := jsonMethod(u.Key(), "Unmarshal"); m == "UnmarshalText" {
+		if m := keyMethod(c, u.Key(), "Unmarshal"); jsonSignatures[m] != "" {
 			k := &ir.Local{Name: "k"}
-			key = arrow(l.decode(c, nil, &ir.LocalRef{Local: k}, u.Key(), n), k)
+			key = arrow(l.deref(l.decodeWith(c, m, l.zero(u.Key(), n), &ir.LocalRef{Local: k}, u.Key(), n), u.Key()), k)
 		} else if m != "" {
 			return c.Problem("decoding JSON with " + m)
 		} else if !isString(u.Key()) {
@@ -557,33 +557,55 @@ func jsonMethod(t types.Type, prefix string) string {
 	if _, ok := types.Unalias(t).(*types.Pointer); ok {
 		return "" // the type that it points to is checked too
 	}
-	for _, m := range []string{prefix + "JSON", prefix + "JSONTo", prefix + "JSONFrom"} {
+	for _, m := range []string{prefix + "JSONTo", prefix + "JSONFrom"} {
 		if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m); obj != nil {
 			return m
 		}
 	}
-	return textMethod(t, prefix)
+	if prefix == "Marshal" {
+		return methodOf(t, "MarshalJSON", "AppendText", "MarshalText")
+	}
+	return methodOf(t, "UnmarshalJSON", "UnmarshalText")
 }
 
-// textMethod returns the name of the method with which t converts itself to or from text, or
-// "". As in Go, methods with another signature do not count.
-func textMethod(t types.Type, prefix string) string {
-	names := map[string]string{"AppendText": "func([]byte) ([]byte, error)", "MarshalText": "func() ([]byte, error)"}
-	order := []string{"AppendText", "MarshalText"}
-	if prefix == "Unmarshal" {
-		names, order = map[string]string{"UnmarshalText": "func([]byte) error"}, []string{"UnmarshalText"}
+// keyMethod is like jsonMethod, for the type of the keys of a map. encoding/json only uses
+// methods for text there, and not to encode strings.
+func keyMethod(c *ir.Codec, t types.Type, prefix string) string {
+	switch {
+	case !c.V1:
+		return jsonMethod(t, prefix)
+	case prefix == "Unmarshal":
+		return methodOf(t, "UnmarshalText")
+	case isString(t):
+		return ""
 	}
-	for _, m := range order {
+	return methodOf(t, "AppendText", "MarshalText")
+}
+
+var jsonSignatures = map[string]string{
+	"MarshalJSON":   "func() ([]byte, error)",
+	"MarshalText":   "func() ([]byte, error)",
+	"AppendText":    "func([]byte) ([]byte, error)",
+	"UnmarshalJSON": "func([]byte) error",
+	"UnmarshalText": "func([]byte) error",
+}
+
+// methodOf returns the first of the names that is a method of t, or "". As in Go, methods
+// with another signature do not count.
+func methodOf(t types.Type, names ...string) string {
+	for _, m := range names {
 		obj, _, _ := types.LookupFieldOrMethod(t, true, nil, m)
-		if fn, ok := obj.(*types.Func); ok {
-			sig := fn.Signature()
-			plain := types.NewSignatureType(nil, nil, nil, unnamed(sig.Params()), unnamed(sig.Results()), sig.Variadic())
-			if types.TypeString(plain, nil) == names[m] {
-				return m
-			}
+		if fn, ok := obj.(*types.Func); ok && hasJSONSignature(fn) {
+			return m
 		}
 	}
 	return ""
+}
+
+func hasJSONSignature(fn *types.Func) bool {
+	sig := fn.Signature()
+	plain := types.NewSignatureType(nil, nil, nil, unnamed(sig.Params()), unnamed(sig.Results()), sig.Variadic())
+	return types.TypeString(plain, nil) == jsonSignatures[fn.Name()]
 }
 
 func unnamed(t *types.Tuple) *types.Tuple {
@@ -594,13 +616,13 @@ func unnamed(t *types.Tuple) *types.Tuple {
 	return types.NewTuple(out...)
 }
 
-// callText calls a method of t with the given name. ptr returns a pointer to the value x.
-func (l *lower) callText(c *ir.Codec, name string, t types.Type, x ir.Expr, ptr func() ir.Expr, args []ir.Expr, n ast.Node) ir.Expr {
+// callMethod calls a method of t with the given name. ptr returns a pointer to the value x.
+func (l *lower) callMethod(c *ir.Codec, name string, t types.Type, x ir.Expr, ptr func() ir.Expr, args []ir.Expr, n ast.Node) ir.Expr {
 	sel := types.NewMethodSet(t).Lookup(nil, name)
 	if sel == nil || x == nil {
 		sel = types.NewMethodSet(types.NewPointer(t)).Lookup(nil, name)
 		x = ptr()
-		if c.V1 && name != "UnmarshalText" {
+		if c.V1 && !strings.HasPrefix(name, "Unmarshal") {
 			// Whether Go calls it depends on where the value is.
 			return c.Problem("using encoding/json with " + name + " of a pointer")
 		}
@@ -612,21 +634,130 @@ func (l *lower) callText(c *ir.Codec, name string, t types.Type, x ir.Expr, ptr 
 	return l.methodCall(n, x, sel, fn, nil, args, ir.Layout{})
 }
 
-// encodeText returns the text of x, whose type has a method for that.
-func (l *lower) encodeText(c *ir.Codec, name string, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
+// encodeWith converts x, whose type has the named method for that.
+func (l *lower) encodeWith(c *ir.Codec, name string, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
 	var args []ir.Expr
 	if name == "AppendText" {
 		args = []ir.Expr{&ir.Array{}}
 	}
-	result := l.callText(c, name, t, x, func() ir.Expr { return l.toPtr(x, t) }, args, n)
-	return &ir.Call{Fun: &ir.Polyfill{Name: "marshalText"}, Args: []ir.Expr{result}}
+	result := l.callMethod(c, name, t, x, func() ir.Expr { return l.toPtr(x, t) }, args, n)
+	polyfill := "marshalText"
+	if name == "MarshalJSON" {
+		fn, _, _ := types.LookupFieldOrMethod(t, true, nil, name)
+		if call, ok := result.(*ir.Call); ok {
+			if sym := l.factsFor(funcKey(fn.(*types.Func))).ToJSON; sym != nil {
+				call.Fun = &ir.SymRef{Sym: sym}
+				return call
+			}
+		}
+		polyfill = "marshalJSON"
+	}
+	return &ir.Call{Fun: &ir.Polyfill{Name: polyfill}, Args: []ir.Expr{result}}
 }
 
-// decodeText returns a pointer to a value of type t that UnmarshalText sets, unless x is null.
-func (l *lower) decodeText(c *ir.Codec, old, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
+// decodeWith returns a pointer to a value of type t that the named method sets.
+func (l *lower) decodeWith(c *ir.Codec, name string, old, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
 	p, b := &ir.Local{Name: "p"}, &ir.Local{Name: "b"}
-	set := l.callText(c, "UnmarshalText", t, nil, func() ir.Expr { return &ir.LocalRef{Local: p} }, []ir.Expr{&ir.LocalRef{Local: b}}, n)
-	return &ir.Call{Fun: &ir.Polyfill{Name: "unmarshalText"}, Args: []ir.Expr{l.toPtr(old, t), x, arrow(set, p, b)}}
+	set := l.callMethod(c, name, t, nil, func() ir.Expr { return &ir.LocalRef{Local: p} }, []ir.Expr{&ir.LocalRef{Local: b}}, n)
+	polyfill := "unmarshalText"
+	if name == "UnmarshalJSON" {
+		polyfill = "unmarshalJSON"
+	}
+	return &ir.Call{Fun: &ir.Polyfill{Name: polyfill}, Args: []ir.Expr{l.toPtr(old, t), x, arrow(set, p, b)}}
+}
+
+// A MarshalJSON method that returns json.Marshal(y) would create text that the encoder of
+// another type has to parse again. So the code of such a method becomes a function T_toJSON,
+// which returns the value that y has in JSON, and the method passes that to json.Marshal.
+
+// marshalVersion returns the polyfill that such a method uses, or "" for other functions.
+func (l *lower) marshalVersion(d *ast.FuncDecl, fn *types.Func) string {
+	if fn.Name() != "MarshalJSON" || recvNamed(fn) == nil || !hasJSONSignature(fn) || fn.Signature().RecvTypeParams().Len() > 0 {
+		return ""
+	}
+	if key := funcKey(fn); l.factsFor(key).Async || len(l.directives[key]) > 0 {
+		return ""
+	}
+	name, ok := "", true
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.DeferStmt, *ast.RangeStmt:
+			// Deferred functions can change results. Loops over functions return differently.
+			if r, isRange := n.(*ast.RangeStmt); isRange {
+				if _, isFunc := core(l.info.TypeOf(r.X)).(*types.Signature); !isFunc {
+					return true
+				}
+			}
+			ok = false
+		case *ast.ReturnStmt:
+			if len(n.Results) == 2 && l.info.Types[n.Results[0]].IsNil() {
+				return true // an error
+			}
+			version := ""
+			if len(n.Results) == 1 {
+				if call, isCall := ast.Unparen(n.Results[0]).(*ast.CallExpr); isCall && len(call.Args) == 1 {
+					if callee := calledFunc(l.info, call); callee != nil {
+						switch funcKey(callee) {
+						case jsonPath + ".Marshal":
+							version = "marshalV1"
+						case jsonPath + "/v2.Marshal":
+							version = "marshal"
+						}
+					}
+				}
+			}
+			ok = ok && version != "" && (name == "" || name == version)
+			name = version
+		}
+		return ok
+	})
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// returnJSON lowers a return statement of a method for which marshalVersion is set.
+func (l *lower) returnJSON(s *ast.ReturnStmt) ir.Expr {
+	if len(s.Results) == 2 {
+		// This throws the error.
+		failed := &ir.Array{Elems: []ir.Expr{&ir.Array{}, l.expr(s.Results[1])}}
+		return &ir.Call{Fun: &ir.Polyfill{Name: "marshalJSON"}, Args: []ir.Expr{failed}}
+	}
+	y := ast.Unparen(s.Results[0]).(*ast.CallExpr).Args[0]
+	c := &ir.Codec{V1: l.fn.marshal == "marshalV1"}
+	defer l.reportCodec(c, true, y)
+	value := l.marshaled(y)
+	if ref, ok := value.(*ir.LocalRef); ok {
+		return l.encode(c, ref, l.info.TypeOf(y), y)
+	}
+	local := &ir.Local{Name: "v"}
+	ref := &ir.LocalRef{Local: local}
+	v := l.encode(c, ref, l.info.TypeOf(y), y)
+	if v == ir.Expr(ref) {
+		return value
+	}
+	if call, ok := v.(*ir.Call); ok && len(call.Args) > 0 && call.Args[0] == ir.Expr(ref) {
+		if _, ok := call.Fun.(*ir.JSON); ok {
+			call.Args[0] = value
+			return call
+		}
+	}
+	l.emit(&ir.Declare{Locals: []*ir.Local{local}, Inits: []ir.Expr{value}})
+	return v
+}
+
+// wrapJSON declares a method for which marshalVersion is set. f has its code.
+func (l *lower) wrapJSON(d *ast.FuncDecl, fn *types.Func, ctx *funcCtx, f *ir.Func, blank bool) {
+	sym := l.sym(l.src.path, recvNamed(fn).Obj().Name()+"_toJSON", ir.SymFunc, false)
+	x := &ir.Local{Name: "x"}
+	marshal := &ir.Call{Fun: &ir.Polyfill{Name: ctx.marshal}, Args: []ir.Expr{&ir.LocalRef{Local: x}, &ir.SymRef{Sym: sym}}}
+	method := &ir.Func{Params: []*ir.Local{x}, Body: []ir.Stmt{&ir.Return{X: marshal}}}
+	l.pkg.decls = append(l.pkg.decls,
+		&ir.Decl{Sym: l.funcSym(fn), Name: ctx.name, Type: ctx.sig, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: method, BlankBefore: blank},
+		&ir.Decl{Sym: sym, Name: ctx.name, Type: ctx.sig, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: true})
 }
 
 // encodeFields makes a plain object from the struct x. JSON.stringify leaves out
@@ -642,7 +773,7 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 		}
 		empty, zero := slices.Contains(field.opts, "omitempty"), slices.Contains(field.opts, "omitzero")
 		orUndefined := func() ir.Expr {
-			if textMethod(t, "Marshal") != "" { // the text of a zero value does not have to be empty
+			if jsonMethod(t, "Marshal") != "" { // the JSON of a zero value does not have to be empty
 				return &ir.Cond{Test: in, A: v, B: &ir.Undefined{}}
 			}
 			return &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
@@ -721,7 +852,9 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 	if isPtr {
 		t = p.Elem()
 	}
-	if !isTime(t) && textMethod(t, "Marshal") != "" {
+	if m := jsonMethod(t, "Marshal"); m == "MarshalJSON" && !isTime(t) {
+		return &ir.Call{Fun: &ir.Polyfill{Name: "omitEmpty"}, Args: []ir.Expr{v}}
+	} else if m != "" && !isTime(t) {
 		return &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
 	}
 	if isTime(t) {
@@ -778,8 +911,8 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr
 		date := &ir.NewExpr{Fun: &ir.Global{Name: "Date"}, Args: []ir.Expr{x}}
 		return &ir.Call{Fun: &ir.Member{X: date, Name: "toISOString"}}
 	}
-	if m := jsonMethod(t, "Marshal"); (m == "MarshalText" || m == "AppendText") && !isInterface(t) {
-		return l.encodeText(c, m, x, t, n)
+	if m := jsonMethod(t, "Marshal"); jsonSignatures[m] != "" && !isInterface(t) {
+		return l.encodeWith(c, m, x, t, n)
 	} else if m != "" {
 		return c.Problem("encoding JSON with " + m)
 	}
@@ -844,8 +977,10 @@ func (l *lower) encode(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr
 		at := func(i string) ir.Expr { return &ir.Index{X: &ir.LocalRef{Local: kv}, I: &ir.Lit{Text: i}} }
 		key, value := at("0"), at("1")
 		k := key
-		if m := jsonMethod(u.Key(), "Marshal"); m != "" && !(c.V1 && isString(u.Key())) {
-			k = l.encode(c, key, u.Key(), n)
+		if m := keyMethod(c, u.Key(), "Marshal"); jsonSignatures[m] != "" {
+			k = l.encodeWith(c, m, key, u.Key(), n)
+		} else if m != "" {
+			return c.Problem("encoding JSON with " + m)
 		}
 		entries := x
 		if v := l.encode(c, value, u.Elem(), n); v != value || k != key {

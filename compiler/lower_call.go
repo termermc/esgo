@@ -176,7 +176,7 @@ func (l *lower) specialCall(call *ast.CallExpr, fn *types.Func) (ir.Expr, bool) 
 		if v1 {
 			name = "marshalV1"
 		}
-		return &ir.Call{Fun: &ir.Polyfill{Name: name}, Args: []ir.Expr{l.expr(x), l.encoder(l.info.TypeOf(x), v1, x)}}, true
+		return &ir.Call{Fun: &ir.Polyfill{Name: name}, Args: []ir.Expr{l.marshaled(x), l.encoder(l.info.TypeOf(x), v1, x)}}, true
 	case "slices.Concat":
 		s, ok := core(l.info.TypeOf(call)).(*types.Slice)
 		if !ok || !l.copied(s.Elem()) || call.Ellipsis.IsValid() {
@@ -1107,8 +1107,8 @@ func (l *lower) conversion(call *ast.CallExpr) ir.Expr {
 	if b, ok := ut.(*types.Basic); ok && b.Kind() == types.Float32 && !isInteger(from) {
 		return &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Math"}, Name: "fround"}, Args: []ir.Expr{x}}
 	}
-	if l.structType(to) != nil && l.typeInfo(to) != l.typeInfo(from) {
-		return l.unsupported(call, "converting between struct types")
+	if l.changesStruct(call) {
+		return l.convertStruct(x, to)
 	}
 	if _, ok := ut.(*types.Slice); ok {
 		if _, ok := uf.(*types.Array); ok {
@@ -1116,6 +1116,51 @@ func (l *lower) conversion(call *ast.CallExpr) ir.Expr {
 		}
 	}
 	return l.convert(arg, x, to)
+}
+
+// changesStruct reports whether call converts a struct to another struct type.
+func (l *lower) changesStruct(call *ast.CallExpr) bool {
+	if !l.info.Types[call.Fun].IsType() || len(call.Args) != 1 {
+		return false
+	}
+	to, from := l.info.TypeOf(call), l.info.TypeOf(call.Args[0])
+	return l.structType(to) != nil && l.structType(from) != nil && l.typeInfo(to) != l.typeInfo(from)
+}
+
+// convertStruct creates a struct of type t with the fields of x, whose type has the same ones.
+// It could need another class, and the original could change later.
+func (l *lower) convertStruct(x ir.Expr, t types.Type) ir.Expr {
+	from := x
+	var param *ir.Local
+	if !isSimpleRef(x) {
+		param = &ir.Local{Name: "x"}
+		from = &ir.LocalRef{Local: param}
+	}
+	s := l.structType(t)
+	c := &ir.Construct{Type: l.typeInfo(t), Fields: make([]ir.Expr, s.NumFields())}
+	for i := range c.Fields {
+		field := s.Field(i)
+		c.Fields[i] = &ir.Member{X: from, Name: field.Name()}
+		if l.copied(field.Type()) {
+			c.Fields[i] = &ir.Copy{X: c.Fields[i], Type: field.Type()}
+		}
+	}
+	if param == nil {
+		return c
+	}
+	return &ir.Call{Fun: &ir.Func{Params: []*ir.Local{param}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: c}}}, Args: []ir.Expr{x}}
+}
+
+// marshaled lowers the argument of json.Marshal. The encoder only reads the fields of a
+// struct, so converting it to another type does not need a new one.
+func (l *lower) marshaled(e ast.Expr) ir.Expr {
+	for {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok || !l.changesStruct(call) {
+			return l.expr(e)
+		}
+		e = call.Args[0]
+	}
 }
 
 func isByte(t types.Type) bool {

@@ -211,7 +211,7 @@ func (l *lower) isFresh(e ast.Expr) bool {
 		return true
 	case *ast.CallExpr:
 		if l.info.Types[e.Fun].IsType() {
-			return l.isFresh(e.Args[0])
+			return l.changesStruct(e) || l.isFresh(e.Args[0])
 		}
 		if fn := calledFunc(l.info, e); fn != nil {
 			// A generic function does not copy the values it returns.

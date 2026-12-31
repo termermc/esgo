@@ -61,7 +61,8 @@ type funcCtx struct {
 	params  map[*types.Var]int
 	tparams []*types.TypeParam // of the outermost function
 	hidden  map[hiddenArg]*ir.Local
-	codec   bool // for the codec of a struct
+	codec   bool   // for the codec of a struct
+	marshal string // see marshalVersion
 	defers  *deferCtx
 	state   *ir.Local // panic state, in a deferred function that recovers
 	jsArgs  *jsArgs
@@ -400,6 +401,14 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 	// Give every hidden argument that is known to be needed a parameter.
 	hidden := ctx.addHidden()
 	l.fn = nil
+	ctx.marshal = l.marshalVersion(d, fn)
+	if has := facts.ToJSON != nil; has != (ctx.marshal != "") {
+		facts.ToJSON = nil
+		if !has {
+			facts.ToJSON = l.sym(l.src.path, recvNamed(fn).Obj().Name()+"_toJSON", ir.SymFunc, false)
+		}
+		l.changed = true
+	}
 	f := l.function(ctx, d.Recv, d.Type, d.Body, hidden)
 	l.findKept(ctx)
 	l.findHeld(ctx, f)
@@ -420,6 +429,10 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 		return
 	}
 	f.Body = returnPointer(f.Body)
+	if ctx.marshal != "" {
+		l.wrapJSON(d, fn, ctx, f, blank)
+		return
+	}
 	if ctx.inline {
 		l.setInline(d, facts, f)
 	} else {

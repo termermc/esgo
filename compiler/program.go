@@ -71,6 +71,8 @@ type funcFacts struct {
 	Tasks map[int]bool
 	// Inline is the body to use at calls, for //js:inline functions.
 	Inline *inlineBody
+	// ToJSON is the function with the code of a MarshalJSON method. See marshalVersion.
+	ToJSON *ir.Sym
 	// CallsRecover is set if it calls recover directly.
 	CallsRecover bool
 }

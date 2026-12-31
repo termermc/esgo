@@ -150,6 +150,7 @@ Structs without methods are plain objects in every build. The exception to both 
 
 **Proposed.**
 
+- Converting a struct to another struct type, such as `Row(user)`, creates a new struct with the same fields, since the types can have different classes. `json.Marshal(Row(user))` does not need one, and converting a pointer does not change the struct that it points to.
 - Named non-struct types such as `type ID int` are wrapped when converted to an interface, but only if they have methods or have opted into type checks. Type assertions unwrap them. Comparing two interface values uses a helper, since Go compares wrapped values by value. The wrapper's field is `$v`, which cannot conflict with Go names.
 - Pointers to such types (`*ID`) cannot be stored in an interface yet if `ID` has methods.
 - Unused forwarders are found by method name only.
@@ -473,12 +474,14 @@ func Split(s, sep string) []string {
   - A slice is always a new one. Go writes to the old array if it is large enough, which also changes other slices of it. Pointers to anything but structs are also new.
 - `encoding/json` has the same limits, except that arrays of another length work. It also matches names by exact case, writes a nil slice as `[]`, and does not sort the keys of maps.
 - A `time.Time` is read with `Date.parse` and written with `toISOString`, so it needs no code of its own. Digits after the milliseconds are lost, and the result is always in UTC with three decimals, such as `2026-12-30T21:08:10.500Z`. Go reads that, but writes the zone and up to nine decimals itself. So a time that a browser sends back can be a different moment than the one in a database.
-- `AppendText`, `MarshalText`, and `UnmarshalText` work as in Go, also for the keys of maps, and their errors can be found with `errors.Is`. Differences and limits:
-  - They must not be async.
+- `MarshalJSON`, `UnmarshalJSON`, `AppendText`, `MarshalText`, and `UnmarshalText` work as in Go, also for the keys of maps, and their errors can be found with `errors.Is`. Differences and limits:
+  - They must not be async. `MarshalJSONTo` and `UnmarshalJSONFrom` are not supported.
+  - The result of `MarshalJSON` is parsed with `JSON.parse`, so numbers that JavaScript cannot represent lose digits, and `1.0` becomes `1`. `UnmarshalJSON` gets the same values as text again, without the original spaces.
   - `UnmarshalText` gets any JSON value that is not `null`, since the types of values are not checked.
   - A panic in one of them becomes an error.
   - With `encoding/json`, encoding with a method that has a pointer receiver is an error, because Go only calls it for some values, depending on where they are stored.
-- JSON does not support `MarshalJSON` and similar methods, the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, embedded fields, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
+- If every `return` of a `MarshalJSON` method is `return json.Marshal(y)` or `return nil, err`, its code becomes a function that returns the value of `y` for JSON, `Shape_toJSON(s)`, like `toJSON` in JavaScript. Encoders call that, so nothing is parsed again. `Shape_MarshalJSON` itself only exists if the program calls it. This is not done for generic types.
+- JSON does not support the options `string` and `case:ignore`, `omitzero` for slices, arrays, and structs, embedded fields, `[]byte`, or types that contain themselves without a struct, such as `type tree []tree`, yet.
 - `cmp.Or(name, "default")` becomes `name || "default"` for strings, integers, and booleans, and uses `??` for pointers, channels, and interfaces. Operators do not evaluate the values after the result, so this is only done if those have no side effects. Besides map lookups, the only calls that they may contain are `cmp.Compare` and `errors.New`, so sorting by several fields also becomes `cmp.Compare(a.X, b.X) || cmp.Compare(a.Y, b.Y)`. Otherwise, and for floating-point numbers, since `||` skips `NaN`, it is a function call.
 - `errors.AsType` works for every type that can be checked for. In a generic function that calls it with its own type parameter, that parameter must be a pointer to a struct.
 - `errors.As(err, &nf)` works for every type that can be checked for. The compiler passes two functions instead of the target, so that `nf` stays a normal variable: `errors.As(err, (e) => e instanceof notFound, (e) => { nf = e })`.

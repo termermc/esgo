@@ -279,8 +279,8 @@ type treeJSON []treeJSON
 
 type rawJSON struct{ N int }
 
-func (rawJSON) MarshalJSON() ([]byte, error)  { return nil, nil }
-func (*rawJSON) UnmarshalJSON(b []byte) error { return nil }
+func (rawJSON) MarshalJSONTo() error      { return nil }
+func (*rawJSON) UnmarshalJSONFrom() error { return nil }
 
 type waitText int
 
@@ -294,7 +294,15 @@ func (*waitText) UnmarshalText(b []byte) error {
 	return nil
 }
 
+type waitJSON int
+
+func (waitJSON) MarshalJSON() ([]byte, error) {
+	time.Sleep(1)
+	return json.Marshal(1)
+}
+
 func jsonText() {
+	_, _ = json.Marshal(waitJSON(1)) // want "using JSON with MarshalJSON of waitJSON, which is async, is not supported yet"
 	_, _ = json.Marshal(waitText(1)) // want "using JSON with MarshalText of waitText, which is async, is not supported yet"
 	var w waitText
 	_ = json.Unmarshal(nil, &w) // want "using JSON with UnmarshalText of waitText, which is async, is not supported yet"
@@ -352,7 +360,7 @@ func encodes(v any) {
 		S []int `json:",omitzero"`
 	}{})
 	_, _ = json.Marshal(struct{ F func() }{}) // want "encoding func() as JSON is not supported yet"
-	_, _ = json.Marshal(rawJSON{})            // want "encoding JSON with MarshalJSON is not supported yet"
+	_, _ = json.Marshal(rawJSON{})            // want "encoding JSON with MarshalJSONTo is not supported yet"
 	_, _ = json.Marshal(treeJSON{})           // want "using JSON with the recursive type treeJSON is not supported yet"
 	var unknown any
 	_ = json.Unmarshal(nil, &unknown)        // want "decoding JSON into any is not supported yet"
@@ -363,7 +371,7 @@ func encodes(v any) {
 	var bytes []byte
 	_ = json.Unmarshal(nil, &bytes) // want "decoding JSON into []byte is not supported yet"
 	var raw []rawJSON
-	_ = json.Unmarshal(nil, &raw) // want "decoding JSON with UnmarshalJSON is not supported yet"
+	_ = json.Unmarshal(nil, &raw) // want "decoding JSON with UnmarshalJSONFrom is not supported yet"
 	unmarshals[map[bool]int]()    // want "decoding JSON into map[bool]int is not supported yet"
 	marshals(anyJSON{})           // want "encoding an interface as JSON (use a struct instead) is not supported yet"
 	marshals(1)

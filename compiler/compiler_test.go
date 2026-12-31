@@ -276,4 +276,14 @@ func TestJSONv1(t *testing.T) {
 	if !errors.As(err, &errs) || len(errs) != 1 || !strings.Contains(errs[0].Message, "encoding/json is not enabled; use encoding/json/v2") {
 		t.Errorf("got %v", err)
 	}
+
+	// Go only calls such a method for some values.
+	p := newProject(t)
+	p.write("main.go", "package main\n\nimport \"encoding/json\"\n\ntype T int\n\nfunc (*T) MarshalJSON() ([]byte, error) { return nil, nil }\n\nfunc main() { _, _ = json.Marshal(T(1)) }\n")
+	cfg := p.config(false)
+	cfg.JSONv1 = true
+	_, err = Compile(cfg, ".")
+	if !errors.As(err, &errs) || len(errs) != 1 || !strings.Contains(errs[0].Message, "using encoding/json with MarshalJSON of a pointer") {
+		t.Errorf("got %v", err)
+	}
 }
