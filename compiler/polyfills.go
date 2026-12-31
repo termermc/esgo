@@ -435,3 +435,8 @@ func polyfillFile(used map[string]bool) (string, []Decl) {
 	}
 	return strings.Join(parts, "\n\n") + "\n", decls
 }
+
+// hasPolyfill reports whether there is a polyfill with a name.
+func hasPolyfill(name string) bool {
+	return slices.ContainsFunc(polyfills, func(p polyfill) bool { return p.name == name })
+}

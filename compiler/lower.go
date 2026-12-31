@@ -265,6 +265,13 @@ func (l *lower) lowerVarInit(init *types.Initializer) {
 		d.Reassigned = l.reassigned(v)
 	} else {
 		d.Init = l.tupleValue(init.Rhs)
+		if have, ok := l.info.TypeOf(init.Rhs).(*types.Tuple); ok {
+			for i, v := range init.Lhs {
+				if v.Name() != "_" {
+					l.checkAsyncMethods(init.Rhs, have.At(i).Type(), v.Type())
+				}
+			}
+		}
 		for _, v := range init.Lhs {
 			if v.Name() == "_" {
 				d.Names = append(d.Names, nil)
@@ -383,6 +390,8 @@ func (l *lower) lowerFuncDecl(d *ast.FuncDecl, blank bool) {
 	if d.Body == nil {
 		if !l.hasDirective(key, "polyfill") {
 			l.errorf(d, "function %s has no body", d.Name.Name)
+		} else if !hasPolyfill(d.Name.Name) {
+			l.errorf(d, "esgo has no polyfill named %s", d.Name.Name)
 		}
 		return
 	}

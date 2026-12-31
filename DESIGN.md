@@ -187,7 +187,7 @@ typeof err?.["Unwrap() []error"] === "function"
   - If a check would find an async method where the interface expects a sync one, it is a compile error. The caller would otherwise use a promise as if it were the result.
 - `User` and `*User` are the same JavaScript object, so each type can be checked in only one of those forms. Using the other is a compile error.
 
-**Proposed.** The opt-in is a `//js:typed` comment on the type. Unknown `//js:` comments are a compile error, so a misspelling cannot be silently ignored.
+**Proposed.** The opt-in is a `//js:typed` comment on the type. Unknown `//js:` comments are a compile error, so a misspelling cannot be silently ignored. So are known ones that would have no effect, such as `//js:typed` on a function.
 
 **Proposed.** The checkable form is `*User` if any method has a pointer receiver, and `User` otherwise. Storing the other form in an interface is an error for types with type checks. Otherwise, a check for `User` would also match a stored `*User`, which Go would not.
 
@@ -340,7 +340,7 @@ Update({ ...user }, (u) => { u.Name = "Ann" }, false)
 - `go f()` runs a function value inside an async function even if its type is async, since it could be a sync function that panics.
 - If the caller needs the function to finish, as in `func each(f func()) { f() }`, the parameter needs a type marked `//js:async`, which makes `each` async for every caller. Generating a second version of such functions was considered, but is a much larger change.
 
-**Proposed.** `//js:async` also goes on interface methods. Annotating unnamed function types is not possible.
+**Proposed.** `//js:async` also goes on interface methods. Annotating unnamed function types is not possible. Storing a type with an async method in an interface whose method is not annotated is a compile error, as is converting from an interface whose method is. Comparing them is allowed, since that calls no methods.
 
 **Proposed.** `go f()` calls `f` without awaiting it. If `f` is not async, it is wrapped in an async function, so that a panic does not reach the caller. Unlike in Go, `f` starts running immediately.
 

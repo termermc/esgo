@@ -1084,6 +1084,9 @@ func (l *lower) forwardResults(e ast.Expr, want *types.Tuple) ir.Expr {
 		return x
 	}
 	for i := range have.Len() {
+		l.checkAsyncMethods(e, have.At(i).Type(), want.At(i).Type())
+	}
+	for i := range have.Len() {
 		if isInterface(want.At(i).Type()) && !isInterface(have.At(i).Type()) {
 			d := &ir.Destructure{X: x}
 			var elems []ir.Expr
@@ -1248,6 +1251,9 @@ func (l *lower) loopVar(e ast.Expr) (*types.Var, bool) {
 }
 
 func (l *lower) rangeStmt(s *ast.RangeStmt, label string) {
+	if s.Tok == token.ASSIGN {
+		l.checkAsyncRange(s)
+	}
 	if native := l.nativeRange(s); native != nil {
 		s = native
 	}
@@ -1709,6 +1715,7 @@ func (l *lower) typeSwitch(s *ast.TypeSwitchStmt) {
 // tuple lowers a, b = x, where x is a call or a comma-ok expression.
 func (l *lower) tuple(lhs []ast.Expr, rhs ast.Expr, tok token.Token, next ast.Stmt, in *ast.IfStmt) {
 	rhs = ast.Unparen(rhs)
+	l.checkAsyncAssign(lhs, l.info.TypeOf(rhs))
 	defined := func(i int) *types.Var {
 		id, ok := lhs[i].(*ast.Ident)
 		if !ok || id.Name == "_" || tok != token.DEFINE {

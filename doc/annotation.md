@@ -10,7 +10,7 @@ or change what it generates. The Go toolchain ignores them, so annotated code st
 | [`//js:inline`](#jsinline) | functions, methods | Replace calls with the function's body |
 | [`//js:readonly`](#jsreadonly) | functions, methods, interface methods, named function types | Changes no struct that the caller can see |
 | [`//js:ref`](#jsref) | struct types | Share values instead of copying them |
-| [`//js:typed`](#jstyped) | named types | Allow type assertions and type switches |
+| [`//js:typed`](#jstyped) | named types, except interfaces | Allow type assertions and type switches |
 | [`//js:dynamic`](#jsdynamic) | imports, `package` clauses | Load a package when it is needed |
 | [`//js:forbid`](#jsforbid) | declarations, statements | Must not be in the output |
 | [`//js:polyfill`](#jspolyfill) | functions without a body | Implemented by esgo's polyfills (internal) |
@@ -40,8 +40,8 @@ type Note struct{ Title string }
 An unknown name is a compile error, as in `unknown directive //js:snyc`. So is an annotation where the compiler does not
 look for one, such as `//js:ref` on a variable: `//js:ref has no effect here`.
 
-This does not catch everything. A known annotation on the wrong kind of function, type, or interface method is usually
-accepted and does nothing, such as `//js:typed` on a function or `//js:inline` on a type.
+The table above lists what each annotation goes on. Anything else is an error too, such as `//js:typed` on a function or
+`//js:sync` on an interface method. Type aliases cannot be annotated, so annotate the original type.
 
 ## `//js:async`
 
@@ -78,9 +78,25 @@ async function run(t) {
   `func start(f func()) { go f() }`.
 - On a function that has a body, it makes the function async even if nothing in it waits.
 
-**Annotate interface methods that can wait.** Storing a type with an async method in an interface that expects a sync
-one is not reported when the compiler knows the concrete type, as in `var s Store = &DB{}`. Without the annotation, the
-caller gets a promise instead of the result. A type assertion or type switch to such an interface is reported.
+### Interfaces
+
+Storing a type with an async method in an interface whose method is not annotated is a compile error, since callers would
+get a promise instead of the result:
+
+```go
+type Loader interface{ Load() string }
+
+// error: async method DB.Load used where Loader expects a sync method; add //js:async to the interface's method
+var l Loader = &DB{}
+```
+
+- The same goes for converting from an interface whose method is annotated to one whose method is not, and for type
+  assertions and type switches that could find a type with an async method.
+- It is an error even if the method is never called through the interface. Comparing the two with `==` is allowed.
+- Interfaces of the standard library cannot be annotated, so types whose methods for them are async cannot be stored in
+  them.
+- Generic functions call the methods of a type parameter as sync, even if the constraint's method is annotated. Using a
+  type whose method is async there is a compile error.
 
 ## `//js:sync`
 
@@ -95,7 +111,7 @@ func save() {
 ```
 
 - Starting a goroutine is allowed, since that does not wait.
-- It has no effect on types and interface methods. Interface methods are already sync by default.
+- It cannot go on types or interface methods. Interface methods are sync unless they are marked `//js:async`.
 
 ## `//js:inline`
 
@@ -145,7 +161,6 @@ func describe(p Point, s Shape, format Format) string {
 - It is a compile error if an annotated function waits, or clearly writes through its receiver, a parameter, or a variable declared outside it. The same is checked for types stored in an interface with such a method, and for functions used as such a type.
 - **Everything else is trusted**, including JavaScript, calls to unknown code, and conversions from other interface or function types. If the promise is wrong there, a function can see changes to its caller's struct, and nothing reports it.
 - It cannot be combined with `//js:async`, because other code can run while a function waits. On a function this is an error, and on a function type or interface method, `//js:readonly` then does not avoid copies.
-- On a type that is not a function type, it is an error.
 
 ## `//js:ref`
 
@@ -255,5 +270,5 @@ db.Connect must not be in the output: uses the database password
 func sleep(ms float64)
 ```
 
-- It is the only way to have a function without a body. Otherwise, that is an error.
-- The set of polyfills is fixed, so other packages cannot add their own. A name that does not exist crashes the compiler with an internal error. Use `syscall/js` and `meta` to call JavaScript instead.
+- It is the only way to have a function without a body, and cannot go on one that has a body.
+- The set of polyfills is fixed, so other packages cannot add their own. A name that does not exist is a compile error. Use `syscall/js` and `meta` to call JavaScript instead.

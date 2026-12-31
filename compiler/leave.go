@@ -309,6 +309,7 @@ func (l *lower) selectStmt(s *ast.SelectStmt) {
 			recv(comm.X)
 		case *ast.AssignStmt:
 			recv(comm.Rhs[0])
+			l.checkAsyncAssign(comm.Lhs, l.info.TypeOf(comm.Rhs[0]))
 			out.lhs, out.tok = comm.Lhs, comm.Tok
 			usesValue = usesValue || !isBlank(comm.Lhs[0])
 			usesHas = usesHas || len(comm.Lhs) > 1 && !isBlank(comm.Lhs[1])

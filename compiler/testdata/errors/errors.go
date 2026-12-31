@@ -179,6 +179,36 @@ func big() { // want "//js:inline functions must have one simple statement"
 //js:ref // want "//js:ref has no effect here"
 var misplaced int
 
+//js:typed // want "//js:typed has no effect here"
+func typedFunc() {}
+
+//js:polyfill // want "//js:polyfill has no effect here"
+func polyfillWithBody() {}
+
+//js:polyfill
+func noSuchPolyfill() // want "esgo has no polyfill named noSuchPolyfill"
+
+//js:sync // want "//js:sync has no effect here"
+type syncType struct{}
+
+//js:ref // want "//js:ref has no effect here"
+type refInt int
+
+//js:async // want "//js:async has no effect here"
+type asyncStructType struct{}
+
+//js:readonly // want "//js:readonly has no effect here"
+type readonlyStruct struct{}
+
+//js:typed // want "//js:typed has no effect here"
+type typedAlias = Plain
+
+//js:typed // want "//js:typed has no effect here"
+type misplacedMethods interface {
+	//js:sync // want "//js:sync has no effect here"
+	M()
+}
+
 //js:doesntexist // want "unknown directive //js:doesntexist"
 func unknownDirective() {
 	//js:snyc // want "unknown directive //js:snyc"
@@ -408,6 +438,56 @@ func loads() bool {
 	_, async := v.(load2)
 	_, other := v.(interface{ Load() int })
 	return async && other
+}
+
+type syncLoad interface{ Load2() string }
+
+type syncLoader struct{}
+
+func (syncLoader) Load2() string { return "" }
+
+type loaderHolder struct{ s syncLoad }
+
+type embedsLoad struct{ load2 }
+
+func twoLoads() (load2, error) { return &loader{}, nil }
+
+func returnsLoad() syncLoad {
+	return &loader{} // want "async method loader.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+}
+
+func returnsLoads() (syncLoad, error) {
+	return twoLoads() // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+}
+
+func takesLoad(s syncLoad) {}
+
+func takesLoads(s syncLoad, err error) {}
+
+func storesLoad(c chan load2, m map[int]load2, seq func(func(load2) bool)) {
+	var a load2 = &loader{}
+	a = syncLoader{}
+	var s syncLoad = &loader{} // want "async method loader.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	s = a                      // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	s = embedsLoad{a}          // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	s = syncLoader{}
+	takesLoad(&loader{})   // want "async method loader.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	takesLoads(twoLoads()) // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	_ = loaderHolder{a}    // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	var t, err = twoLoads()
+	s, err = twoLoads()  // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	s, _ = <-c           // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	s, _ = m[1]          // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	for _, s = range m { // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	}
+	for s = range seq { // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	}
+	select {
+	case s = <-c: // want "async method load2.Load2 used where syncLoad expects a sync method; add //js:async to the interface's method"
+	}
+	println(s == &loader{})
+	var unknown any = a
+	_, _, _, _ = s, t, err, unknown
 }
 
 type cache struct {

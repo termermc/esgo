@@ -202,6 +202,22 @@ func (p *program) methodDirective(fn *types.Func, name string) bool {
 	return p.methods[fn.Origin()][name]
 }
 
+// typeDirectives returns the directives that have an effect on a type declaration.
+func typeDirectives(obj types.Object) []string {
+	if t, ok := obj.(*types.TypeName); !ok || t.IsAlias() {
+		return nil
+	}
+	switch obj.Type().Underlying().(type) {
+	case *types.Interface:
+		return nil
+	case *types.Signature:
+		return []string{"async", "readonly", "typed"}
+	case *types.Struct:
+		return []string{"ref", "typed"}
+	}
+	return []string{"typed"}
+}
+
 // collectDirectives reads the //js: comments of a package.
 func (l *loader) collectDirectives(s *source) {
 	s.directives, s.methods = map[string]map[string]bool{}, map[*types.Func]map[string]bool{}
@@ -212,7 +228,7 @@ func (l *loader) collectDirectives(s *source) {
 	s.forbidden, s.marks = map[string]*forbidden{}, map[ast.Stmt]*forbidden{}
 	dynamic := map[*ast.Comment]bool{}
 	s.findImports(func(c *ast.Comment) { dynamic[c] = true }, errorf)
-	add := func(set map[string]bool, groups ...*ast.CommentGroup) map[string]bool {
+	add := func(set map[string]bool, allowed []string, groups ...*ast.CommentGroup) map[string]bool {
 		for _, g := range groups {
 			if g == nil {
 				continue
@@ -223,8 +239,8 @@ func (l *loader) collectDirectives(s *source) {
 					continue
 				}
 				name, _, _ := strings.Cut(text, " ")
-				if name == "forbid" {
-					continue // collectForbidden reads it
+				if !slices.Contains(allowed, name) {
+					continue // reported below, unless something else reads it
 				}
 				used[c] = true
 				if set == nil {
@@ -240,7 +256,11 @@ func (l *loader) collectDirectives(s *source) {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
 				if fn, ok := s.info.Defs[d.Name].(*types.Func); ok {
-					if set := add(nil, d.Doc); set != nil {
+					allowed := []string{"async", "sync", "inline", "readonly"}
+					if d.Body == nil {
+						allowed = []string{"async", "readonly", "polyfill"}
+					}
+					if set := add(nil, allowed, d.Doc); set != nil {
 						s.directives[funcKey(fn)] = set
 					}
 				}
@@ -251,15 +271,13 @@ func (l *loader) collectDirectives(s *source) {
 						continue
 					}
 					key := s.path + "." + ts.Name.Name
+					allowed := typeDirectives(s.info.Defs[ts.Name])
 					var set map[string]bool
 					if len(d.Specs) == 1 {
-						set = add(set, d.Doc)
+						set = add(set, allowed, d.Doc)
 					}
-					if set = add(set, ts.Doc, ts.Comment); set != nil {
+					if set = add(set, allowed, ts.Doc, ts.Comment); set != nil {
 						s.directives[key] = set
-					}
-					if _, isFunc := s.info.Defs[ts.Name].Type().Underlying().(*types.Signature); !isFunc && set["readonly"] {
-						errorf(ts.Pos(), "//js:readonly has no effect here")
 					}
 				}
 			}
@@ -272,7 +290,7 @@ func (l *loader) collectDirectives(s *source) {
 			for _, m := range it.Methods.List {
 				for _, name := range m.Names {
 					if fn, ok := s.info.Defs[name].(*types.Func); ok {
-						if set := add(nil, m.Doc, m.Comment); set != nil {
+						if set := add(nil, []string{"async", "readonly"}, m.Doc, m.Comment); set != nil {
 							s.methods[fn] = set
 						}
 					}

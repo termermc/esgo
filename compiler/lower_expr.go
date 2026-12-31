@@ -246,7 +246,89 @@ func (l *lower) convert(e ast.Expr, x ir.Expr, t types.Type) ir.Expr {
 	if !isInterface(t) {
 		return x
 	}
+	l.checkAsyncMethods(e, from, t)
 	return l.toIface(e, x, from, t)
+}
+
+// checkAsyncMethods reports async methods of the type from that callers of the
+// interface type to would call as if they were sync.
+func (l *lower) checkAsyncMethods(n ast.Node, from, to types.Type) {
+	if from == nil || !isInterface(to) || typeParam(from) != nil || typeParam(to) != nil {
+		return
+	}
+	for m := range to.Underlying().(*types.Interface).Methods() {
+		if l.methodDirective(m, "async") {
+			continue
+		}
+		obj, _, _ := types.LookupFieldOrMethod(from, true, m.Pkg(), m.Name())
+		fn, ok := obj.(*types.Func)
+		if !ok {
+			continue
+		}
+		async := false
+		if isInterface(fn.Signature().Recv().Type()) {
+			async = l.methodDirective(fn, "async")
+		} else {
+			async = l.factsFor(funcKey(fn)).Async
+		}
+		if !async {
+			continue
+		}
+		hint := ""
+		if m.Pkg() != nil {
+			if s := l.sources[m.Pkg().Path()]; s != nil && !s.std {
+				hint = "; add //js:async to the interface's method"
+			}
+		}
+		l.errorf(n, "async method %s used where %s expects a sync method%s", displayName(l.src, fn), l.typeName(to), hint)
+	}
+}
+
+// checkAsyncAssign is checkAsyncMethods for an assignment of a value, or of a tuple.
+func (l *lower) checkAsyncAssign(lhs []ast.Expr, from types.Type) {
+	for i, e := range lhs {
+		t := from
+		if tuple, ok := from.(*types.Tuple); ok {
+			t = tuple.At(i).Type()
+		}
+		if to := l.info.TypeOf(e); to != nil && !isBlank(e) {
+			l.checkAsyncMethods(e, t, to)
+		}
+	}
+}
+
+// checkAsyncRange is checkAsyncMethods for a loop that assigns to existing variables.
+func (l *lower) checkAsyncRange(s *ast.RangeStmt) {
+	var key, value types.Type
+	t := core(l.info.TypeOf(s.X))
+	if p, ok := t.(*types.Pointer); ok {
+		t = core(p.Elem())
+	}
+	switch t := t.(type) {
+	case *types.Slice:
+		value = t.Elem()
+	case *types.Array:
+		value = t.Elem()
+	case *types.Map:
+		key, value = t.Key(), t.Elem()
+	case *types.Chan:
+		key = t.Elem()
+	case *types.Signature:
+		if yield, ok := core(t.Params().At(0).Type()).(*types.Signature); ok {
+			if yield.Params().Len() > 0 {
+				key = yield.Params().At(0).Type()
+			}
+			if yield.Params().Len() > 1 {
+				value = yield.Params().At(1).Type()
+			}
+		}
+	}
+	if s.Key != nil && key != nil {
+		l.checkAsyncAssign([]ast.Expr{s.Key}, key)
+	}
+	if s.Value != nil && value != nil {
+		l.checkAsyncAssign([]ast.Expr{s.Value}, value)
+	}
 }
 
 func (l *lower) toIface(n ast.Node, x ir.Expr, from, to types.Type) ir.Expr {

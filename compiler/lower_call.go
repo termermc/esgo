@@ -464,6 +464,7 @@ func (l *lower) args(call *ast.CallExpr, sig *types.Signature, async bool, facts
 				if sig.Variadic() && i >= params.Len()-1 {
 					pt = pt.(*types.Slice).Elem()
 				}
+				l.checkAsyncMethods(call, have.At(i).Type(), pt)
 				if isInterface(pt) && !isInterface(have.At(i).Type()) {
 					l.unsupported(call, "passing several results that become interfaces")
 				}
