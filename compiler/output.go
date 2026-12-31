@@ -78,7 +78,7 @@ func (p *program) polyfillModule(used map[string]bool) (File, error) {
 		return f, nil
 	}
 	f := File{Path: p.polyfillPath()}
-	f.Code, f.Decls = polyfillFile(used)
+	f.Code, f.Decls = polyfillFile(used, p.cfg.Development)
 	if err := p.finish(&f); err != nil {
 		return File{}, err
 	}

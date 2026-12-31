@@ -467,17 +467,19 @@ func Split(s, sep string) []string {
 - The encoder and decoder of a generic struct exist once. They get what they need for each type argument as more arguments: `Page_fromJSON(v, T_json, m)`. The compiler finds out what is needed from the fields, as it does for generic functions. A field whose type is a type parameter cannot have `omitzero`, or `omitempty` in `encoding/json`, and a struct declared in a generic function cannot use the type parameters of that function.
 - What Go only reports while the program runs is a compile error if it depends on the type: a `time.Duration`, which has no format in v2, a struct without exported fields, mistakes in tags, and two fields with the same name.
 - Differences of `Unmarshal` from Go:
-  - It does not check that JSON values have the right type, that arrays have the right length, or that names are unique.
-  - `null` only sets pointers, slices, and maps to nil. Other values stay as they are, and in a list or map they do not become the zero value. Go never writes `null` for these types.
+  - It does not check that arrays have the right length or that names are unique. A number such as `1.0` counts as an integer, since `JSON.parse` does not tell it from `1`.
+  - Decoding stops at the first value with the wrong type, also in `encoding/json`, where Go continues.
+  - An `int`, `int64`, `uint`, or `uint64` over 53 bits is an error in development builds. In production it loses digits.
+  - `null` only sets pointers, slices, and maps to nil. Other fields stay as they are. Go never writes `null` for these types.
   - Values that are already in a map are replaced, and not merged.
   - In a generic struct, a `*T` always gets a new value.
   - A slice is always a new one. Go writes to the old array if it is large enough, which also changes other slices of it. Pointers to anything but structs are also new.
+- **Decided.** Decoders check the types of JSON values in every build: `m.Count = readInt(v.count, m.Count)`. This is needed for security, and not only to find mistakes. JSON often comes from someone else, and with the string `"__proto__"` in an `int`, `rows[m.Row].Name = m.Name` would change the prototype of all arrays, and so every array in the program. `js.Value.Int` panics for the same reason if the value is not a number, but `String`, `Float`, and `Bool` do not check. For JSON names that every object has, such as `constructor`, decoders use `Object.hasOwn`.
 - `encoding/json` has the same limits, except that arrays of another length work. It also matches names by exact case, writes a nil slice as `[]`, and does not sort the keys of maps.
 - A `time.Time` is read with `Date.parse` and written with `toISOString`, so it needs no code of its own. Digits after the milliseconds are lost, and the result is always in UTC with three decimals, such as `2026-12-30T21:08:10.500Z`. Go reads that, but writes the zone and up to nine decimals itself. So a time that a browser sends back can be a different moment than the one in a database.
 - `MarshalJSON`, `UnmarshalJSON`, `AppendText`, `MarshalText`, and `UnmarshalText` work as in Go, also for the keys of maps, and their errors can be found with `errors.Is`. Differences and limits:
   - They must not be async. `MarshalJSONTo` and `UnmarshalJSONFrom` are not supported.
   - The result of `MarshalJSON` is parsed with `JSON.parse`, so numbers that JavaScript cannot represent lose digits, and `1.0` becomes `1`. `UnmarshalJSON` gets the same values as text again, without the original spaces.
-  - `UnmarshalText` gets any JSON value that is not `null`, since the types of values are not checked.
   - A panic in one of them becomes an error.
   - With `encoding/json`, encoding with a method that has a pointer receiver is an error, because Go only calls it for some values, depending on where they are stored.
 - If every `return` of a `MarshalJSON` method is `return json.Marshal(y)` or `return nil, err`, its code becomes a function that returns the value of `y` for JSON, `Shape_toJSON(s)`, like `toJSON` in JavaScript. Encoders call that, so nothing is parsed again. `Shape_MarshalJSON` itself only exists if the program calls it. This is not done for generic types.

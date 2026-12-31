@@ -1,23 +1,24 @@
 import * as ui from "./pkg.termer.net/esgo/example/ui.js"
+import { readInt, readList, readObject, readString } from "./polyfills.js"
 
 const canUndo = "undo"
 const restoring = "restoring"
 
 function Item_fromJSON(v, m) {
 	m ??= { ID: 0, Title: "", Cents: 0, Quantity: 0 }
-	v ??= {}
-	m.ID = v.ID ?? m.ID
-	m.Title = v.Title ?? m.Title
-	m.Cents = v.Cents ?? m.Cents
-	m.Quantity = v.Quantity ?? m.Quantity
+	v = readObject(v)
+	m.ID = readInt(v.ID, m.ID)
+	m.Title = readString(v.Title, m.Title)
+	m.Cents = readInt(v.Cents, m.Cents)
+	m.Quantity = readInt(v.Quantity, m.Quantity)
 	return m
 }
 
 function Props_fromJSON(v, m) {
 	m ??= { Items: [] }
-	v ??= {}
+	v = readObject(v)
 	if (v.Items !== undefined) {
-		m.Items = v.Items?.map((x) => Item_fromJSON(x)) ?? []
+		m.Items = readList(v.Items, Item_fromJSON)
 	}
 	return m
 }

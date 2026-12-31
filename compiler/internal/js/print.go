@@ -539,7 +539,9 @@ func (p *printer) object(o Object) {
 			p.sp()
 		}
 		name := prop.Name
-		if name != "" && !IsIdent(name) {
+		if name == "__proto__" { // without brackets, it would set the prototype
+			name = "[" + p.quote(name) + "]"
+		} else if name != "" && !IsIdent(name) {
 			name = p.quote(name)
 		}
 		if s, ok := prop.Value.(Spread); ok {

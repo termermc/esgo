@@ -268,7 +268,79 @@ export function unmarshal(text, fromJSON, target) {
 
 export const toBase64 = (b) => btoa(Array.from(b, (c) => String.fromCharCode(c)).join(""))
 
-export const fromBase64 = (s) => Array.from(atob(s), (c) => c.charCodeAt(0))
+// Throws the error for x, a JSON value that a type cannot hold.
+export function wrongType(x, type) {
+	throw new Error("json: cannot unmarshal " + (Array.isArray(x) ? "array" : typeof x) + " into Go value of type " + type)
+}
+
+// Returns x if it is an integer that a number can hold exactly, or old if it is null or
+// missing. Production builds accept larger integers, but those lose digits.
+export function readInt(x, old) {
+	return x == null ? old : Number.isSafeInteger(x) ? x : wrongType(x, Number.isInteger(x) ? "int, because it is over 53 bits" : "int")
+}
+
+// Like readInt, for integers that cannot be negative.
+export function readUint(x, old) {
+	return x < 0 ? wrongType(x, "uint") : readInt(x, old)
+}
+
+// Like readInt, for integers from min to max.
+export function readRange(x, min, max, old) {
+	return x < min || x > max ? wrongType(x, "integer from " + min + " to " + max) : readInt(x, old)
+}
+
+// Returns x if it is a number, or old if it is null or missing.
+export function readFloat(x, old) {
+	return x == null ? old : typeof x === "number" ? x : wrongType(x, "float64")
+}
+
+// Returns x if it is a string, or old if it is null or missing.
+export function readString(x, old) {
+	return x == null ? old : typeof x === "string" ? x : wrongType(x, "string")
+}
+
+// Returns x if it is a boolean, or old if it is null or missing.
+export function readBool(x, old) {
+	return x == null ? old : typeof x === "boolean" ? x : wrongType(x, "bool")
+}
+
+// Returns the milliseconds of a time, or old if x is null or missing.
+export function readTime(x, old) {
+	if (x == null) return old
+	const t = typeof x === "string" ? Date.parse(x) : NaN
+	return isNaN(t) ? wrongType(x, "time.Time") : t
+}
+
+// Returns the integer that a name in an object stands for, or the name if it is not one.
+export const readKey = (k) => /^-?\d+$/.test(k) ? Number(k) : k
+
+// Returns x if it is an object, or an empty one if it is null or missing.
+export function readObject(x) {
+	if (x == null) return {}
+	return typeof x === "object" && !Array.isArray(x) ? x : wrongType(x, "struct or map")
+}
+
+// Converts the items of x, a list that nothing else uses. It is empty if x is null or missing.
+export function readList(x, item) {
+	if (x == null) return []
+	if (!Array.isArray(x)) wrongType(x, "slice or array")
+	for (let i = 0; i < x.length; i++) x[i] = item(x[i])
+	return x
+}
+
+// Returns the first n items of a list, converted. Those that it does not have are undefined.
+export function readArray(x, n, item) {
+	if (!Array.isArray(x)) wrongType(x, "array")
+	return Array.from({ length: n }, (_, i) => item(x[i]))
+}
+
+// Returns a number from JavaScript as an int.
+export function valueInt(x) {
+	if (typeof x !== "number") throw new GoPanic("syscall/js: call of Value.Int on " + typeof x)
+	return Math.trunc(x)
+}
+
+export const fromBase64 = (s) => Array.from(atob(readString(s)), (c) => c.charCodeAt(0))
 
 // Returns the text that a method such as MarshalText returned. marshal returns the error.
 export function marshalText([text, err]) {
@@ -291,16 +363,16 @@ export function unmarshalJSON(p, x, method) {
 
 // Calls UnmarshalText of what p points to, unless x is null. unmarshal returns the error.
 export function unmarshalText(p, x, method) {
-	const err = x == null ? null : method(p, encodeUTF8(x))
+	const err = x == null ? null : method(p, encodeUTF8(readString(x)))
 	if (err != null) throw { err }
 	return p
 }
 
-// Adds the entries of an object to a map. value and key convert them, if necessary.
+// Adds the entries of an object to a map. value and key convert them. Without key, they stay strings.
 export function mapFromJSON(x, m, value, key) {
 	if (x == null) return null
 	m ??= new Map()
-	for (const k in x) m.set(key ? key(k) : k, value ? value(x[k]) : x[k])
+	for (const k in readObject(x)) m.set(key ? key(k) : k, value(x[k]))
 	return m
 }
 
@@ -337,7 +409,7 @@ export function finite(x) {
 
 // Development only: returns i if it is within bounds.
 export function at(i, length) {
-	if (i < 0 || i >= length) {
+	if (!Number.isInteger(i) || i < 0 || i >= length) {
 		throw new GoPanic("runtime error: index out of range [" + i + "] with length " + length)
 	}
 	return i

@@ -254,7 +254,65 @@ function unmarshal(text, fromJSON, target) {
 	}
 }`},
 	{"toBase64", nil, `const toBase64 = (b) => btoa(Array.from(b, (c) => String.fromCharCode(c)).join(""))`},
-	{"fromBase64", nil, `const fromBase64 = (s) => Array.from(atob(s), (c) => c.charCodeAt(0))`},
+	{"wrongType", nil, `// Throws the error for x, a JSON value that a type cannot hold.
+function wrongType(x, type) {
+	throw new Error("json: cannot unmarshal " + (Array.isArray(x) ? "array" : typeof x) + " into Go value of type " + type)
+}`},
+	{"readInt", []string{"wrongType"}, `// Returns x if it is an integer, or old if it is null or missing.
+function readInt(x, old) {
+	return x == null ? old : Number.isInteger(x) ? x : wrongType(x, "int")
+}`},
+	{"readUint", []string{"readInt", "wrongType"}, `// Like readInt, for integers that cannot be negative.
+function readUint(x, old) {
+	return x < 0 ? wrongType(x, "uint") : readInt(x, old)
+}`},
+	{"readRange", []string{"readInt", "wrongType"}, `// Like readInt, for integers from min to max.
+function readRange(x, min, max, old) {
+	return x < min || x > max ? wrongType(x, "integer from " + min + " to " + max) : readInt(x, old)
+}`},
+	{"readFloat", []string{"wrongType"}, `// Returns x if it is a number, or old if it is null or missing.
+function readFloat(x, old) {
+	return x == null ? old : typeof x === "number" ? x : wrongType(x, "float64")
+}`},
+	{"readString", []string{"wrongType"}, `// Returns x if it is a string, or old if it is null or missing.
+function readString(x, old) {
+	return x == null ? old : typeof x === "string" ? x : wrongType(x, "string")
+}`},
+	{"readBool", []string{"wrongType"}, `// Returns x if it is a boolean, or old if it is null or missing.
+function readBool(x, old) {
+	return x == null ? old : typeof x === "boolean" ? x : wrongType(x, "bool")
+}`},
+	{"readTime", []string{"wrongType"}, `// Returns the milliseconds of a time, or old if x is null or missing.
+function readTime(x, old) {
+	if (x == null) return old
+	const t = typeof x === "string" ? Date.parse(x) : NaN
+	return isNaN(t) ? wrongType(x, "time.Time") : t
+}`},
+	{"readKey", nil, `// Returns the integer that a name in an object stands for, or the name if it is not one.
+const readKey = (k) => /^-?\d+$/.test(k) ? Number(k) : k`},
+	{"readObject", []string{"wrongType"}, `// Returns x if it is an object, or an empty one if it is null or missing.
+function readObject(x) {
+	if (x == null) return {}
+	return typeof x === "object" && !Array.isArray(x) ? x : wrongType(x, "struct or map")
+}`},
+	{"readList", []string{"wrongType"}, `// Converts the items of x, a list that nothing else uses. It is empty if x is null or missing.
+function readList(x, item) {
+	if (x == null) return []
+	if (!Array.isArray(x)) wrongType(x, "slice or array")
+	for (let i = 0; i < x.length; i++) x[i] = item(x[i])
+	return x
+}`},
+	{"readArray", []string{"wrongType"}, `// Returns the first n items of a list, converted. Those that it does not have are undefined.
+function readArray(x, n, item) {
+	if (!Array.isArray(x)) wrongType(x, "array")
+	return Array.from({ length: n }, (_, i) => item(x[i]))
+}`},
+	{"valueInt", []string{"GoPanic"}, `// Returns a number from JavaScript as an int.
+function valueInt(x) {
+	if (typeof x !== "number") throw new GoPanic("syscall/js: call of Value.Int on " + typeof x)
+	return Math.trunc(x)
+}`},
+	{"fromBase64", []string{"readString"}, `const fromBase64 = (s) => Array.from(atob(readString(s)), (c) => c.charCodeAt(0))`},
 	{"marshalText", []string{"decodeUTF8"}, `// Returns the text that a method such as MarshalText returned. marshal returns the error.
 function marshalText([text, err]) {
 	if (err != null) throw { err }
@@ -271,17 +329,17 @@ function unmarshalJSON(p, x, method) {
 	if (err != null) throw { err }
 	return p
 }`},
-	{"unmarshalText", []string{"encodeUTF8"}, `// Calls UnmarshalText of what p points to, unless x is null. unmarshal returns the error.
+	{"unmarshalText", []string{"encodeUTF8", "readString"}, `// Calls UnmarshalText of what p points to, unless x is null. unmarshal returns the error.
 function unmarshalText(p, x, method) {
-	const err = x == null ? null : method(p, encodeUTF8(x))
+	const err = x == null ? null : method(p, encodeUTF8(readString(x)))
 	if (err != null) throw { err }
 	return p
 }`},
-	{"mapFromJSON", nil, `// Adds the entries of an object to a map. value and key convert them, if necessary.
+	{"mapFromJSON", []string{"readObject"}, `// Adds the entries of an object to a map. value and key convert them. Without key, they stay strings.
 function mapFromJSON(x, m, value, key) {
 	if (x == null) return null
 	m ??= new Map()
-	for (const k in x) m.set(key ? key(k) : k, value ? value(x[k]) : x[k])
+	for (const k in readObject(x)) m.set(key ? key(k) : k, value(x[k]))
 	return m
 }`},
 	{"marshal", []string{"JSError", "encodeUTF8"}, `// Encodes x as JSON. toJSON is generated from its type.
@@ -313,7 +371,7 @@ function finite(x) {
 }`},
 	{"at", []string{"GoPanic"}, `// Development only: returns i if it is within bounds.
 function at(i, length) {
-	if (i < 0 || i >= length) {
+	if (!Number.isInteger(i) || i < 0 || i >= length) {
 		throw new GoPanic("runtime error: index out of range [" + i + "] with length " + length)
 	}
 	return i
@@ -385,8 +443,17 @@ function assertType(value, ok, type) {
 }`},
 }
 
+// developmentPolyfills holds the code of polyfills that check more in development builds.
+var developmentPolyfills = map[string]string{
+	"readInt": `// Returns x if it is an integer that a number can hold exactly, or old if it is null or
+// missing. Production builds accept larger integers, but those lose digits.
+function readInt(x, old) {
+	return x == null ? old : Number.isSafeInteger(x) ? x : wrongType(x, Number.isInteger(x) ? "int, because it is over 53 bits" : "int")
+}`,
+}
+
 // polyfillFile returns the polyfill module with the named definitions.
-func polyfillFile(used map[string]bool) (string, []Decl) {
+func polyfillFile(used map[string]bool, development bool) (string, []Decl) {
 	needed := map[string]bool{}
 	var add func(name string)
 	add = func(name string) {
@@ -412,6 +479,9 @@ func polyfillFile(used map[string]bool) (string, []Decl) {
 			continue
 		}
 		src := p.src
+		if dev := developmentPolyfills[p.name]; development && dev != "" {
+			src = dev
+		}
 		code := src
 		for strings.HasPrefix(code, "//") {
 			_, code, _ = strings.Cut(code, "\n")

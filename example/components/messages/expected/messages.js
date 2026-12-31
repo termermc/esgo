@@ -1,11 +1,11 @@
 import * as dom from "./pkg.termer.net/esgo/dom.js"
 import * as ui from "./pkg.termer.net/esgo/example/ui.js"
-import { unmarshal } from "./polyfills.js"
+import { readInt, readObject, readString, unmarshal } from "./polyfills.js"
 
 function Message_fromJSON(v, m) {
-	v ??= {}
-	m.Count = v.count ?? m.Count
-	m.Text = v.message ?? m.Text
+	v = readObject(v)
+	m.Count = readInt(v.count, m.Count)
+	m.Text = readString(v.message, m.Text)
 	return m
 }
 

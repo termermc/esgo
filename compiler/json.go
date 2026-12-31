@@ -42,21 +42,14 @@ func (l *lower) decodeFunc(c *ir.Codec, t types.Type, fresh bool, n ast.Node) ir
 	return arrow(l.callDecoder(c, t, old, in, n), v, m)
 }
 
-// decodeEach returns a function that converts an item of a list, or of a map if isMap is
-// set. It is nil if items stay as they are.
-func (l *lower) decodeEach(c *ir.Codec, t types.Type, isMap bool, n ast.Node) ir.Expr {
-	if b, ok := t.Underlying().(*types.Basic); ok && typeParam(t) == nil && jsonBasic(b) && jsonMethod(t, "Unmarshal") == "" && !isDuration(c, t) {
-		return nil
-	}
-	if isTime(t) {
-		return dateParse()
-	}
+// decodeEach returns a function that converts an item of a list or map. If onlyItem is not
+// set, callers can also pass an old value, which it ignores.
+func (l *lower) decodeEach(c *ir.Codec, t types.Type, onlyItem bool, n ast.Node) ir.Expr {
 	x := &ir.Local{Name: "x"}
 	result := l.decode(c, nil, &ir.LocalRef{Local: x}, t, n)
-	if isMap {
+	if onlyItem {
 		return arrow(result, x)
 	}
-	// The method map also passes the index, which a decoder would use as the old value.
 	return &ir.Func{Params: []*ir.Local{x}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: result}}}
 }
 
@@ -436,7 +429,7 @@ func (l *lower) decodeFields(c *ir.Codec, t types.Type, s *types.Struct, fresh b
 	f := &ir.Func{Params: []*ir.Local{v, m}}
 	fields := jsonFields(c, s)
 	if len(fields) > 0 {
-		f.Body = append(f.Body, &ir.Assign{Op: "??=", Target: &ir.LocalRef{Local: v}, X: &ir.Object{}})
+		f.Body = append(f.Body, &ir.Assign{Op: "=", Target: &ir.LocalRef{Local: v}, X: read("readObject", &ir.LocalRef{Local: v})})
 	}
 	f.Body = append(f.Body, l.decodeInto(c, &ir.LocalRef{Local: m}, v, fields, n)...)
 	f.Body = append(f.Body, &ir.Return{X: &ir.LocalRef{Local: m}})
@@ -459,13 +452,6 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		}
 		return old.Expr
 	}
-	// or returns x, or the old value if x is null or undefined.
-	or := func(x ir.Expr) ir.Expr {
-		if old != nil && old.maybe {
-			return &ir.Binary{Op: "??", X: &ir.Binary{Op: "??", X: x, Y: old.Expr}, Y: l.zero(t, n)}
-		}
-		return &ir.Binary{Op: "??", X: x, Y: orOld()}
-	}
 	if tp := typeParam(t); tp != nil {
 		if f, _ := l.tparamIndex(tp); f == nil {
 			return c.Problem(localProblem)
@@ -478,7 +464,7 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 	}
 	isNull := &ir.Binary{Op: "==", X: x, Y: &ir.Null{}}
 	if isTime(t) {
-		return &ir.Cond{Test: isNull, A: orOld(), B: &ir.Call{Fun: dateParse(), Args: []ir.Expr{x}}}
+		return read("readTime", x, orOld())
 	}
 	if m := jsonMethod(t, "Unmarshal"); jsonSignatures[m] != "" && !isInterface(t) {
 		if l.structType(t) != nil && l.typeInfo(t).Ref {
@@ -512,7 +498,7 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		if jsonBasic(u) {
-			return or(x)
+			return readBasic(u, x, orOld())
 		}
 	case *types.Pointer:
 		elem := u.Elem()
@@ -532,27 +518,16 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		if isBase64(c, t) {
 			return &ir.Call{Fun: &ir.Polyfill{Name: "fromBase64"}, Args: []ir.Expr{&ir.Binary{Op: "??", X: x, Y: &ir.StrLit{}}}}
 		}
-		if f := l.decodeEach(c, u.Elem(), false, n); f != nil {
-			x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
-		}
-		return &ir.Binary{Op: "??", X: x, Y: &ir.Array{}}
+		return read("readList", x, l.decodeEach(c, u.Elem(), true, n))
 	case *types.Array:
 		if !c.V1 { // it must have the right length
 			if isBase64(c, t) {
 				return &ir.Cond{Test: isNull, A: orOld(), B: &ir.Call{Fun: &ir.Polyfill{Name: "fromBase64"}, Args: []ir.Expr{x}}}
 			}
-			if f := l.decodeEach(c, u.Elem(), false, n); f != nil {
-				x = &ir.Call{Fun: &ir.Member{X: x, Name: "map", Optional: true}, Args: []ir.Expr{f}}
-			}
-			return or(x)
+			return &ir.Cond{Test: isNull, A: orOld(), B: read("readList", x, l.decodeEach(c, u.Elem(), true, n))}
 		}
-		i := &ir.Local{Name: "i"}
-		at := &ir.Index{X: x, I: &ir.LocalRef{Local: i}}
-		out := ir.Expr(&ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Array"}, Name: "from"}, Args: []ir.Expr{
-			&ir.Object{Props: []ir.Prop{{Name: "length", Value: &ir.Lit{Text: strconv.FormatInt(u.Len(), 10)}}}},
-			&ir.Func{Params: []*ir.Local{{Name: "_"}, i}, OneLine: true, Body: []ir.Stmt{&ir.Return{X: l.decode(c, nil, at, u.Elem(), n)}}},
-		}})
-		return &ir.Cond{Test: isNull, A: orOld(), B: out}
+		size := &ir.Lit{Text: strconv.FormatInt(u.Len(), 10)}
+		return &ir.Cond{Test: isNull, A: orOld(), B: read("readArray", x, size, l.decodeEach(c, u.Elem(), true, n))}
 	case *types.Map:
 		if !jsonKey(u) {
 			break
@@ -567,21 +542,14 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 		} else if m != "" {
 			return c.Problem("decoding JSON with " + m)
 		} else if !isString(u.Key()) {
-			key = &ir.Global{Name: "Number"}
+			k := &ir.Local{Name: "k"}
+			key = arrow(readBasic(u.Key().Underlying().(*types.Basic), read("readKey", &ir.LocalRef{Local: k}), nil), k)
 		}
-		args := []ir.Expr{x}
+		m := ir.Expr(&ir.Null{})
 		if old != nil {
-			args = append(args, old.Expr)
+			m = old.Expr
 		}
-		f := l.decodeEach(c, u.Elem(), true, n)
-		if old == nil && (f != nil || key != nil) {
-			args = append(args, &ir.Null{})
-		}
-		if f != nil {
-			args = append(args, f)
-		} else if key != nil {
-			args = append(args, &ir.Null{})
-		}
+		args := []ir.Expr{x, m, l.decodeEach(c, u.Elem(), true, n)}
 		if key != nil {
 			args = append(args, key)
 		}
@@ -593,9 +561,9 @@ func (l *lower) decode(c *ir.Codec, old *oldValue, x ir.Expr, t types.Type, n as
 // ifNotNull simplifies a result of decode, for when x is known not to be null.
 func ifNotNull(decoded, x ir.Expr) ir.Expr {
 	switch d := decoded.(type) {
-	case *ir.Binary:
-		if d.Op == "??" && d.X == x {
-			return x
+	case *ir.Call:
+		if p, ok := d.Fun.(*ir.Polyfill); ok && readsValue[p.Name] && d.Args[0] == x {
+			return &ir.Call{Fun: p, Args: d.Args[:len(d.Args)-1]} // without the old value
 		}
 	case *ir.Cond:
 		if test, ok := d.Test.(*ir.Binary); ok && test.Op == "==" && test.X == x {
@@ -605,9 +573,55 @@ func ifNotNull(decoded, x ir.Expr) ir.Expr {
 	return decoded
 }
 
-// dateParse returns the function that converts the text of a time.Time, which is a number of
-// milliseconds.
-func dateParse() ir.Expr { return &ir.Member{X: &ir.Global{Name: "Date"}, Name: "parse"} }
+// read calls a polyfill that checks the type of a parsed JSON value. Without that, a value of
+// another type could do harm: a string such as "__proto__" as the index of a slice gives
+// access to the prototype of all arrays.
+func read(polyfill string, args ...ir.Expr) ir.Expr {
+	return &ir.Call{Fun: &ir.Polyfill{Name: polyfill}, Args: args}
+}
+
+// readsValue holds the polyfills whose last argument is the result for null.
+var readsValue = map[string]bool{
+	"readInt": true, "readUint": true, "readRange": true, "readFloat": true, "readString": true, "readBool": true, "readTime": true,
+}
+
+// readBasic returns x if it is a value of type b, or old if it is null or undefined. old can
+// be nil if x is neither.
+func readBasic(b *types.Basic, x, old ir.Expr) ir.Expr {
+	name, args := "readInt", []ir.Expr{x}
+	switch k, isInt := intKindOf(b); {
+	case b.Info()&types.IsString != 0:
+		name = "readString"
+	case b.Info()&types.IsBoolean != 0:
+		name = "readBool"
+	case !isInt:
+		name = "readFloat"
+	case k.bits != 0:
+		low, high := int64(0), int64(1)<<k.bits-1
+		if k.signed {
+			low, high = -1<<(k.bits-1), 1<<(k.bits-1)-1
+		}
+		name = "readRange"
+		args = append(args, &ir.Lit{Text: strconv.FormatInt(low, 10)}, &ir.Lit{Text: strconv.FormatInt(high, 10)})
+	case !k.signed:
+		name = "readUint"
+	}
+	if old != nil {
+		args = append(args, old)
+	}
+	return read(name, args...)
+}
+
+// inherited holds the names that every JavaScript object has.
+var inherited = map[string]bool{
+	"constructor": true, "hasOwnProperty": true, "isPrototypeOf": true, "propertyIsEnumerable": true,
+	"toLocaleString": true, "toString": true, "valueOf": true, "__proto__": true, "__defineGetter__": true,
+	"__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
+}
+
+func hasOwn(x, key ir.Expr) ir.Expr {
+	return &ir.Call{Fun: &ir.Member{X: &ir.Global{Name: "Object"}, Name: "hasOwn"}, Args: []ir.Expr{x, key}}
+}
 
 func hiddenJSON(kind string, c *ir.Codec) string {
 	if c.V1 {
@@ -876,7 +890,10 @@ func (l *lower) decodeInto(c *ir.Codec, m ir.Expr, v *ir.Local, fields []*jsonFi
 			out = append(out, l.decodeEmbedded(c, target, v, field, n)...)
 			continue
 		}
-		in := &ir.Member{X: &ir.LocalRef{Local: v}, Name: field.key}
+		in := ir.Expr(&ir.Member{X: &ir.LocalRef{Local: v}, Name: field.key})
+		if inherited[field.key] {
+			in = &ir.Cond{Test: hasOwn(&ir.LocalRef{Local: v}, &ir.StrLit{Value: field.key}), A: in, B: &ir.Undefined{}}
+		}
 		x := l.decode(c, &oldValue{target, false}, in, t, n)
 		if l.structType(t) != nil && !l.typeInfo(t).Ref {
 			out = append(out, &ir.ExprStmt{X: x}) // it changes the struct
@@ -910,11 +927,17 @@ func (l *lower) decodeEmbedded(c *ir.Codec, target ir.Expr, v *ir.Local, field *
 		}
 		body = slices.Insert(body, 0, ir.Stmt(&ir.Assign{Op: "??=", Target: target, X: l.zero(elem, n)}))
 	}
-	keys := &ir.Array{}
+	keys, own := &ir.Array{}, false
 	for _, f := range allFields(field.fields) {
 		keys.Elems = append(keys.Elems, &ir.StrLit{Value: f.key})
+		own = own || inherited[f.key]
 	}
-	has := func(key ir.Expr) ir.Expr { return &ir.Binary{Op: "in", X: key, Y: &ir.LocalRef{Local: v}} }
+	has := func(key ir.Expr) ir.Expr {
+		if own {
+			return hasOwn(&ir.LocalRef{Local: v}, key)
+		}
+		return &ir.Binary{Op: "in", X: key, Y: &ir.LocalRef{Local: v}}
+	}
 	cond := has(keys.Elems[0])
 	if len(keys.Elems) > 1 {
 		k := &ir.Local{Name: "k"}

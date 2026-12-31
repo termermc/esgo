@@ -1654,8 +1654,10 @@ func (l *lower) jsCall(call *ast.CallExpr, fn *types.Func, layout ir.Layout) ir.
 		return &ir.Call{Fun: x, Args: raw(0), Layout: layout}
 	case "New":
 		return &ir.NewExpr{Fun: x, Args: raw(0)}
-	case "String", "Int", "Float", "Bool":
+	case "String", "Float", "Bool":
 		return x
+	case "Int": // it can be an index, and one such as "__proto__" would be dangerous
+		return &ir.Call{Fun: &ir.Polyfill{Name: "valueInt"}, Args: []ir.Expr{x}}
 	case "IsNull":
 		return &ir.Binary{Op: "===", X: x, Y: &ir.Null{}}
 	case "IsUndefined":

@@ -36,3 +36,48 @@ func TestIntegerChecks(t *testing.T) {
 		})
 	}
 }
+
+// TestDecodedIntegers checks that integers from outside cannot be anything else, and that
+// only development builds report those that lose digits.
+func TestDecodedIntegers(t *testing.T) {
+	p := newProject(t)
+	p.write("main.go", `package main
+
+import (
+	"encoding/json/v2"
+	"syscall/js"
+)
+
+type row struct{ Name string }
+
+func index(v js.Value) (failed bool) {
+	defer func() { failed = recover() != nil }()
+	rows := []row{{"a"}}
+	rows[v.Int()].Name = "changed"
+	return false
+}
+
+func main() {
+	var n int64
+	println(json.Unmarshal([]byte("9007199254740991"), &n) == nil, json.Unmarshal([]byte("9007199254740993"), &n) == nil)
+	println(index(js.ValueOf(0)), index(js.ValueOf("__proto__")), index(js.Null()))
+	println(js.ValueOf(-1.5).Int(), js.Global().Get("Array").Get("prototype").Get("Name").IsUndefined())
+}
+`)
+	for _, dev := range []bool{false, true} {
+		res, err := Compile(p.config(dev), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		writeResult(t, out, res)
+		got, err := runIn(out, "node", "main.js")
+		want := "true true\nfalse true true\n-1 true\n"
+		if dev {
+			want = strings.Replace(want, "true true", "true false", 1)
+		}
+		if err != nil || got != want {
+			t.Errorf("development %t: %v\n%s\nwant\n%s", dev, err, got, want)
+		}
+	}
+}
