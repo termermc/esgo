@@ -5,7 +5,7 @@ import (
 	"context"
 	"strings"
 
-	"pkg.termer.net/esgo/example/dom"
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/example/ui"
 	"pkg.termer.net/esgo/meta"
 )

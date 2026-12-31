@@ -4,9 +4,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"strings"
 	"syscall/js"
+	"time"
 
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/fetch"
 )
 
@@ -72,5 +76,66 @@ func main() {
 	} else {
 		check("a file", err.Error(), "")
 	}
+	uploads(ctx, other, dom.File(file))
 	fetch.Post(ctx, "/report", fetch.Text(strings.Join(lines, "\n")))
 }
+
+func uploads(ctx context.Context, other string, file dom.File) {
+	// upload returns the status, the text, and the progress at the end.
+	upload := func(r *fetch.Request) (*fetch.Response, string) {
+		last := ""
+		res, err := fetch.Upload(ctx, r, func(sent, total int) { last = strconv.Itoa(sent) + "/" + strconv.Itoa(total) })
+		if err != nil {
+			if e, ok := errors.AsType[*fetch.Error](err); ok && e.URL == r.URL {
+				return nil, "error"
+			}
+			return nil, "another error"
+		}
+		text, err := res.Text()
+		if err != nil {
+			return res, "no text"
+		}
+		return res, strconv.Itoa(res.Status()) + " " + text + " " + last
+	}
+	big := strings.Repeat("x", 1<<20)
+	res, got := upload(&fetch.Request{Method: "POST", URL: "/size", Body: fetch.Text(big)})
+	check("upload", got, "200 1048576 1048576/1048576")
+	check("upload response", string(res.Type())+" "+res.URL()+" "+res.Header().Get("X-One")+res.Header().Get("X-None"), "default "+js.Global().Get("origin").String()+"/size 1")
+	body, _ := fetch.JSON(map[string]int{"a": 1})
+	_, got = upload(&fetch.Request{Method: "POST", URL: "/echo", Body: body, Options: fetch.Options{Header: map[string]string{"X-One": "1"}}})
+	check("upload JSON", got, `200 POST type=application/json one=1 length=true body={"a":1} 7/7`)
+	_, got = upload(&fetch.Request{Method: "POST", URL: "/echo", Body: body, Options: fetch.Options{Header: map[string]string{"content-type": "a/b"}}})
+	check("upload with a type", got, `200 POST type=a/b one= length=true body={"a":1} 7/7`)
+	_, got = upload(&fetch.Request{Method: "PUT", URL: "/echo", Body: fetch.File(file)})
+	check("upload a file", got, "200 PUT type= one= length=true body=text 4/4")
+	form := fetch.NewFormData()
+	form.Append("name", "value")
+	form.AppendChosen("file", file)
+	_, got = upload(&fetch.Request{Method: "POST", URL: "/echo", Body: fetch.Multipart(form)})
+	if !strings.Contains(got, `filename=\"a.txt\"`) || !strings.Contains(got, "value") {
+		check("upload a form", got, "a form")
+	}
+	_, got = upload(&fetch.Request{URL: "/empty"})
+	check("upload without content", got, "204  ")
+	res, _ = upload(&fetch.Request{URL: "/redirect"})
+	check("upload redirected", res.URL(), js.Global().Get("origin").String()+"/user")
+	res, _ = upload(&fetch.Request{Method: "POST", URL: "/none", Body: fetch.Text("a")})
+	check("upload not found", strconv.Itoa(res.Status()), "404")
+
+	_, got = upload(&fetch.Request{URL: "/user", Body: fetch.Text("a")})
+	check("upload with GET", got, "error")
+	_, got = upload(&fetch.Request{Method: "A B", URL: "/user"})
+	check("upload with a bad method", got, "error")
+	_, got = upload(&fetch.Request{Method: "POST", URL: "http://localhost:1/", Body: fetch.Text("a")})
+	check("upload without a server", got, "error")
+	check("upload cookies", second(upload(&fetch.Request{URL: other + "/who", Options: fetch.Options{Credentials: fetch.CredentialsInclude}})), "200 a=1 "+js.Global().Get("origin").String()+"/ ")
+
+	c, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	_, err := fetch.Upload(c, &fetch.Request{Method: "POST", URL: "/never", Body: fetch.Text("a")}, func(int, int) {})
+	if err != context.DeadlineExceeded {
+		check("upload timeout", "another error", "")
+	}
+}
+
+func second(_ *fetch.Response, s string) string { return s }

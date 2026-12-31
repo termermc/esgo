@@ -3,12 +3,15 @@
 package meta
 
 // Value stands for a JavaScript value. There are none in native Go, so every
-// method panics.
-type Value struct{ path string }
+// method panics. As in JavaScript, they cannot be compared with ==.
+type Value struct {
+	_    [0]func()
+	path string
+}
 
 // Import returns a JavaScript module. In native Go, there is only a placeholder,
 // so that shared code compiles. Using it panics.
-func Import(path string) Value { return Value{path} }
+func Import(path string) Value { return Value{path: path} }
 
 func (v Value) fail(method string) {
 	if v.path == "" {

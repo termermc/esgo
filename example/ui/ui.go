@@ -7,7 +7,7 @@ package ui
 import (
 	"context"
 
-	"pkg.termer.net/esgo/example/dom"
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/meta"
 )
 

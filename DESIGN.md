@@ -553,7 +553,7 @@ u.searchParams.append("q", "2")
 res, err := fetch.Do(ctx, &fetch.Request{
 	Method:  "POST",
 	URL:     "/users",
-	Body:    body, // fetch.Text, Bytes, JSON, Form, or Multipart
+	Body:    body, // fetch.Text, Bytes, JSON, Form, Multipart, or File
 	Options: fetch.Options{Credentials: fetch.CredentialsInclude},
 })
 user, err := res.JSON[User]()
@@ -569,7 +569,31 @@ user, err := res.JSON[User]()
 - A response can be forgotten without a leak. Browsers do that by themselves, and natively a cleanup closes the body when the response is garbage. Closing it is still better, because that happens right away. Nothing has to read the rest: since Go 1.27, `net/http` does that when a body is closed, if it is small.
 - Natively, `Integrity` is checked, but options about cookies, caches, and origins do nothing, and URLs must have a scheme.
 - `RedirectManual` is a known difference: browsers hide the redirect, and native Go returns it.
-- Not supported: bodies that are sent while they are created, which browsers only allow with HTTP/2, and the progress of uploads, which `fetch` cannot tell.
+- `Upload` is like `Do`, but tells how much of the body was sent. It uses `XMLHttpRequest`, because `fetch` cannot tell this, and so it supports fewer options. It is a separate function, so that programs without it do not contain it.
+- Not supported: bodies that are sent while they are created, which browsers only allow with HTTP/2.
+
+### Browser APIs
+
+**Decided.** Package `dom` has typed versions of browser APIs, for any framework. **Proposed** is everything else about it:
+
+```go
+stop := dom.OnWindow("keydown", func(e dom.Event) {
+	if e.Ctrl() && e.Key() == "k" {
+		e.PreventDefault()
+		dialog.ShowModal()
+	}
+})
+```
+
+- It only has what apps have needed so far, and not the whole DOM. A function should be about one call of the browser. Helpers with an opinion, such as for shortcuts or dragging, belong in apps and frameworks.
+- There is one `Element` for all kinds of elements. Go has no inheritance for types that are the bare JavaScript object, so a type for each kind would need conversions everywhere.
+- Functions that may not find something return `ok` as well, such as `dom.ByID`.
+- `On`, `OnWindow`, and `OnDocument` return a function that stops listening. Handlers can wait.
+- `Event.Target` is the element that the handler is on, and `Event.Source` the one that the event is from. JavaScript calls them `currentTarget` and `target`.
+- `dom.Dispatch(el, "pick", detail)` sends an event to the elements around it, and `dom.Detail[T](e)` gets the detail, which must have the same type. JavaScript that is not compiled with the app can only use strings, numbers, and booleans, because the fields of structs have other names there.
+- Shared code can mention everything, but functions panic natively. `native.go` is generated from `js.go` with `go test ./dom -run TestNative -update`, and the test fails if they differ, so both have the same functions and comments.
+- The types are also `meta.Value` natively, so that `meta.Value(el).Call(…)` compiles in shared code for what is missing.
+- Not included: canvas, `Intl`, and the Navigation API.
 
 ## Packages and build tags
 
@@ -870,7 +894,7 @@ A `Temporal` object is not a good form for every `time.Time`. It would need a ve
 
 **Open.** Several of these have no good translation yet, and are left for later. The compiler reports an error for each, apart from integer overflow, which is an accepted difference.
 
-- **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. The examples use a small `dom` package with native versions that panic. esgo or the framework needs to provide this.
+- **Browser types in shared code:** components that handle events must also compile natively, where `syscall/js` is unavailable. Package `dom` provides this, see [browser APIs](#browser-apis).
 - **Struct arguments in async functions:** a caller could modify a struct while an async function that received it is waiting. The function now copies the struct if it uses it after waiting, so the compile error for this could probably be removed.
 - **Splitting strings by character:** `strings.Split(s, "")` splits into characters in Go, but `.split("")` breaks characters outside the Basic Multilingual Plane, such as emoji.
 

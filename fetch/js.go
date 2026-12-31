@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall/js"
 
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/meta"
 	"pkg.termer.net/esgo/weburl"
 )
@@ -43,6 +44,12 @@ func Form(p weburl.SearchParams) Body { return Body(js.Value(p)) }
 //js:inline
 func Multipart(f FormData) Body { return Body(js.Value(f)) }
 
+// File returns a body that is only the content of a file. Its Content-Type is the type of the
+// file.
+//
+//js:inline
+func File(f dom.File) Body { return Body(js.Value(f)) }
+
 // Value returns a body from anything that the fetch function of browsers accepts, such as a
 // File. It only exists in the browser.
 //
@@ -66,6 +73,13 @@ func (f FormData) AppendFile(name, filename, contentType string, data []byte) {
 	bytes := js.Global().Get("Uint8Array").Call("from", js.ValueOf(data))
 	blob := js.Global().Get("Blob").New([]any{bytes}, meta.Object(map[string]string{"type": contentType}))
 	js.Value(f).Call("append", name, blob, filename)
+}
+
+// AppendChosen adds a file that the user chose.
+//
+//js:inline
+func (f FormData) AppendChosen(name string, file dom.File) {
+	js.Value(f).Call("append", name, js.Value(file))
 }
 
 // Headers has the headers of a response.
@@ -180,6 +194,92 @@ func setType(options, contentType js.Value) {
 		}
 	}
 	headers.Set("Content-Type", contentType)
+}
+
+// Upload is like Do, but calls progress while the body is sent, with the number of bytes so
+// far and in total. It returns after the whole response has arrived.
+//
+// Of the options, it only uses Header and CredentialsInclude. The Type of the response is
+// always TypeDefault, and Redirected is always false. For another origin, the browser always
+// asks its server for permission first.
+func Upload(ctx context.Context, r *Request, progress func(sent, total int)) (*Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	method := r.Method
+	if method == "" {
+		method = "GET"
+	}
+	body := js.Value(r.Body)
+	if m := strings.ToUpper(method); !body.IsUndefined() && (m == "GET" || m == "HEAD") {
+		return nil, &Error{method, r.URL, "a request with this method cannot have a body"} // XMLHttpRequest ignores it
+	}
+	// The fetch function of browsers cannot tell how much was sent.
+	x := js.Global().Get("XMLHttpRequest").New()
+	if err := prepare(x, method, r); err != nil {
+		return nil, &Error{method, r.URL, err.Error()}
+	}
+	x.Get("upload").Set("onprogress", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		progress(args[0].Get("loaded").Int(), args[0].Get("total").Int())
+		return nil
+	}))
+	done := make(chan struct{})
+	x.Set("onloadend", js.FuncOf(func(js.Value, []js.Value) any {
+		close(done)
+		return nil
+	}))
+	stop := context.AfterFunc(ctx, func() { x.Call("abort") })
+	if !body.IsUndefined() && !body.Get("contentType").IsUndefined() {
+		body = body.Get("text")
+	}
+	x.Call("send", body)
+	<-done
+	stop()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	status := x.Get("status").Int()
+	if status == 0 {
+		return nil, &Error{method, r.URL, "Failed to send"}
+	}
+	content := x.Get("response")
+	if status == 204 || status == 205 || status == 304 {
+		content = js.Null() // these cannot have one
+	}
+	headers := js.Global().Get("Headers").New()
+	for line := range strings.SplitSeq(x.Call("getAllResponseHeaders").String(), "\r\n") {
+		if name, value, ok := strings.Cut(line, ": "); ok {
+			headers.Call("append", name, value)
+		}
+	}
+	native := js.Global().Get("Response").New(content, meta.Object(map[string]any{
+		"status":     status,
+		"statusText": x.Get("statusText"),
+		"headers":    headers,
+	}))
+	js.Global().Get("Object").Call("defineProperty", native, "url", meta.Object(map[string]any{"value": x.Get("responseURL")}))
+	return &Response{native: native, method: method, ctx: ctx, abort: x, stop: stop}, nil
+}
+
+// prepare opens a request for Upload. The exceptions of the browser are errors.
+func prepare(x js.Value, method string, r *Request) (err error) {
+	defer func() {
+		if e, ok := recover().(error); ok {
+			err = e
+		}
+	}()
+	x.Call("open", method, r.URL)
+	x.Set("responseType", "blob")
+	x.Set("withCredentials", r.Options.Credentials == CredentialsInclude)
+	typed := false
+	for name, value := range r.Options.Header {
+		x.Call("setRequestHeader", name, value)
+		typed = typed || strings.ToLower(name) == "content-type"
+	}
+	if body := js.Value(r.Body); !typed && !body.IsUndefined() && !body.Get("contentType").IsUndefined() {
+		x.Call("setRequestHeader", "Content-Type", body.Get("contentType"))
+	}
+	return nil
 }
 
 // Status returns the status, such as 200.

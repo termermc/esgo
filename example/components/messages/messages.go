@@ -5,7 +5,7 @@ import (
 	"encoding/json/v2"
 	"strconv"
 
-	"pkg.termer.net/esgo/example/dom"
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/example/ui"
 )
 
@@ -24,19 +24,19 @@ func Messages(h *ui.Handle[Props]) ui.Render {
 		source := dom.NewEventSource(h.Props().URL)
 		h.Cleanup(source.Close)
 
-		source.On("open", func(data string) {
+		source.On("open", func(dom.Event) {
 			connected = true
 			h.Update()
 		})
-		source.On("message", func(data string) {
+		source.On("message", func(e dom.Event) {
 			var msg Message
-			if err := json.Unmarshal([]byte(data), &msg); err != nil {
+			if err := json.Unmarshal([]byte(e.Data()), &msg); err != nil {
 				return
 			}
 			messages = append(messages, msg)
 			h.Update()
 		})
-		source.On("error", func(data string) {
+		source.On("error", func(dom.Event) {
 			connected = false
 			source.Close()
 			h.Update()

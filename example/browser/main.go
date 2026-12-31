@@ -11,11 +11,11 @@ import (
 	"syscall/js"
 	"time"
 
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/example/components/cart"
 	"pkg.termer.net/esgo/example/components/counter"
 	"pkg.termer.net/esgo/example/components/messages"
 	"pkg.termer.net/esgo/example/components/search"
-	"pkg.termer.net/esgo/example/dom"
 	"pkg.termer.net/esgo/example/ui"
 	"pkg.termer.net/esgo/meta"
 )
@@ -74,7 +74,7 @@ func testCounter() {
 	el := byID("Counter")
 	before := html(el)
 	button := find(el, "button", 1)
-	ui.Hydrate(dom.ByID("Counter"), counter.Counter, meta.As[counter.Props](props("Counter")))
+	ui.Hydrate(dom.Element(el), counter.Counter, meta.As[counter.Props](props("Counter")))
 	equal("hydrating changes nothing", html(el), before)
 	click(el, 1)
 	click(el, 1)
@@ -86,7 +86,7 @@ func testCounter() {
 func testSearch() {
 	el := byID("Search")
 	before := html(el)
-	ui.Hydrate(dom.ByID("Search"), search.Search, meta.As[search.Props](props("Search")))
+	ui.Hydrate(dom.Element(el), search.Search, meta.As[search.Props](props("Search")))
 	equal("hydrating search changes nothing", html(el), before)
 	input := find(el, "input", 0)
 	input.Set("value", "  dakota ")
@@ -98,7 +98,7 @@ func testSearch() {
 
 func testMessages() {
 	el := byID("Messages")
-	root := ui.Hydrate(dom.ByID("Messages"), messages.Messages, meta.As[messages.Props](props("Messages")))
+	root := ui.Hydrate(dom.Element(el), messages.Messages, meta.As[messages.Props](props("Messages")))
 	waitFor("messages arrive, and bad ones are ignored", func() bool {
 		return html(el) == "<div><p>Connected</p><ul><li>#1 hi</li><li>#2 &lt;b&gt;</li></ul></div>"
 	}, el)
@@ -108,7 +108,7 @@ func testMessages() {
 
 func testCart() {
 	el := byID("Cart")
-	ui.Hydrate(dom.ByID("Cart"), cart.Cart, meta.As[cart.Props](props("Cart")))
+	ui.Hydrate(dom.Element(el), cart.Cart, meta.As[cart.Props](props("Cart")))
 	click(el, 0)
 	check("cart offers undo", strings.Contains(html(el), "<li>Blue removed<button>Undo</button></li>") && strings.Contains(html(el), "Total: $9.05"), html(el))
 	click(el, 0)

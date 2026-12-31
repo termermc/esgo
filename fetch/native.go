@@ -19,9 +19,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/text/encoding/unicode"
 
+	"pkg.termer.net/esgo/dom"
 	"pkg.termer.net/esgo/weburl"
 )
 
@@ -68,6 +70,10 @@ func Multipart(f FormData) Body {
 // escape escapes a name as browsers do.
 var escape = strings.NewReplacer("\r\n", "%0D%0A", "\r", "%0D%0A", "\n", "%0D%0A", `"`, "%22").Replace
 
+// File returns a body that is only the content of a file. Its Content-Type is the type of the
+// file. It panics natively, where there are no such files.
+func File(f dom.File) Body { panic("fetch: File only works in browsers") }
+
 // FormData is the content of a form that can have files. It is made by NewFormData. A copy by
 // assignment is still the same one.
 type FormData struct{ parts *[]part }
@@ -93,6 +99,12 @@ func (f FormData) AppendFile(name, filename, contentType string, data []byte) {
 		contentType = "application/octet-stream"
 	}
 	*f.parts = append(*f.parts, part{name, filename, strings.ToLower(contentType), true, slices.Clone(data)})
+}
+
+// AppendChosen adds a file that the user chose. It panics natively, where there are no such
+// files.
+func (f FormData) AppendChosen(name string, file dom.File) {
+	panic("fetch: FormData.AppendChosen only works in browsers")
 }
 
 // Headers has the headers of a response.
@@ -137,7 +149,60 @@ type Response struct {
 // Do sends a request, and waits for the status and headers of the response. As in net/http, a
 // status such as 404 is not an error. See Response.Check. The request and reading the
 // response stop when ctx is done.
-func Do(ctx context.Context, r *Request) (*Response, error) {
+func Do(ctx context.Context, r *Request) (*Response, error) { return do(ctx, r, nil) }
+
+// Upload is like Do, but calls progress while the body is sent, with the number of bytes so
+// far and in total. In browsers, it returns after the whole response has arrived.
+//
+// Of the options, browsers only use Header and CredentialsInclude for it. The Type of the
+// response is always TypeDefault there, and Redirected is always false.
+func Upload(ctx context.Context, r *Request, progress func(sent, total int)) (*Response, error) {
+	p := &counter{f: progress, total: len(r.Body.data)}
+	defer p.stop()
+	return do(ctx, r, p)
+}
+
+// counter tells how much of a body was sent. net/http reads bodies in other goroutines, and
+// possibly after it has returned the response.
+type counter struct {
+	mu          sync.Mutex
+	f           func(sent, total int)
+	sent, total int
+	stopped     bool
+}
+
+func (c *counter) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+}
+
+// body returns a new reader for the body, which can be sent again after a redirect.
+func (c *counter) body(data []byte) io.ReadCloser {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = 0
+	return io.NopCloser(&counted{bytes.NewReader(data), c})
+}
+
+type counted struct {
+	r *bytes.Reader
+	c *counter
+}
+
+func (r *counted) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	if n > 0 && !r.c.stopped {
+		r.c.sent += n
+		r.c.f(r.c.sent, r.c.total)
+	}
+	return n, err
+}
+
+// do sends a request. progress can be nil.
+func do(ctx context.Context, r *Request, progress *counter) (*Response, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -178,6 +243,10 @@ func Do(ctx context.Context, r *Request) (*Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u.Href(), body)
 	if err != nil {
 		return fail(err)
+	}
+	if progress != nil && len(r.Body.data) > 0 {
+		req.Body = progress.body(r.Body.data) // the length is already set
+		req.GetBody = func() (io.ReadCloser, error) { return progress.body(r.Body.data), nil }
 	}
 	if r.Body.contentType != "" {
 		req.Header.Set("Content-Type", r.Body.contentType)

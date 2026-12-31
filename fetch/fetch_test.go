@@ -47,6 +47,14 @@ func server(t *testing.T) *http.ServeMux {
 		}
 		fmt.Fprintf(w, "%s type=%s one=%s length=%t body=%s", r.Method, kind, r.Header.Get("X-One"), r.Header.Get("Content-Length") != "", body)
 	})
+	mux.HandleFunc("/size", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-One", "1")
+		n, _ := io.Copy(io.Discard, r.Body)
+		fmt.Fprint(w, n)
+	})
+	mux.HandleFunc("/again", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/size", http.StatusTemporaryRedirect)
+	})
 	mux.HandleFunc("/broken-text", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "\xef\xbb\xbfa\xe2\x82b\xff") })
 	mux.HandleFunc("/empty", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/user", http.StatusFound) })
@@ -199,6 +207,37 @@ func TestForgotten(t *testing.T) {
 	}
 }
 
+// TestUpload checks Upload natively. TestBrowser does it in Chrome, since Node has no
+// XMLHttpRequest.
+func TestUpload(t *testing.T) {
+	s := httptest.NewServer(server(t))
+	defer s.CloseClientConnections()
+	const size = 1 << 20
+	for _, path := range []string{"/size", "/again"} {
+		last, calls := 0, 0
+		res, err := fetch.Upload(t.Context(), &fetch.Request{Method: "POST", URL: s.URL + path, Body: fetch.Bytes(make([]byte, size))}, func(sent, total int) {
+			if total != size || sent > total {
+				t.Errorf("%s: progress %d of %d", path, sent, total)
+			}
+			last = sent
+			calls++
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := res.Text(); err != nil || text != strconv.Itoa(size) {
+			t.Errorf("%s: got %q, %v", path, text, err)
+		}
+		if last != size || calls < 2 {
+			t.Errorf("%s: %d bytes in %d calls", path, last, calls)
+		}
+	}
+	res, err := fetch.Upload(t.Context(), &fetch.Request{URL: s.URL + "/user"}, func(int, int) { t.Error("progress without a body") })
+	if err != nil || res.Status() != 200 {
+		t.Error(res, err)
+	}
+}
+
 // TestBrowser checks the options that only browsers have, in Chrome.
 func TestBrowser(t *testing.T) {
 	chrome := ""
@@ -264,7 +303,7 @@ addEventListener("unhandledrejection", (e) => report("FAIL rejection: " + (e.rea
 				t.Error(strings.TrimSpace(line))
 			}
 		}
-		if n := strings.Count(text, "ok "); n < 14 {
+		if n := strings.Count(text, "ok "); n < 26 {
 			t.Errorf("only %d checks:\n%s", n, text)
 		}
 	case <-time.After(30 * time.Second):

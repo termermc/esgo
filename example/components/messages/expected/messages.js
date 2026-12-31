@@ -1,3 +1,4 @@
+import * as dom from "./pkg.termer.net/esgo/dom.js"
 import * as ui from "./pkg.termer.net/esgo/example/ui.js"
 import { unmarshal } from "./polyfills.js"
 
@@ -16,21 +17,20 @@ export function Messages(h) {
 		const source = new EventSource(h.props.URL)
 		ui.Handle_Cleanup(h, () => source.close())
 
-		source.addEventListener("open", (e) => {
+		dom.EventSource_On(source, "open", (_) => {
 			connected = true
 			ui.Handle_Update(h)
 		})
-		source.addEventListener("message", (e) => {
-			const data = e.data
+		dom.EventSource_On(source, "message", (e) => {
 			const msg = { Count: 0, Text: "" }
-			const err = unmarshal(data, Message_fromJSON, msg)
+			const err = unmarshal(e.data, Message_fromJSON, msg)
 			if (err != null) {
 				return
 			}
 			messages = [...messages, msg]
 			ui.Handle_Update(h)
 		})
-		source.addEventListener("error", (e) => {
+		dom.EventSource_On(source, "error", (_) => {
 			connected = false
 			source.close()
 			ui.Handle_Update(h)
