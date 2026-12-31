@@ -18,6 +18,8 @@ func Abs(x float64) float64 { return js.Global().Get("Math").Call("abs", x).Floa
 //js:inline
 func Sqrt(x float64) float64 { return js.Global().Get("Math").Call("sqrt", x).Float() }
 
+// Pow is only used as a function value. The compiler turns calls into x ** y.
+//
 //js:inline
 func Pow(x, y float64) float64 { return js.Global().Get("Math").Call("pow", x, y).Float() }
 
@@ -50,6 +52,12 @@ func Atan(x float64) float64 { return js.Global().Get("Math").Call("atan", x).Fl
 
 //js:inline
 func Exp(x float64) float64 { return js.Global().Get("Math").Call("exp", x).Float() }
+
+//js:inline
+func Exp2(x float64) float64 { return Pow(2, x) }
+
+//js:inline
+func Expm1(x float64) float64 { return js.Global().Get("Math").Call("expm1", x).Float() }
 
 //js:inline
 func Log(x float64) float64 { return js.Global().Get("Math").Call("log", x).Float() }

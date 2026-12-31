@@ -101,6 +101,9 @@ func (l *lower) call(call *ast.CallExpr, stmt bool) ir.Expr {
 			return x
 		}
 	}
+	if fn.Pkg().Path() == "math" && fn.Name() == "Pow" && len(args) == 2 { // not Pow(f())
+		return &ir.Binary{Op: "**", X: args[0], Y: args[1]}
+	}
 	return l.staticCall(call, fn, args, typeArgs(targs), layout)
 }
 

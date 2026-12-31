@@ -30,6 +30,7 @@ const (
 	precShift
 	precAdd
 	precMul
+	precExp
 	precUnary
 	precPostfix
 	precCall
@@ -180,6 +181,8 @@ func (b Binary) prec() int {
 		return precShift
 	case "+", "-":
 		return precAdd
+	case "**":
+		return precExp
 	}
 	return precMul
 }

@@ -506,6 +506,8 @@ func Split(s, sep string) []string {
   - `Since` and `Until` use the system clock, so they are wrong if it is changed in between. Go's use a separate clock for this.
   - Formatting, parsing, and dates are not supported yet, and neither are time zones. See [Time zones](#time-zones).
 
+- Calls of `math.Pow(x, y)` become `x ** y`. Two results differ from Go, and are accepted to keep it that short: `Pow(1, NaN)` and `Pow(±1, ±Inf)` are `NaN`, but 1 in Go.
+
 Currently implemented, in whole or part: `cmp`, `context`, `encoding/json`, `encoding/json/v2`, `errors`, `iter`, `maps`, `math`, `slices`, `strconv`, `strings`, `sync`, `sync/atomic`, `time`, `unicode/utf8`.
 
 **Proposed.** JavaScript has one thread, so `sync.Pool`, `sync.Once`, and `sync/atomic` are plain values with the same methods.

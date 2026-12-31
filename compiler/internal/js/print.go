@@ -362,10 +362,13 @@ func (p *printer) expr(e Expr, min int) {
 		p.expr(e.X, precUnary)
 	case Binary:
 		p.mark(e.At, "")
-		pr := e.prec()
-		p.operand(e.Op, e.X, pr)
+		left, right := e.prec(), e.prec()+1
+		if e.Op == "**" { // groups from the right, and -x ** y is a syntax error
+			left, right = precPostfix, precExp
+		}
+		p.operand(e.Op, e.X, left)
 		p.op(e.Op)
-		p.operand(e.Op, e.Y, pr+1)
+		p.operand(e.Op, e.Y, right)
 	case Cond:
 		p.mark(e.At, "")
 		p.expr(e.Test, precCond+1)
