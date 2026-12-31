@@ -689,6 +689,7 @@ var jsonSignatures = map[string]string{
 	"AppendText":    "func([]byte) ([]byte, error)",
 	"UnmarshalJSON": "func([]byte) error",
 	"UnmarshalText": "func([]byte) error",
+	"IsZero":        "func() bool",
 }
 
 // methodOf returns the first of the names that is a method of t, or "". As in Go, methods
@@ -723,7 +724,7 @@ func (l *lower) callMethod(c *ir.Codec, name string, t types.Type, x ir.Expr, pt
 	if sel == nil || x == nil {
 		sel = types.NewMethodSet(types.NewPointer(t)).Lookup(nil, name)
 		x = ptr()
-		if c.V1 && !strings.HasPrefix(name, "Unmarshal") {
+		if c.V1 && (name == "MarshalJSON" || name == "MarshalText" || name == "AppendText") {
 			// Whether Go calls it depends on where the value is.
 			return c.Problem("using encoding/json with " + name + " of a pointer")
 		}
@@ -958,74 +959,166 @@ func (l *lower) encodeProps(c *ir.Codec, x ir.Expr, fields []*jsonField, n ast.N
 			continue
 		}
 		v := l.encode(c, in, t, n)
-		size := func(name string) ir.Expr {
-			return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
-		}
 		empty, zero := slices.Contains(field.opts, "omitempty"), slices.Contains(field.opts, "omitzero")
-		orUndefined := func() ir.Expr {
-			if jsonMethod(t, "Marshal") != "" { // the JSON of a zero value does not have to be empty
-				return &ir.Cond{Test: in, A: v, B: &ir.Undefined{}}
-			}
-			return &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
-		}
-		if typeParam(t) != nil && (zero || empty && c.V1) {
+		switch {
+		case typeParam(t) != nil && (zero || empty && c.V1):
 			v = c.Problem("the option " + field.opts[0] + " in the JSON tag of a field whose type is a type parameter")
-		} else if isTime(t) {
-			if zero {
-				v = &ir.Cond{Test: &ir.Binary{Op: "===", X: in, Y: l.zero(t, n)}, A: &ir.Undefined{}, B: v}
-			}
-		} else if empty && !c.V1 {
+		case empty && c.V1:
+			v = l.omitFalse(v, in, t)
+		case empty && !isTime(t):
 			v = omitEmpty(c, v, in, t)
-			switch t.Underlying().(type) {
-			case *types.Basic:
-				if zero {
-					v = orUndefined()
-				}
-			case *types.Struct, *types.Array:
-				if zero {
-					v = c.Problem("the omitzero option for a struct or an array in JSON tags")
-				}
-			}
-		} else if empty || zero {
-			switch u := t.Underlying().(type) {
-			case *types.Basic:
-				v = orUndefined()
-			case *types.Pointer:
-				v = &ir.Binary{Op: "??", X: v, Y: &ir.Undefined{}}
-			case *types.Map:
-				if empty {
-					// This also leaves out a nil map, since undefined > 0 is false.
-					v = &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: "size", Optional: true}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
-				} else {
-					v = &ir.Cond{Test: &ir.Binary{Op: "==", X: in, Y: &ir.Null{}}, A: &ir.Undefined{}, B: v}
-				}
-			case *types.Slice:
-				if zero && !empty {
-					// Whether a slice is nil is not known.
-					v = c.Problem("the omitzero option for a slice in JSON tags")
-				} else {
-					v = size("length")
-				}
-			case *types.Array:
-				if zero {
-					v = c.Problem("the omitzero option for an array in JSON tags")
-				} else if u.Len() == 0 {
-					v = &ir.Undefined{}
-				}
-			default:
-				if zero {
-					v = c.Problem("the omitzero option for a struct in JSON tags")
-				}
-			}
-			if zero {
-				if obj, _, _ := types.LookupFieldOrMethod(t, true, nil, "IsZero"); obj != nil {
-					v = c.Problem("encoding JSON with IsZero")
-				}
-			}
+		}
+		if zero && typeParam(t) == nil {
+			v = l.omitZero(c, v, in, t, empty, n)
 		}
 		out = append(out, ir.Prop{Name: field.key, Value: v})
 	}
 	return out
+}
+
+// ifSet returns the part of v, which encodes a pointer or map, for values that are not nil.
+func ifSet(v ir.Expr) ir.Expr {
+	if cond, ok := v.(*ir.Cond); ok {
+		if _, ok := cond.A.(*ir.Null); ok {
+			return cond.B
+		}
+	}
+	return v
+}
+
+// omitNil makes v, which encodes a pointer, undefined if the pointer is nil.
+func omitNil(v ir.Expr) ir.Expr {
+	if set := ifSet(v); set != v {
+		return &ir.Cond{Test: v.(*ir.Cond).Test, A: &ir.Undefined{}, B: set}
+	}
+	return &ir.Binary{Op: "??", X: v, Y: &ir.Undefined{}}
+}
+
+// orUndefined makes v, which encodes the basic value in, undefined if in is a zero value.
+func orUndefined(v, in ir.Expr, t types.Type) ir.Expr {
+	if jsonMethod(t, "Marshal") != "" { // the JSON of a zero value does not have to be empty
+		return &ir.Cond{Test: in, A: v, B: &ir.Undefined{}}
+	}
+	return &ir.Binary{Op: "||", X: v, Y: &ir.Undefined{}}
+}
+
+// omitFalse does what the omitempty option does in encoding/json: it makes v, which encodes
+// the field in, undefined if that is false, 0, nil, or has no elements.
+func (l *lower) omitFalse(v, in ir.Expr, t types.Type) ir.Expr {
+	if isTime(t) {
+		return v
+	}
+	size := func(name string, optional bool) ir.Expr {
+		return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name, Optional: optional}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return orUndefined(v, in, t)
+	case *types.Pointer:
+		return omitNil(v)
+	case *types.Map:
+		v = ifSet(v)
+		return size("size", true) // this also leaves out a nil map, since undefined > 0 is false
+	case *types.Slice:
+		return size("length", false)
+	case *types.Array:
+		if u.Len() == 0 {
+			return &ir.Undefined{}
+		}
+	}
+	return v
+}
+
+// omitZero makes v, which encodes the field in, undefined if in is a zero value, as the
+// omitzero option does. empty is set if the field also has omitempty, which v already does.
+func (l *lower) omitZero(c *ir.Codec, v, in ir.Expr, t types.Type, empty bool, n ast.Node) ir.Expr {
+	isNil := &ir.Binary{Op: "==", X: in, Y: &ir.Null{}}
+	_, isPtr := t.Underlying().(*types.Pointer)
+	if elem, _ := deref(t); !isTime(elem) && methodOf(t, "IsZero") != "" {
+		test := l.callMethod(c, "IsZero", t, in, func() ir.Expr { return l.toPtr(in, t) }, nil, n)
+		if isPtr {
+			test = &ir.Binary{Op: "||", X: isNil, Y: test}
+			v = ifSet(v)
+		}
+		return &ir.Cond{Test: test, A: &ir.Undefined{}, B: v}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		if empty && (c.V1 || u.Info()&types.IsString != 0) {
+			return v
+		}
+		return orUndefined(v, in, t)
+	case *types.Pointer:
+		if isTime(u.Elem()) {
+			// Its method IsZero is also called for pointers.
+			set := &ir.Binary{Op: "!==", X: l.deref(in, u.Elem()), Y: l.zero(u.Elem(), n)}
+			return &ir.Cond{Test: &ir.Binary{Op: "&&", X: in, Y: set}, A: ifSet(v), B: &ir.Undefined{}}
+		}
+		if empty {
+			return v
+		}
+		return omitNil(v)
+	case *types.Map:
+		if empty {
+			return v
+		}
+		return &ir.Cond{Test: isNil, A: &ir.Undefined{}, B: ifSet(v)}
+	case *types.Slice:
+		if empty {
+			return v
+		}
+	}
+	test := l.notZero(c, in, t, n)
+	if test == nil {
+		return &ir.Undefined{}
+	}
+	return &ir.Cond{Test: test, A: v, B: &ir.Undefined{}}
+}
+
+// notZero returns a test for whether x is not the zero value of t, or nil if it always is.
+func (l *lower) notZero(c *ir.Codec, x ir.Expr, t types.Type, n ast.Node) ir.Expr {
+	if typeParam(t) != nil {
+		return c.Problem("the omitzero option for a struct that contains a type parameter in JSON tags")
+	}
+	if isTime(t) {
+		return &ir.Binary{Op: "!==", X: x, Y: l.zero(t, n)}
+	}
+	if s := l.structType(t); s != nil && !l.isJSValue(t) {
+		var test ir.Expr
+		for f := range s.Fields() {
+			if f.Name() == "_" {
+				continue
+			}
+			set := l.notZero(c, &ir.Member{X: x, Name: f.Name()}, f.Type(), n)
+			if test == nil {
+				test = set
+			} else if set != nil {
+				test = &ir.Binary{Op: "||", X: test, Y: set}
+			}
+		}
+		return test
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		if u.Info()&types.IsFloat != 0 { // NaN is not a zero value
+			return &ir.Binary{Op: "!==", X: x, Y: &ir.Lit{Text: "0"}}
+		}
+		return x
+	case *types.Pointer, *types.Map, *types.Signature, *types.Chan:
+		return x
+	case *types.Interface: // could contain 0
+		return &ir.Binary{Op: "!=", X: x, Y: &ir.Null{}}
+	case *types.Array:
+		item := &ir.Local{Name: "x"}
+		set := l.notZero(c, &ir.LocalRef{Local: item}, u.Elem(), n)
+		if set == nil || u.Len() == 0 {
+			return nil
+		}
+		return &ir.Call{Fun: &ir.Member{X: x, Name: "some"}, Args: []ir.Expr{arrow(set, item)}}
+	case *types.Slice: // whether it is nil is not known
+		return c.Problem("the omitzero option for a slice, or a struct with one, in JSON tags (use omitempty for a slice)")
+	}
+	return c.Problem("the omitzero option for " + l.typeName(t) + " in JSON tags")
 }
 
 // omitEmpty makes v, which encodes the field in, undefined if it is null or an empty string,
@@ -1049,7 +1142,7 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 	}
 	if isTime(t) {
 		if isPtr {
-			return &ir.Binary{Op: "??", X: v, Y: &ir.Undefined{}}
+			return omitNil(v)
 		}
 		return v
 	}
@@ -1083,7 +1176,7 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 		return &ir.Call{Fun: &ir.Polyfill{Name: "omitEmpty"}, Args: []ir.Expr{v}}
 	}
 	if isPtr {
-		return &ir.Binary{Op: "??", X: v, Y: &ir.Undefined{}}
+		return omitNil(v)
 	}
 	return v
 }

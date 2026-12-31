@@ -413,7 +413,7 @@ func encodes(v any) {
 	_, _ = json.Marshal(struct {                   // want "the string option in JSON tags is not supported yet"
 		N int `json:",string"`
 	}{})
-	_, _ = json.Marshal(struct { // want "the omitzero option for a slice in JSON tags is not supported yet"
+	_, _ = json.Marshal(struct { // want "the omitzero option for a slice, or a struct with one, in JSON tags (use omitempty for a slice) is not supported yet"
 		S []int `json:",omitzero"`
 	}{})
 	_, _ = json.Marshal(struct{ F func() }{}) // want "encoding func() as JSON is not supported yet"
@@ -766,4 +766,22 @@ func holds() {
 	comparesHeld(held[int]{}, held[int]{})
 	comparesHeld(held[Plain]{}, held[Plain]{}) // want "comparesHeld compares values of type Plain, which is not supported yet"
 	_ = held[heldArray]{} == held[heldArray]{} // want "comparing arrays is not supported yet"
+}
+
+type hasSlice struct {
+	N int
+	L []int
+}
+
+type waitZero struct{ N int }
+
+func (w waitZero) IsZero() bool { time.Sleep(1); return true }
+
+func jsonOmitZero() {
+	_, _ = json.Marshal(struct { // want "the omitzero option for a slice, or a struct with one, in JSON tags (use omitempty for a slice) is not supported yet"
+		H hasSlice `json:",omitzero"`
+	}{})
+	_, _ = json.Marshal(struct { // want "using JSON with IsZero of waitZero, which is async, is not supported yet"
+		W waitZero `json:",omitzero"`
+	}{})
 }
