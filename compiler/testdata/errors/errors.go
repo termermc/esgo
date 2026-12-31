@@ -331,6 +331,36 @@ func (waitJSON) MarshalJSON() ([]byte, error) {
 	return json.Marshal(1)
 }
 
+type textName string
+
+type textValue struct{ N int }
+
+func (textValue) MarshalText() ([]byte, error) { return nil, nil }
+
+type noFields struct{ n int }
+
+func jsonEmbedded() {
+	_, _ = json.Marshal(struct{ textName }{}) // want "using JSON with the embedded field textName, which is not a struct and has no JSON name, is not supported yet"
+	_, _ = json.Marshal(struct {              // want "using JSON with the embedded field F, whose type has its own JSON methods, is not supported yet"
+		F textValue `json:",embed"`
+	}{})
+	_, _ = json.Marshal(struct { // want "an option in the JSON tag of an embedded struct is not supported yet"
+		noFields `json:",omitempty"`
+		N        int
+	}{})
+	_, _ = json.Marshal(struct { // want "using JSON with a struct that has no exported fields is not supported yet"
+		noFields
+		N int
+	}{})
+	_, _ = json.Marshal(struct { // want "using JSON with the embedded field M, which is not a struct and has no JSON name, is not supported yet"
+		M map[string]int `json:",embed"`
+	}{})
+	_, _ = json.Marshal(struct { // want "using JSON with a struct that embeds a type of package time, such as time.Time, is not supported yet"
+		time.Time
+		N int
+	}{})
+}
+
 func jsonText() {
 	_, _ = json.Marshal(waitJSON(1)) // want "using JSON with MarshalJSON of waitJSON, which is async, is not supported yet"
 	_, _ = json.Marshal(waitText(1)) // want "using JSON with MarshalText of waitText, which is async, is not supported yet"
@@ -382,7 +412,6 @@ func encodes(v any) {
 	_, _ = json.Marshal(keyJSON[string]{})         // want "encoding map[K]int as JSON is not supported yet"
 	_, _ = json.Marshal(map[string]any{"a": 1})    // want "encoding an interface as JSON (use a struct instead) is not supported yet"
 	_, _ = json.Marshal([]byte("a"))               // want "encoding []byte as JSON is not supported yet"
-	_, _ = json.Marshal(struct{ Plain }{})         // want "using JSON with a struct that has embedded fields is not supported yet"
 	_, _ = json.Marshal(struct {                   // want "the string option in JSON tags is not supported yet"
 		N int `json:",string"`
 	}{})

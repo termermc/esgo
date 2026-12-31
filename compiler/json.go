@@ -98,6 +98,7 @@ func refers(x ir.Expr, l *ir.Local) bool {
 // created for another package, so every use must report their problems.
 func (l *lower) reportCodec(c *ir.Codec, encode bool, n ast.Node) {
 	seen := map[*ir.Codec]bool{}
+	reported := map[string]bool{}
 	var report func(c *ir.Codec)
 	report = func(c *ir.Codec) {
 		if seen[c] {
@@ -105,7 +106,10 @@ func (l *lower) reportCodec(c *ir.Codec, encode bool, n ast.Node) {
 		}
 		seen[c] = true
 		for _, what := range c.Problems {
-			l.unsupported(n, what)
+			if !reported[what] { // also a problem of a struct that embeds it
+				reported[what] = true
+				l.unsupported(n, what)
+			}
 		}
 		for _, dep := range c.Deps {
 			report((&ir.JSON{Type: dep, Encode: encode, V1: c.V1}).Codec())
@@ -247,39 +251,136 @@ func (l *lower) createCodec(ref *ir.JSON, n ast.Node) {
 	l.fn = outer
 }
 
-// jsonField is a struct field that JSON has too.
+// jsonField is a struct field that JSON has too, or an embedded struct whose fields are in
+// the same JSON object as those of the struct around it.
 type jsonField struct {
 	*types.Var
-	key  string
+	key  string // "" for embedded structs
 	opts []string
+	// fields holds the fields of an embedded struct that JSON has. If whole is set, they are
+	// the same ones as for that struct alone, so that its codec can be used.
+	fields []*jsonField
+	whole  bool
+	tagged bool
+}
+
+// allFields returns the fields of list, and of embedded structs in it.
+func allFields(list []*jsonField) []*jsonField {
+	var out []*jsonField
+	for _, f := range list {
+		if f.key == "" {
+			out = append(out, allFields(f.fields)...)
+		} else {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // jsonFields returns the fields of a struct that JSON has too.
-func jsonFields(c *ir.Codec, s *types.Struct) []jsonField {
-	var out []jsonField
-	tagged := false
+func jsonFields(c *ir.Codec, s *types.Struct) []*jsonField {
+	out := visibleFields(fieldTree(c, s, nil))
+	var compare func(list []*jsonField)
+	compare = func(list []*jsonField) {
+		for _, f := range list {
+			if f.key == "" {
+				elem, _ := deref(f.Type())
+				own := visibleFields(fieldTree(&ir.Codec{V1: c.V1}, elem.Underlying().(*types.Struct), nil))
+				f.whole = namedType(elem) != nil && len(allFields(own)) == len(allFields(f.fields))
+				compare(f.fields)
+			}
+		}
+	}
+	compare(out)
+	return out
+}
+
+// visibleFields removes fields that others with the same name hide. As in Go, those in fewer
+// embedded structs win, then those with a tag. If several are left, JSON has none of them.
+func visibleFields(tree []*jsonField) []*jsonField {
+	type found struct {
+		depth  int
+		tagged bool
+		field  *jsonField // nil if there are several
+	}
+	best := map[string]found{}
+	var find func(list []*jsonField, depth int)
+	find = func(list []*jsonField, depth int) {
+		for _, f := range list {
+			if f.key == "" {
+				find(f.fields, depth+1)
+				continue
+			}
+			old, ok := best[f.key]
+			switch {
+			case !ok || depth < old.depth || depth == old.depth && f.tagged && !old.tagged:
+				best[f.key] = found{depth, f.tagged, f}
+			case depth == old.depth && f.tagged == old.tagged:
+				old.field = nil
+				best[f.key] = old
+			}
+		}
+	}
+	find(tree, 0)
+	var keep func(list []*jsonField) []*jsonField
+	keep = func(list []*jsonField) []*jsonField {
+		var out []*jsonField
+		for _, f := range list {
+			if f.key == "" {
+				f.fields = keep(f.fields)
+				if len(f.fields) == 0 {
+					continue
+				}
+			} else if best[f.key].field != f {
+				continue
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+	return keep(tree)
+}
+
+// fieldTree returns the fields of a struct, including those that others hide. around holds
+// the structs that s is embedded in.
+func fieldTree(c *ir.Codec, s *types.Struct, around []types.Type) []*jsonField {
+	var out []*jsonField
+	any := false // whether there could be a reason to have no fields
 	names := map[string]bool{}
 	for i := range s.NumFields() {
 		field := s.Field(i)
 		tag, hasTag := reflect.StructTag(s.Tag(i)).Lookup("json")
-		tagged = tagged || hasTag
+		any = any || hasTag || field.Embedded()
 		key, opts, _ := strings.Cut(tag, ",")
 		if tag == "-" {
 			continue
 		}
-		if field.Embedded() && key == "" {
-			c.Problem("using JSON with a struct that has embedded fields")
+		f := &jsonField{Var: field, key: key, tagged: key != ""}
+		if opts != "" {
+			f.opts = strings.Split(opts, ",")
+		}
+		elem, _ := deref(field.Type())
+		inner, isStruct := elem.Underlying().(*types.Struct)
+		if key == "" && (field.Embedded() && (isStruct || !c.V1) || slices.Contains(f.opts, "embed")) {
+			other := slices.ContainsFunc(f.opts, func(opt string) bool { return opt != "embed" && opt != "inline" })
+			switch {
+			case !isStruct:
+				c.Problem("using JSON with the embedded field " + field.Name() + ", which is not a struct and has no JSON name,")
+			case other && !c.V1:
+				c.Problem("an option in the JSON tag of an embedded struct")
+			case isTime(elem), !c.V1 && (jsonMethod(elem, "Marshal") != "" || jsonMethod(elem, "Unmarshal") != ""):
+				c.Problem("using JSON with the embedded field " + field.Name() + ", whose type has its own JSON methods,")
+			case !slices.ContainsFunc(around, func(t types.Type) bool { return types.Identical(t, elem) }):
+				f.fields = fieldTree(c, inner, append(slices.Clone(around), elem))
+				out = append(out, f)
+			}
 			continue
 		}
-		if !field.Exported() {
+		if !field.Exported() && !(field.Embedded() && isStruct) {
 			if hasTag && !c.V1 {
 				c.Problem("a JSON tag of a field that is not exported")
 			}
 			continue
-		}
-		f := jsonField{Var: field, key: key}
-		if opts != "" {
-			f.opts = strings.Split(opts, ",")
 		}
 		if key == "" {
 			f.key = field.Name()
@@ -305,7 +406,7 @@ func jsonFields(c *ir.Codec, s *types.Struct) []jsonField {
 		names[f.key] = true
 		out = append(out, f)
 	}
-	if !c.V1 && len(out) == 0 && s.NumFields() > 0 && !tagged && len(c.Problems) == 0 {
+	if !c.V1 && len(out) == 0 && s.NumFields() > 0 && !any && len(c.Problems) == 0 {
 		c.Problem("using JSON with a struct that has no exported fields")
 	}
 	return out
@@ -337,22 +438,7 @@ func (l *lower) decodeFields(c *ir.Codec, t types.Type, s *types.Struct, fresh b
 	if len(fields) > 0 {
 		f.Body = append(f.Body, &ir.Assign{Op: "??=", Target: &ir.LocalRef{Local: v}, X: &ir.Object{}})
 	}
-	for _, field := range fields {
-		t := field.Type()
-		in := &ir.Member{X: &ir.LocalRef{Local: v}, Name: field.key}
-		target := &ir.Member{X: &ir.LocalRef{Local: m}, Name: field.Name()}
-		x := l.decode(c, &oldValue{target, false}, in, t, n)
-		if l.structType(t) != nil && !l.typeInfo(t).Ref {
-			f.Body = append(f.Body, &ir.ExprStmt{X: x}) // it changes the struct
-			continue
-		}
-		set := ir.Stmt(&ir.Assign{Op: "=", Target: target, X: x})
-		switch t.Underlying().(type) {
-		case *types.Pointer, *types.Slice, *types.Map, *types.Interface: // null can set them to nil
-			set = &ir.If{Cond: &ir.Binary{Op: "!==", X: in, Y: &ir.Undefined{}}, Then: []ir.Stmt{set}}
-		}
-		f.Body = append(f.Body, set)
-	}
+	f.Body = append(f.Body, l.decodeInto(c, &ir.LocalRef{Local: m}, v, fields, n)...)
 	f.Body = append(f.Body, &ir.Return{X: &ir.LocalRef{Local: m}})
 	if fresh {
 		// Only now is it known whether there are decoders for type parameters.
@@ -628,6 +714,10 @@ func (l *lower) callMethod(c *ir.Codec, name string, t types.Type, x ir.Expr, pt
 		}
 	}
 	fn := sel.Obj().(*types.Func)
+	if src := l.sources[fn.Pkg().Path()]; src != nil && src.std {
+		// The struct embeds it, and esgo's version of the type does not have to have the method.
+		return c.Problem("using JSON with a struct that embeds a type of package " + fn.Pkg().Name() + ", such as " + l.typeName(fn.Signature().Recv().Type()) + ",")
+	}
 	if l.factsFor(funcKey(fn)).Async {
 		return c.Problem("using JSON with " + name + " of " + l.typeName(t) + ", which is async,")
 	}
@@ -760,13 +850,98 @@ func (l *lower) wrapJSON(d *ast.FuncDecl, fn *types.Func, ctx *funcCtx, f *ir.Fu
 		&ir.Decl{Sym: sym, Name: ctx.name, Type: ctx.sig, NamePos: d.Name.Pos(), Pos: d.Pos(), Line: l.line(d.Pos()), Func: f, BlankBefore: true})
 }
 
+// decodeInto sets the given fields of the struct m from the object v.
+func (l *lower) decodeInto(c *ir.Codec, m ir.Expr, v *ir.Local, fields []*jsonField, n ast.Node) []ir.Stmt {
+	var out []ir.Stmt
+	for _, field := range fields {
+		t := field.Type()
+		target := &ir.Member{X: m, Name: field.Name()}
+		if field.key == "" {
+			out = append(out, l.decodeEmbedded(c, target, v, field, n)...)
+			continue
+		}
+		in := &ir.Member{X: &ir.LocalRef{Local: v}, Name: field.key}
+		x := l.decode(c, &oldValue{target, false}, in, t, n)
+		if l.structType(t) != nil && !l.typeInfo(t).Ref {
+			out = append(out, &ir.ExprStmt{X: x}) // it changes the struct
+			continue
+		}
+		set := ir.Stmt(&ir.Assign{Op: "=", Target: target, X: x})
+		switch t.Underlying().(type) {
+		case *types.Pointer, *types.Slice, *types.Map, *types.Interface: // null can set them to nil
+			set = &ir.If{Cond: &ir.Binary{Op: "!==", X: in, Y: &ir.Undefined{}}, Then: []ir.Stmt{set}}
+		}
+		out = append(out, set)
+	}
+	return out
+}
+
+// decodeEmbedded sets the fields of target, an embedded struct, from the object v. As in Go,
+// a nil pointer stays nil if v has none of the fields.
+func (l *lower) decodeEmbedded(c *ir.Codec, target ir.Expr, v *ir.Local, field *jsonField, n ast.Node) []ir.Stmt {
+	elem, isPtr := deref(field.Type())
+	var body []ir.Stmt
+	if field.whole {
+		x := l.callDecoder(c, elem, &oldValue{target, isPtr}, &ir.LocalRef{Local: v}, n)
+		if !isPtr {
+			return []ir.Stmt{&ir.ExprStmt{X: x}}
+		}
+		body = []ir.Stmt{&ir.Assign{Op: "=", Target: target, X: x}}
+	} else {
+		body = l.decodeInto(c, target, v, field.fields, n)
+		if !isPtr {
+			return body
+		}
+		body = slices.Insert(body, 0, ir.Stmt(&ir.Assign{Op: "??=", Target: target, X: l.zero(elem, n)}))
+	}
+	keys := &ir.Array{}
+	for _, f := range allFields(field.fields) {
+		keys.Elems = append(keys.Elems, &ir.StrLit{Value: f.key})
+	}
+	has := func(key ir.Expr) ir.Expr { return &ir.Binary{Op: "in", X: key, Y: &ir.LocalRef{Local: v}} }
+	cond := has(keys.Elems[0])
+	if len(keys.Elems) > 1 {
+		k := &ir.Local{Name: "k"}
+		cond = &ir.Call{Fun: &ir.Member{X: keys, Name: "some"}, Args: []ir.Expr{arrow(has(&ir.LocalRef{Local: k}), k)}}
+	}
+	return []ir.Stmt{&ir.If{Cond: cond, Then: body}}
+}
+
+// encodeEmbedded returns the properties for the fields of the embedded struct x.
+func (l *lower) encodeEmbedded(c *ir.Codec, x ir.Expr, field *jsonField, n ast.Node) []ir.Prop {
+	elem, isPtr := deref(field.Type())
+	var v ir.Expr
+	if field.whole {
+		ref := l.codec(c, elem, true, n)
+		v = &ir.Call{Fun: ref, Args: append([]ir.Expr{x}, l.codecArgs(c, ref, elem, n)...)}
+	} else {
+		props := l.encodeProps(c, x, field.fields, n)
+		if !isPtr {
+			return props
+		}
+		v = &ir.Object{Props: props}
+	}
+	if isPtr {
+		v = &ir.Binary{Op: "&&", X: x, Y: v}
+	}
+	return []ir.Prop{{Value: &ir.Spread{X: v}}}
+}
+
 // encodeFields makes a plain object from the struct x. JSON.stringify leaves out
 // properties that are undefined.
 func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node) ir.Expr {
-	out := &ir.Object{}
-	for _, field := range jsonFields(c, s) {
+	return &ir.Object{Props: l.encodeProps(c, x, jsonFields(c, s), n)}
+}
+
+func (l *lower) encodeProps(c *ir.Codec, x ir.Expr, fields []*jsonField, n ast.Node) []ir.Prop {
+	var out []ir.Prop
+	for _, field := range fields {
 		t := field.Type()
 		in := &ir.Member{X: x, Name: field.Name()}
+		if field.key == "" {
+			out = append(out, l.encodeEmbedded(c, in, field, n)...)
+			continue
+		}
 		v := l.encode(c, in, t, n)
 		size := func(name string) ir.Expr {
 			return &ir.Cond{Test: &ir.Binary{Op: ">", X: &ir.Member{X: in, Name: name}, Y: &ir.Lit{Text: "0"}}, A: v, B: &ir.Undefined{}}
@@ -833,7 +1008,7 @@ func (l *lower) encodeFields(c *ir.Codec, x ir.Expr, s *types.Struct, n ast.Node
 				}
 			}
 		}
-		out.Props = append(out.Props, ir.Prop{Name: field.key, Value: v})
+		out = append(out, ir.Prop{Name: field.key, Value: v})
 	}
 	return out
 }
@@ -883,8 +1058,8 @@ func omitEmpty(c *ir.Codec, v, in ir.Expr, t types.Type) ir.Expr {
 			return &ir.Undefined{}
 		}
 	case *types.Struct:
-		always := slices.ContainsFunc(jsonFields(&ir.Codec{V1: c.V1}, u), func(f jsonField) bool {
-			return !slices.Contains(f.opts, "omitempty") && !slices.Contains(f.opts, "omitzero")
+		always := slices.ContainsFunc(jsonFields(&ir.Codec{V1: c.V1}, u), func(f *jsonField) bool {
+			return f.key != "" && !slices.Contains(f.opts, "omitempty") && !slices.Contains(f.opts, "omitzero")
 		})
 		if !always {
 			return &ir.Call{Fun: &ir.Polyfill{Name: "omitEmpty"}, Args: []ir.Expr{v}}

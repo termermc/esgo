@@ -459,3 +459,23 @@ func TestIncrementalMarshalJSON(t *testing.T) {
 		}
 	}
 }
+
+// TestIncrementalEmbedded changes the fields of a struct that another package embeds.
+func TestIncrementalEmbedded(t *testing.T) {
+	p := newProject(t)
+	p.write("main.go", "package main\n\nimport (\n\t\"encoding/json/v2\"\n\n\t\"example.com/x/mid\"\n)\n\ntype Outer struct {\n\tmid.Mid\n\tID int\n}\n\nfunc main() {\n\tvar o Outer\n\t_ = json.Unmarshal([]byte(`{}`), &o)\n\tdata, _ := json.Marshal(o)\n\tprintln(string(data))\n}\n")
+	p.write("mid/mid.go", "package mid\n\nimport \"example.com/x/base\"\n\ntype Mid struct{ *base.Base }\n")
+	base := "package base\n\ntype Base struct {\n\tFIELDS\n}\n"
+	for _, dev := range []bool{false, true} {
+		var c *Compiler
+		for _, fields := range []string{"A int", "A, ID int", "A int `json:\"b\"`", "A int\n\tB string", "A int `json:\"ID\"`\n\tC int"} {
+			p.write("base/base.go", strings.Replace(base, "FIELDS", fields, 1))
+			if c == nil {
+				c = New(p.config(dev))
+			}
+			if _, err := p.same(c, dev, "."); err != nil {
+				t.Fatal(fields, err)
+			}
+		}
+	}
+}
