@@ -573,6 +573,11 @@ func (l *lower) checkSubsliceArgs(call *ast.CallExpr, fn *types.Func, offset int
 // meta.OmitZero that depends on a struct which is not a literal here. Such a body is
 // only small if most fields are known.
 func (l *lower) inlineCall(body *inlineBody, args []ir.Expr) (ir.Expr, bool) {
+	if split := splitRest(body, args); split != nil {
+		if x, ok := l.inlineArgs(split, args, true); ok {
+			return x, true
+		}
+	}
 	if !body.rest && len(body.params) == len(args) {
 		if split, args := splitLiterals(body, args); split != nil {
 			if x, ok := l.inlineArgs(split, args, true); ok {
@@ -581,6 +586,129 @@ func (l *lower) inlineCall(body *inlineBody, args []ir.Expr) (ir.Expr, bool) {
 		}
 	}
 	return l.inlineArgs(body, args, false)
+}
+
+// splitRest replaces a variadic parameter with one parameter for each argument of this
+// call, if the body only spreads it, reads its length, or reads elements at constant
+// indexes. It returns nil otherwise.
+func splitRest(body *inlineBody, args []ir.Expr) *inlineBody {
+	n := len(body.params) - 1
+	if !body.rest || len(args) < n || slices.ContainsFunc(args, func(x ir.Expr) bool { _, ok := x.(*ir.Spread); return ok }) {
+		return nil
+	}
+	rest := body.params[n]
+	var locals []*ir.Local
+	for range args[n:] {
+		locals = append(locals, &ir.Local{Name: rest.Name})
+	}
+	isRest := func(x ir.Expr) bool {
+		ref, ok := x.(*ir.LocalRef)
+		return ok && ref.Local == rest
+	}
+	// spread reports whether x is rest..., which could be checked for Go maps.
+	spread := func(x ir.Expr) (js, ok bool) {
+		s, ok := x.(*ir.Spread)
+		if !ok {
+			return false, false
+		}
+		if arg, isJS := s.X.(*ir.JSArg); isJS && !arg.Entries {
+			return true, isRest(arg.X)
+		}
+		return false, isRest(s.X)
+	}
+	// replace returns what to use instead of a read of the slice, or nil.
+	replace := func(x any) ir.Expr {
+		switch x := x.(type) {
+		case *ir.Member:
+			if x.Name == "length" && isRest(x.X) {
+				return &ir.Lit{Text: strconv.Itoa(len(locals))}
+			}
+		case *ir.Index:
+			if i, ok := number(x.I); ok && isRest(x.X) && i >= 0 && i < float64(len(locals)) && i == float64(int(i)) {
+				return &ir.LocalRef{Local: locals[int(i)]}
+			}
+		}
+		return nil
+	}
+	var root any = body.result
+	if body.stmt != nil {
+		root = body.stmt
+	}
+	known, ok := 0, true
+	spreads := func(list []ir.Expr) {
+		for _, x := range list {
+			if _, ok := spread(x); ok {
+				known++
+			}
+		}
+	}
+	ir.Walk(root, func(x any) bool {
+		if replace(x) != nil {
+			known++
+		}
+		switch x := x.(type) {
+		case *ir.Call:
+			spreads(x.Args)
+		case *ir.NewExpr:
+			spreads(x.Args)
+		case *ir.IfaceCall:
+			spreads(x.Args)
+		case *ir.Array:
+			spreads(x.Elems)
+		case *ir.Assign:
+			ok = ok && countLocal(x.Target, rest) == 0
+		case *ir.Func, *ir.FieldPtr, *ir.ToPtr:
+			// These could change an element, or read it later.
+			ok = ok && countLocal(x, rest) == 0
+		}
+		return true
+	})
+	if !ok || known != countLocal(root, rest) {
+		return nil
+	}
+	expand := func(list []ir.Expr, layout *ir.Layout) []ir.Expr {
+		var out []ir.Expr
+		for _, x := range list {
+			if js, ok := spread(x); ok {
+				if layout != nil {
+					*layout = ir.Layout{} // it no longer matches
+				}
+				for _, local := range locals {
+					var x ir.Expr = &ir.LocalRef{Local: local}
+					if js {
+						x = &ir.JSArg{X: x}
+					}
+					out = append(out, x)
+				}
+				continue
+			}
+			out = append(out, x)
+		}
+		return out
+	}
+	root = rewrite(ir.Clone(root, nil), func(x ir.Expr) ir.Expr {
+		switch x := x.(type) {
+		case *ir.Call:
+			x.Args = expand(x.Args, &x.Layout)
+		case *ir.NewExpr:
+			x.Args = expand(x.Args, nil)
+		case *ir.IfaceCall:
+			x.Args = expand(x.Args, &x.Layout)
+		case *ir.Array:
+			x.Elems = expand(x.Elems, &x.Layout)
+		}
+		if y := replace(x); y != nil {
+			return y
+		}
+		return x
+	})
+	out := &inlineBody{params: slices.Concat(body.params[:n], locals)}
+	if body.stmt != nil {
+		out.stmt = root.(ir.Stmt)
+	} else {
+		out.result = root.(ir.Expr)
+	}
+	return out
 }
 
 // splitLiterals replaces each parameter that is a struct literal at this call with one
@@ -1004,6 +1132,11 @@ func orOperator(t types.Type, args []ir.Expr) ir.Expr {
 func simplify(n any) any {
 	return rewrite(n, func(x ir.Expr) ir.Expr {
 		switch x := x.(type) {
+		case *ir.JSArg:
+			switch x.X.(type) {
+			case *ir.Lit, *ir.StrLit, *ir.Null, *ir.Undefined:
+				return x.X // not a map
+			}
 		case *ir.Member:
 			if c, ok := x.X.(*ir.Copy); ok {
 				x.X = c.X

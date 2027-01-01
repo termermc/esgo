@@ -247,6 +247,7 @@ structs {"p":{"X":1}}
 map true 1
 nil map true
 dynamic %[1]t
+variadic %[1]t
 in a slice %[1]t
 in an object %[1]t
 returned %[1]t

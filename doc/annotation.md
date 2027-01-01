@@ -134,6 +134,7 @@ func Split(s, sep string) []string {
 - The body must be one simple statement: a `return` with a value, an expression such as a call, or an assignment. Anything else, including an empty body, is the error `//js:inline functions must have one simple statement`.
 - A call is not inlined if that could change what the program does, for example if an argument with side effects would be evaluated twice or in another order. It then becomes a normal call, and nothing reports it. With `func twice(n int) int { return n + n }`, `twice(4)` is inlined and `twice(next())` is not.
 - If an argument is a struct literal and the body only reads its fields, the fields are used directly and the struct is never created. Together with `meta.OmitZero`, this makes typed option structs free.
+- The arguments for a variadic parameter are used directly, without creating a slice, if the body only passes them on with `...`, reads their `len`, or reads elements at constant indexes. With `func log(args ...any) { console.Call("log", args...) }`, `log("x", n)` becomes `console.log("x", n)`.
 - The function can still be used as a value.
 
 ## `//js:readonly`

@@ -22,6 +22,9 @@ func panics(name string, f func()) {
 	f()
 }
 
+//js:inline
+func invoke(f js.Value, args ...any) { f.Invoke(args...) }
+
 // callbacks prints the arguments of callbacks, which become ordinary parameters.
 func callbacks() {
 	call := func(f js.Func) { js.Global().Get("Reflect").Call("apply", f, nil, []any{"a", "b"}) }
@@ -76,6 +79,7 @@ func main() {
 	var hidden any = m
 	list := []any{1, []any{hidden}}
 	panics("dynamic", func() { id.Invoke(hidden) })
+	panics("variadic", func() { invoke(id, 1, hidden) })
 	panics("in a slice", func() { id.Invoke(list) })
 	panics("in an object", func() { meta.Object(map[string]any{key: hidden}) })
 	panics("returned", func() {
